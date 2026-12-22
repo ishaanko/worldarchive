@@ -8,7 +8,9 @@
     <module name="FileTabCharacter"/>
     <module name="TreeWalker">
         <module name="AvoidStarImport"/>
-        <module name="EmptyLineSeparator"/>
+        <module name="EmptyLineSeparator">
+            <property name="allowNoEmptyLineBetweenFields" value="true"/>
+        </module>
         <module name="EqualsHashCode"/>
         <module name="MissingSwitchDefault"/>
         <module name="MethodLength">
