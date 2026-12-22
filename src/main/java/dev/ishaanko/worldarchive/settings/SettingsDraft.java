@@ -13,6 +13,7 @@ import dev.ishaanko.worldarchive.model.BackupTrigger;
 import dev.ishaanko.worldarchive.model.DestinationType;
 import dev.ishaanko.worldarchive.model.SafeText;
 import dev.ishaanko.worldarchive.model.WorldId;
+import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
@@ -25,58 +26,34 @@ import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
 
-/**
- * What the settings screen edits: every setting as the player typed it. {@link #validate}
- * checks the text and builds the configuration to save; {@link #changes} turns that into a
- * change that applies only what the player edited, so a change saved meanwhile by a world
- * registration or another game window is kept. Not thread-safe: hand a {@link #copy} to
- * another thread.
- */
+// The settings screen's fields as the player typed them. Not thread-safe: hand another thread a copy.
 public final class SettingsDraft {
     private static final int MESSAGE_LIMIT = 512;
-
     private static final String GIT_REPOSITORY_LABEL = "Local repository root";
-
     private static final String ZIP_FOLDER_LABEL = "Archive folder";
-
     private static final String REQUIRED_WHILE_ENABLED = " is required while this destination is enabled";
-
     private static final String UNCHECKED_DESTINATION = "The destination path could not be validated";
+    private static final boolean WINDOWS = File.separatorChar == '\\';
 
+    public String scheduleInterval;
+    public boolean gitEnabled;
+    public String gitRepository;
+    public String gitRemoteName;
+    public String gitLfsPatterns;
+    public RemoteUpload gitRemoteUpload;
+    public boolean zipEnabled;
+    public String zipDestination;
     private final WorldArchiveConfig base;
-
     private final Map<DestinationType, EnumSet<BackupTrigger>> triggers = new EnumMap<>(DestinationType.class);
+    private final Map<WorldId, World> worlds = new LinkedHashMap<>();
 
-    private final Map<WorldId, WorldEdit> worlds = new LinkedHashMap<>();
-
-    private String scheduleInterval;
-
-    private boolean gitEnabled;
-
-    private String gitRepository;
-
-    private String gitRemoteName;
-
-    private String gitLfsPatterns;
-
-    private RemoteUpload gitRemoteUpload;
-
-    private boolean zipEnabled;
-
-    private String zipDestination;
-
-    /**
-     * @param base the settings the screen opened with
-     * @param values the settings the fields start from
-     */
     private SettingsDraft(WorldArchiveConfig base, WorldArchiveConfig values) {
-        this.base = Objects.requireNonNull(base, "base");
+        this.base = base;
         scheduleInterval = Integer.toString(values.triggers().scheduleIntervalMinutes());
         gitEnabled = values.git().enabled();
         gitRepository = pathText(values.git().repository());
@@ -87,7 +64,7 @@ public final class SettingsDraft {
         zipDestination = pathText(values.zip().destination());
         triggers.put(DestinationType.GIT, enabledTriggers(values.triggers(), values.git().triggers()));
         triggers.put(DestinationType.ZIP, enabledTriggers(values.triggers(), values.zip().triggers()));
-        values.worlds().forEach(world -> worlds.put(world.worldId(), new WorldEdit(world)));
+        values.worlds().forEach(world -> worlds.put(world.worldId(), new World(world)));
     }
 
     private SettingsDraft(SettingsDraft source) {
@@ -101,18 +78,14 @@ public final class SettingsDraft {
         zipEnabled = source.zipEnabled;
         zipDestination = source.zipDestination;
         source.triggers.forEach((destination, enabled) -> triggers.put(destination, EnumSet.copyOf(enabled)));
-        source.worlds.forEach((worldId, edit) -> worlds.put(worldId, new WorldEdit(edit)));
+        source.worlds.forEach((worldId, world) -> worlds.put(worldId, new World(world)));
     }
 
     public static SettingsDraft from(WorldArchiveConfig config) {
         return new SettingsDraft(config, config);
     }
 
-    /**
-     * Product defaults for every setting except where backups are kept: the Git repository
-     * folder, the ZIP folder, and each world's remote and ZIP folder stay as saved, so existing
-     * backups stay reachable. Every world is switched back on.
-     */
+    // Folders and remotes stay as saved, so existing backups stay reachable.
     public SettingsDraft withDefaults() {
         WorldArchiveConfig defaults = WorldArchiveConfig.defaults();
         return new SettingsDraft(base, defaults
@@ -125,34 +98,31 @@ public final class SettingsDraft {
         return new SettingsDraft(this);
     }
 
-    /** The settings the screen opened with. */
     public WorldArchiveConfig base() {
         return base;
     }
 
-    /**
-     * Checks every field and builds the configuration to save. A folder must be absolute, must
-     * not be a file, and must not be inside a world: a configured world or one of
-     * {@code knownWorldPaths}. Whether a folder can be reached right now is not checked here;
-     * the health footer warns about that, and saving still works.
-     */
+    // Whether a folder can be reached right now is not checked: the health footer warns, saving still works.
     public SettingsValidation validate(Collection<Path> knownWorldPaths) {
         Map<SettingsField, String> issues = new EnumMap<>(SettingsField.class);
         List<Path> sourceWorlds = sourceWorlds(knownWorldPaths, issues);
         int interval = scheduleIntervalMinutes(issues);
         Optional<Path> repository = folder(gitRepository, GIT_REPOSITORY_LABEL, sourceWorlds,
                 issue -> issues.put(SettingsField.GIT_REPOSITORY, issue));
-        if (gitEnabled && SettingsPaths.typed(gitRepository).isBlank()) {
+        if (gitEnabled && typed(gitRepository).isBlank()) {
             issues.put(SettingsField.GIT_REPOSITORY, GIT_REPOSITORY_LABEL + REQUIRED_WHILE_ENABLED);
         }
         Optional<Path> zipFolder = folder(zipDestination, ZIP_FOLDER_LABEL, sourceWorlds,
                 issue -> issues.put(SettingsField.ZIP_DESTINATION, issue));
-        if (zipEnabled && SettingsPaths.typed(zipDestination).isBlank()) {
+        if (zipEnabled && typed(zipDestination).isBlank()) {
             issues.put(SettingsField.ZIP_DESTINATION, ZIP_FOLDER_LABEL + REQUIRED_WHILE_ENABLED);
         }
         problem(() -> GitDestinationConfig.validateRemoteName(gitRemoteName))
                 .ifPresent(issue -> issues.put(SettingsField.GIT_REMOTE_NAME, issue));
-        List<String> patterns = lfsPatterns();
+        List<String> patterns = Arrays.stream(gitLfsPatterns.split("[,\\r\\n]+"))
+                .map(String::strip)
+                .filter(pattern -> !pattern.isEmpty())
+                .toList();
         problem(() -> GitDestinationConfig.validateLfsPatterns(patterns))
                 .ifPresent(issue -> issues.put(SettingsField.GIT_LFS_PATTERNS, issue));
         Map<WorldId, Map<SettingsField, String>> worldIssues = new LinkedHashMap<>();
@@ -172,21 +142,13 @@ public final class SettingsDraft {
                 editedWorlds));
     }
 
-    /**
-     * The player's edits as a change to the settings as they are when the save runs: each value
-     * that differs from what the screen opened with replaces the current one, and every other
-     * value stays as it is now. {@code edited} is the configuration {@link #validate} built.
-     */
+    // Only values the player changed replace the current ones, so a save made meanwhile elsewhere is kept.
     public UnaryOperator<WorldArchiveConfig> changes(WorldArchiveConfig edited) {
-        Objects.requireNonNull(edited, "edited");
-        WorldArchiveConfig opened = base;
-        return current -> merge(opened, edited, current);
+        return current -> merge(base, edited, current);
     }
 
     private static WorldArchiveConfig merge(
-            WorldArchiveConfig opened,
-            WorldArchiveConfig edited,
-            WorldArchiveConfig current) {
+            WorldArchiveConfig opened, WorldArchiveConfig edited, WorldArchiveConfig current) {
         TriggerConfig openedTriggers = opened.triggers();
         TriggerConfig editedTriggers = edited.triggers();
         TriggerConfig currentTriggers = current.triggers();
@@ -216,7 +178,7 @@ public final class SettingsDraft {
                 current.worlds().stream().map(world -> mergeWorld(opened, edited, world)).toList());
     }
 
-    /** A world keeps its current folder and storage policy; only the fields the screen edits can change. */
+    // The screen does not edit a world's folder or storage policy, so those stay current.
     private static WorldConfig mergeWorld(WorldArchiveConfig opened, WorldArchiveConfig edited, WorldConfig current) {
         Optional<WorldConfig> before = opened.world(current.worldId());
         Optional<WorldConfig> after = edited.world(current.worldId());
@@ -229,13 +191,11 @@ public final class SettingsDraft {
                 .withZipDestination(pick(before.get(), after.get(), current, WorldConfig::zipDestination));
     }
 
-    /** The edited value when the player changed it, otherwise the current one. */
     private static <R, T> T pick(R opened, R edited, R current, Function<R, T> field) {
         T mine = field.apply(edited);
         return mine.equals(field.apply(opened)) ? field.apply(current) : mine;
     }
 
-    /** The folders destinations must stay out of, canonical and each once. */
     private List<Path> sourceWorlds(Collection<Path> knownWorldPaths, Map<SettingsField, String> issues) {
         List<Path> sourceWorlds = new ArrayList<>(knownWorldPaths);
         base.worlds().forEach(world -> sourceWorlds.add(world.path()));
@@ -248,56 +208,40 @@ public final class SettingsDraft {
     }
 
     private int scheduleIntervalMinutes(Map<SettingsField, String> issues) {
-        Optional<Integer> interval = parsedInterval().filter(TriggerConfig::isValidInterval);
-        if (interval.isEmpty()) {
-            issues.put(SettingsField.SCHEDULE_INTERVAL, "Use a whole number from 1 to "
-                    + TriggerConfig.MAXIMUM_SCHEDULE_INTERVAL_MINUTES + " minutes");
-            return TriggerConfig.DEFAULT_SCHEDULE_INTERVAL_MINUTES;
-        }
-        return interval.get();
-    }
-
-    private Optional<Integer> parsedInterval() {
         try {
-            return Optional.of(Integer.parseInt(scheduleInterval.strip()));
+            int minutes = Integer.parseInt(scheduleInterval.strip());
+            if (TriggerConfig.isValidInterval(minutes)) {
+                return minutes;
+            }
         } catch (NumberFormatException exception) {
-            return Optional.empty();
+            // Not a number is reported like an out of range one.
         }
-    }
-
-    private List<String> lfsPatterns() {
-        return Arrays.stream(gitLfsPatterns.split("[,\\r\\n]+"))
-                .map(String::strip)
-                .filter(pattern -> !pattern.isEmpty())
-                .toList();
+        issues.put(SettingsField.SCHEDULE_INTERVAL,
+                "Use a whole number from 1 to " + TriggerConfig.MAXIMUM_SCHEDULE_INTERVAL_MINUTES + " minutes");
+        return TriggerConfig.DEFAULT_SCHEDULE_INTERVAL_MINUTES;
     }
 
     private List<WorldConfig> editedWorlds(
-            List<Path> sourceWorlds,
-            Map<WorldId, Map<SettingsField, String>> worldIssues) {
+            List<Path> sourceWorlds, Map<WorldId, Map<SettingsField, String>> worldIssues) {
         List<WorldConfig> edited = new ArrayList<>(base.worlds().size());
-        for (WorldConfig world : base.worlds()) {
-            WorldEdit edit = edit(world.worldId());
-            String code = world.worldId().displayCode();
+        for (WorldConfig config : base.worlds()) {
+            World world = world(config.worldId());
+            String code = config.worldId().displayCode();
             Map<SettingsField, String> issues = new EnumMap<>(SettingsField.class);
-            Optional<Path> zipFolder = folder(edit.zipDestination, "ZIP folder for world " + code, sourceWorlds,
+            Optional<Path> zipFolder = folder(world.zipDestination, "ZIP folder for world " + code, sourceWorlds,
                     issue -> issues.put(SettingsField.WORLD_ZIP_DESTINATION, issue));
-            Optional<String> remoteUrl = remoteUrl(edit.remoteUrl, code,
+            Optional<String> remoteUrl = remoteUrl(world.remoteUrl, code,
                     issue -> issues.put(SettingsField.WORLD_REMOTE_URL, issue));
             if (!issues.isEmpty()) {
-                worldIssues.put(world.worldId(), issues);
+                worldIssues.put(config.worldId(), issues);
             }
-            edited.add(world.withEnabled(edit.enabled).withRemoteUrl(remoteUrl).withZipDestination(zipFolder));
+            edited.add(config.withEnabled(world.enabled).withRemoteUrl(remoteUrl).withZipDestination(zipFolder));
         }
         return edited;
     }
 
-    /**
-     * The canonical folder a field names (see {@link SettingsPaths#typed}); empty when the field
-     * is blank or has a problem. A problem is reported to {@code issue}.
-     */
     private static Optional<Path> folder(String value, String label, List<Path> sourceWorlds, Consumer<String> issue) {
-        String typed = SettingsPaths.typed(value);
+        String typed = typed(value);
         if (typed.isBlank()) {
             return Optional.empty();
         }
@@ -325,7 +269,6 @@ public final class SettingsDraft {
         }
     }
 
-    /** A remote pasted with spaces or a line break around it is read without them. */
     private static Optional<String> remoteUrl(String value, String worldCode, Consumer<String> issue) {
         String typed = value.strip();
         if (typed.isEmpty()) {
@@ -339,6 +282,35 @@ public final class SettingsDraft {
         }
     }
 
+    static Optional<Path> parseAbsolute(String value) {
+        String typed = typed(value);
+        if (typed.isBlank()) {
+            return Optional.empty();
+        }
+        try {
+            Path path = Path.of(typed);
+            return path.isAbsolute() ? Optional.of(path.normalize()) : Optional.empty();
+        } catch (InvalidPathException exception) {
+            return Optional.empty();
+        }
+    }
+
+    // Windows "Copy as path" adds quotes. Outside Windows a folder name can end in a space, so there
+    // only line breaks are dropped from the end.
+    private static String typed(String value) {
+        String stripped = value.strip();
+        if (stripped.length() >= 2 && stripped.startsWith("\"") && stripped.endsWith("\"")) {
+            return expandHome(stripped.substring(1, stripped.length() - 1));
+        }
+        return expandHome(WINDOWS ? stripped : value.stripLeading().replaceFirst("[\\r\\n\\t]+$", ""));
+    }
+
+    private static String expandHome(String value) {
+        String home = System.getProperty("user.home");
+        boolean fromHome = value.equals("~") || value.startsWith("~/") || value.startsWith("~\\");
+        return home == null || home.isBlank() || !fromHome ? value : home + value.substring(1);
+    }
+
     private static Optional<String> problem(Runnable check) {
         try {
             check.run();
@@ -348,14 +320,9 @@ public final class SettingsDraft {
         }
     }
 
-    /** A trigger shows as on for a destination only when both the global and the destination switch allow it. */
     private static EnumSet<BackupTrigger> enabledTriggers(TriggerConfig global, DestinationTriggerConfig destination) {
-        EnumSet<BackupTrigger> enabled = EnumSet.noneOf(BackupTrigger.class);
-        for (BackupTrigger trigger : BackupTrigger.values()) {
-            if (global.enabledFor(trigger) && destination.enabledFor(trigger)) {
-                enabled.add(trigger);
-            }
-        }
+        EnumSet<BackupTrigger> enabled = EnumSet.allOf(BackupTrigger.class);
+        enabled.removeIf(trigger -> !global.enabledFor(trigger) || !destination.enabledFor(trigger));
         return enabled;
     }
 
@@ -366,185 +333,74 @@ public final class SettingsDraft {
                 trigger(destination, BackupTrigger.SCHEDULED));
     }
 
-    /** The global switch of a trigger is on while any destination uses it. */
     private boolean anyDestination(BackupTrigger trigger) {
         return triggers.values().stream().anyMatch(enabled -> enabled.contains(trigger));
     }
 
-    public String scheduleInterval() {
-        return scheduleInterval;
-    }
-
-    public void setScheduleInterval(String value) {
-        scheduleInterval = Objects.requireNonNull(value, "value");
-    }
-
-    public boolean gitEnabled() {
-        return gitEnabled;
-    }
-
-    public void setGitEnabled(boolean enabled) {
-        gitEnabled = enabled;
-    }
-
-    public String gitRepository() {
-        return gitRepository;
-    }
-
-    public void setGitRepository(String value) {
-        gitRepository = Objects.requireNonNull(value, "value");
-    }
-
-    public String gitRemoteName() {
-        return gitRemoteName;
-    }
-
-    public void setGitRemoteName(String value) {
-        gitRemoteName = Objects.requireNonNull(value, "value");
-    }
-
-    public String gitLfsPatterns() {
-        return gitLfsPatterns;
-    }
-
-    public void setGitLfsPatterns(String value) {
-        gitLfsPatterns = Objects.requireNonNull(value, "value");
-    }
-
-    public RemoteUpload gitRemoteUpload() {
-        return gitRemoteUpload;
-    }
-
-    public void setGitRemoteUpload(RemoteUpload value) {
-        gitRemoteUpload = Objects.requireNonNull(value, "value");
-    }
-
-    public boolean zipEnabled() {
-        return zipEnabled;
-    }
-
-    public void setZipEnabled(boolean enabled) {
-        zipEnabled = enabled;
-    }
-
-    public String zipDestination() {
-        return zipDestination;
-    }
-
-    public void setZipDestination(String value) {
-        zipDestination = Objects.requireNonNull(value, "value");
-    }
-
-    /** Whether a trigger starts backups to a destination. */
     public boolean trigger(DestinationType destination, BackupTrigger trigger) {
-        return triggers.get(Objects.requireNonNull(destination, "destination"))
-                .contains(Objects.requireNonNull(trigger, "trigger"));
+        return triggers.get(destination).contains(trigger);
     }
 
     public void setTrigger(DestinationType destination, BackupTrigger trigger, boolean enabled) {
-        EnumSet<BackupTrigger> destinationTriggers = triggers.get(Objects.requireNonNull(destination, "destination"));
         if (enabled) {
-            destinationTriggers.add(Objects.requireNonNull(trigger, "trigger"));
+            triggers.get(destination).add(trigger);
         } else {
-            destinationTriggers.remove(Objects.requireNonNull(trigger, "trigger"));
+            triggers.get(destination).remove(trigger);
         }
     }
 
-    public boolean worldEnabled(WorldId worldId) {
-        return edit(worldId).enabled;
+    public World world(WorldId worldId) {
+        return worlds.get(worldId);
     }
 
-    public void setWorldEnabled(WorldId worldId, boolean enabled) {
-        edit(worldId).enabled = enabled;
-    }
-
-    public String worldRemoteUrl(WorldId worldId) {
-        return edit(worldId).remoteUrl;
-    }
-
-    public void setWorldRemoteUrl(WorldId worldId, String remoteUrl) {
-        edit(worldId).remoteUrl = Objects.requireNonNull(remoteUrl, "remoteUrl");
-    }
-
-    /** Whether the world uses its own ZIP folder instead of the one on the ZIP tab. */
     public boolean worldZipOverride(WorldId worldId) {
-        return edit(worldId).zipOverride;
+        return world(worldId).zipOverride;
     }
 
-    /**
-     * Ticking the box starts from the folder typed before it was last unticked, or else from the
-     * ZIP tab's folder. Unticking it clears the world's folder and remembers it.
-     */
+    // Unticking remembers the world's folder; ticking brings it back, or starts from the ZIP tab's folder.
     public void setWorldZipOverride(WorldId worldId, boolean override) {
-        WorldEdit edit = edit(worldId);
-        if (override == edit.zipOverride) {
+        World world = world(worldId);
+        if (override == world.zipOverride) {
             return;
         }
-        edit.zipOverride = override;
+        world.zipOverride = override;
         if (override) {
-            edit.zipDestination = edit.rememberedZipDestination.isEmpty()
-                    ? zipDestination
-                    : edit.rememberedZipDestination;
+            world.zipDestination = world.remembered.isEmpty() ? zipDestination : world.remembered;
         } else {
-            edit.rememberedZipDestination = edit.zipDestination;
-            edit.zipDestination = "";
+            world.remembered = world.zipDestination;
+            world.zipDestination = "";
         }
     }
 
-    public String worldZipDestination(WorldId worldId) {
-        return edit(worldId).zipDestination;
-    }
-
-    public void setWorldZipDestination(WorldId worldId, String destination) {
-        edit(worldId).zipDestination = Objects.requireNonNull(destination, "destination");
-    }
-
-    /** What the health footer checks for the fields as they are now. */
-    public SettingsProbeRequest probeRequest() {
-        return new SettingsProbeRequest(
-                gitEnabled,
-                SettingsPaths.parseAbsolute(gitRepository),
-                zipEnabled,
-                SettingsPaths.parseAbsolute(zipDestination));
-    }
-
-    private WorldEdit edit(WorldId worldId) {
-        WorldEdit edit = worlds.get(Objects.requireNonNull(worldId, "worldId"));
-        if (edit == null) {
-            throw new IllegalArgumentException("Unknown world configuration: " + worldId);
-        }
-        return edit;
+    public SettingsHealthProbe.Request probeRequest() {
+        return new SettingsHealthProbe.Request(
+                gitEnabled, parseAbsolute(gitRepository), zipEnabled, parseAbsolute(zipDestination));
     }
 
     private static String pathText(Optional<Path> path) {
         return path.map(Path::toString).orElse("");
     }
 
-    /** One world's fields as typed. */
-    private static final class WorldEdit {
-        private boolean enabled;
-
-        private String remoteUrl;
-
+    public static final class World {
+        public boolean enabled;
+        public String remoteUrl;
+        public String zipDestination;
         private boolean zipOverride;
+        private String remembered = "";
 
-        private String zipDestination;
-
-        private String rememberedZipDestination = "";
-
-        private WorldEdit(WorldConfig world) {
-            enabled = world.enabled();
-            remoteUrl = world.remoteUrl().orElse("");
-            zipDestination = pathText(world.zipDestination());
+        private World(WorldConfig config) {
+            enabled = config.enabled();
+            remoteUrl = config.remoteUrl().orElse("");
+            zipDestination = pathText(config.zipDestination());
             zipOverride = !zipDestination.isEmpty();
         }
 
-        private WorldEdit(WorldEdit source) {
+        private World(World source) {
             enabled = source.enabled;
             remoteUrl = source.remoteUrl;
-            zipOverride = source.zipOverride;
             zipDestination = source.zipDestination;
-            rememberedZipDestination = source.rememberedZipDestination;
+            zipOverride = source.zipOverride;
+            remembered = source.remembered;
         }
     }
 }

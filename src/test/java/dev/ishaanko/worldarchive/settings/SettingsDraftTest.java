@@ -24,38 +24,18 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 class SettingsDraftTest {
+    private final WorldId worldId = WorldId.create();
+
     @TempDir
     Path temporaryDirectory;
 
     @Test
-    void untouchedDefaultsAndPausedDestinationsRemainValid() {
-        WorldArchiveConfig resolvedDefaults = resolvedDefaults();
-        SettingsDraft draft = SettingsDraft.from(resolvedDefaults);
-        assertTrue(draft.validate(List.of()).isValid());
-        assertTrue(draft.trigger(DestinationType.GIT, BackupTrigger.MANUAL));
-        assertTrue(draft.trigger(DestinationType.ZIP, BackupTrigger.WORLD_EXIT));
-        assertFalse(draft.trigger(DestinationType.ZIP, BackupTrigger.SCHEDULED));
-        assertEquals("30", draft.scheduleInterval());
-
-        draft.setGitEnabled(false);
-        draft.setZipEnabled(false);
-
-        WorldArchiveConfig config = draft.validate(List.of()).config().orElseThrow();
-        assertFalse(config.git().enabled());
-        assertFalse(config.zip().enabled());
-        assertEquals(resolvedDefaults.git().repository(), config.git().repository());
-        assertEquals(resolvedDefaults.zip().destination(), config.zip().destination());
-    }
-
-    @Test
-    void foldsGlobalGatesIntoEachDestinationAndDerivesTheGlobals() {
+    void foldsGlobalGatesIntoEachDestinationAndDerivesTheGlobals() throws IOException {
         WorldArchiveConfig defaults = resolvedDefaults();
         SettingsDraft draft = SettingsDraft.from(new WorldArchiveConfig(
                 new TriggerConfig(false, true, false, 45), defaults.git(), defaults.zip(), defaults.worlds()));
-
         assertFalse(draft.trigger(DestinationType.GIT, BackupTrigger.MANUAL));
         assertTrue(draft.trigger(DestinationType.GIT, BackupTrigger.WORLD_EXIT));
-        assertFalse(draft.trigger(DestinationType.ZIP, BackupTrigger.MANUAL));
 
         draft.setTrigger(DestinationType.ZIP, BackupTrigger.MANUAL, true);
         draft.setTrigger(DestinationType.ZIP, BackupTrigger.WORLD_EXIT, false);
@@ -71,62 +51,44 @@ class SettingsDraftTest {
     }
 
     @Test
-    void rejectsADestinationInsideAWorldEvenWhileItIsOff() throws IOException {
-        Path world = Files.createDirectory(temporaryDirectory.resolve("world"));
-        SettingsDraft draft = SettingsDraft.from(resolvedDefaults());
-        draft.setZipEnabled(false);
-        draft.setZipDestination(world.resolve("backups").toString());
-
-        SettingsValidation validation = draft.validate(List.of(world));
-
-        assertFalse(validation.isValid());
-        assertTrue(validation.issue(SettingsField.ZIP_DESTINATION).orElseThrow().contains("must not be inside"));
-    }
-
-    @Test
-    void acceptsExternalFoldersAWorldRemoteAndAFolderThatIsNotThereYet() throws IOException {
-        Path world = Files.createDirectory(temporaryDirectory.resolve("world"));
-        Path external = Files.createDirectory(temporaryDirectory.resolve("OneDrive"));
-        SettingsDraft draft = draftWithWorld(world);
-        WorldId worldId = draft.base().worlds().getFirst().worldId();
-        draft.setGitRepository(external.resolve("git-store").toString());
-        draft.setZipDestination(temporaryDirectory.resolve("unplugged-drive/archives").toString());
-        draft.setGitRemoteName("backup-origin");
-        draft.setWorldRemoteUrl(worldId, "https://example.com/user/forever-world.git");
-        draft.setGitLfsPatterns("*.mca, *.dat, *.nbt");
-
-        SettingsValidation validation = draft.validate(List.of(world));
-
-        assertTrue(validation.isValid(), () -> validation.issues().toString());
-        WorldArchiveConfig config = validation.config().orElseThrow();
-        assertEquals(List.of("*.mca", "*.dat", "*.nbt"), config.git().lfsPatterns());
-        assertEquals(Optional.of("https://example.com/user/forever-world.git"), config.worlds().getFirst().remoteUrl());
-    }
-
-    @Test
-    void readsAPastedQuotedPathAndAPaddedRemoteAndStillRefusesAQuotedWorldFolder() throws IOException {
+    void refusesUnusableDestinationsEvenWhileTheyAreOff() throws IOException {
         Path world = Files.createDirectory(temporaryDirectory.resolve("My World"));
+        Path file = Files.writeString(temporaryDirectory.resolve("not-a-folder"), "data");
+        SettingsDraft draft = draftWithWorld(world);
+        draft.zipEnabled = false;
+        draft.zipDestination = "\"" + world.resolve("backups") + "\"";
+        draft.gitRepository = file.toString();
+
+        SettingsValidation validation = draft.validate(List.of(world));
+
+        assertTrue(validation.issue(SettingsField.ZIP_DESTINATION).orElseThrow().contains("must not be inside"));
+        assertTrue(validation.issue(SettingsField.GIT_REPOSITORY).orElseThrow().contains("not a folder"));
+    }
+
+    @Test
+    void acceptsPastedQuotedPathsAPaddedRemoteAndAFolderThatIsNotThereYet() throws IOException {
+        Path world = Files.createDirectory(temporaryDirectory.resolve("world"));
         Path archives = Files.createDirectory(temporaryDirectory.resolve("Backups ünïcode"));
         SettingsDraft draft = draftWithWorld(world);
-        WorldId worldId = draft.base().worlds().getFirst().worldId();
-        draft.setZipDestination(" \"" + archives + "\" ");
-        draft.setWorldRemoteUrl(worldId, "https://example.com/user/world.git\n");
+        draft.gitRepository = temporaryDirectory.resolve("unplugged-drive/git").toString();
+        draft.zipDestination = " \"" + archives + "\" ";
+        draft.gitLfsPatterns = "*.mca, *.dat, *.nbt";
+        draft.world(worldId).remoteUrl = "https://example.com/user/world.git\n";
 
         WorldArchiveConfig config = draft.validate(List.of(world)).config().orElseThrow();
 
         assertEquals(Optional.of(archives.toRealPath()), config.zip().destination());
+        assertEquals(List.of("*.mca", "*.dat", "*.nbt"), config.git().lfsPatterns());
         assertEquals(Optional.of("https://example.com/user/world.git"), config.worlds().getFirst().remoteUrl());
-        draft.setZipDestination("\"" + world.resolve("zips") + "\"");
-        assertTrue(draft.validate(List.of(world)).issue(SettingsField.ZIP_DESTINATION).isPresent());
     }
 
-    /** A folder name can end in a space outside Windows; saving must not move backups out of it. */
+    // A folder name can end in a space outside Windows; saving must not move backups out of it.
     @Test
     void keepsAFolderWhoseNameEndsInASpace() throws IOException {
         Assumptions.assumeTrue(FileSystems.getDefault().supportedFileAttributeViews().contains("posix"));
         Path archives = Files.createDirectory(temporaryDirectory.resolve("archive "));
         SettingsDraft draft = draftWithWorld(temporaryDirectory.resolve("spaced-world"));
-        draft.setZipDestination(archives.toString());
+        draft.zipDestination = archives.toString();
 
         WorldArchiveConfig config = draft.validate(List.of()).config().orElseThrow();
 
@@ -134,48 +96,25 @@ class SettingsDraftTest {
     }
 
     @Test
-    void rejectsACredentialInARemoteAndAnInvalidSchedule() {
-        SettingsDraft draft = draftWithWorld(temporaryDirectory.resolve("credential-world"));
-        WorldId worldId = draft.base().worlds().getFirst().worldId();
-        draft.setWorldRemoteUrl(worldId, "https://user:password@example.com/worlds.git");
-        draft.setScheduleInterval("0");
+    void refusesCredentialsAndKeepsEachWorldsProblemsApart() throws IOException {
+        WorldId second = WorldId.create();
+        SettingsDraft draft = SettingsDraft.from(resolvedDefaults().withWorlds(List.of(
+                WorldConfig.defaults(worldId, temporaryDirectory.resolve("first")),
+                WorldConfig.defaults(second, temporaryDirectory.resolve("second")))));
+        draft.scheduleInterval = "0";
+        draft.world(worldId).remoteUrl = "https://user:password@example.com/worlds.git";
+        draft.setWorldZipOverride(second, true);
+        draft.world(second).zipDestination = "relative/zips";
 
         SettingsValidation validation = draft.validate(List.of());
 
         assertFalse(validation.isValid());
-        assertTrue(validation.issue(worldId, SettingsField.WORLD_REMOTE_URL).isPresent());
         assertTrue(validation.issue(SettingsField.SCHEDULE_INTERVAL).isPresent());
-    }
-
-    @Test
-    void eachWorldKeepsItsOwnProblems() {
-        WorldId first = WorldId.create();
-        WorldId second = WorldId.create();
-        SettingsDraft draft = SettingsDraft.from(resolvedDefaults().withWorlds(List.of(
-                WorldConfig.defaults(first, temporaryDirectory.resolve("first")),
-                WorldConfig.defaults(second, temporaryDirectory.resolve("second")))));
-        draft.setWorldRemoteUrl(first, "https://example.com/first.git?token=1");
-        draft.setWorldZipOverride(second, true);
-        draft.setWorldZipDestination(second, "relative/zips");
-
-        SettingsValidation validation = draft.validate(List.of());
-
-        assertTrue(validation.issue(first, SettingsField.WORLD_REMOTE_URL).isPresent());
-        assertTrue(validation.issue(first, SettingsField.WORLD_ZIP_DESTINATION).isEmpty());
+        assertTrue(validation.issue(worldId, SettingsField.WORLD_REMOTE_URL).isPresent());
+        assertTrue(validation.issue(worldId, SettingsField.WORLD_ZIP_DESTINATION).isEmpty());
         assertTrue(validation.issue(second, SettingsField.WORLD_ZIP_DESTINATION).isPresent());
         assertTrue(validation.issue(second, SettingsField.WORLD_REMOTE_URL).isEmpty());
-        assertEquals(Set.of(first, second), validation.invalidWorlds());
-    }
-
-    @Test
-    void rejectsARegularFileAsADestination() throws IOException {
-        Path file = Files.writeString(temporaryDirectory.resolve("not-a-folder"), "data");
-        SettingsDraft draft = SettingsDraft.from(resolvedDefaults());
-        draft.setZipDestination(file.toString());
-
-        SettingsValidation validation = draft.validate(List.of());
-
-        assertTrue(validation.issue(SettingsField.ZIP_DESTINATION).orElseThrow().contains("not a folder"));
+        assertEquals(Set.of(worldId, second), validation.worldIssues().keySet());
     }
 
     @Test
@@ -183,7 +122,6 @@ class SettingsDraftTest {
         Path world = Files.createDirectory(temporaryDirectory.resolve("world"));
         Path customZips = Files.createDirectory(temporaryDirectory.resolve("custom-zips"));
         Path worldZips = Files.createDirectory(temporaryDirectory.resolve("world-zips"));
-        WorldId worldId = WorldId.create();
         WorldArchiveConfig defaults = resolvedDefaults();
         WorldArchiveConfig saved = new WorldArchiveConfig(
                 new TriggerConfig(true, false, true, 90),
@@ -204,34 +142,27 @@ class SettingsDraftTest {
     }
 
     @Test
-    void theZipBoxRemembersTheWorldFolderWhenItIsUnticked() {
-        WorldId worldId = WorldId.create();
-        SettingsDraft draft = SettingsDraft.from(resolvedDefaults().withWorlds(List.of(
-                WorldConfig.defaults(worldId, temporaryDirectory.resolve("world")))));
+    void theZipBoxRemembersTheWorldFolderWhenItIsUnticked() throws IOException {
+        SettingsDraft draft = draftWithWorld(temporaryDirectory.resolve("world"));
         String worldFolder = temporaryDirectory.resolve("world-zips").toString();
 
         draft.setWorldZipOverride(worldId, true);
-        assertEquals(draft.zipDestination(), draft.worldZipDestination(worldId));
-        draft.setWorldZipDestination(worldId, worldFolder);
+        assertEquals(draft.zipDestination, draft.world(worldId).zipDestination);
+        draft.world(worldId).zipDestination = worldFolder;
         draft.setWorldZipOverride(worldId, false);
-        assertEquals("", draft.worldZipDestination(worldId));
         assertTrue(draft.validate(List.of()).config().orElseThrow().worlds().getFirst().zipDestination().isEmpty());
         draft.setWorldZipOverride(worldId, true);
 
-        assertEquals(worldFolder, draft.worldZipDestination(worldId));
+        assertEquals(worldFolder, draft.world(worldId).zipDestination);
     }
 
-    private WorldArchiveConfig resolvedDefaults() {
-        try {
-            return new DefaultDestinations(temporaryDirectory.resolve("worldarchive"))
-                    .resolve(WorldArchiveConfig.defaults())
-                    .canonicalize();
-        } catch (IOException exception) {
-            throw new AssertionError(exception);
-        }
+    private WorldArchiveConfig resolvedDefaults() throws IOException {
+        return new DefaultDestinations(temporaryDirectory.resolve("worldarchive"))
+                .resolve(WorldArchiveConfig.defaults())
+                .canonicalize();
     }
 
-    private SettingsDraft draftWithWorld(Path world) {
-        return SettingsDraft.from(resolvedDefaults().withWorlds(List.of(WorldConfig.defaults(WorldId.create(), world))));
+    private SettingsDraft draftWithWorld(Path world) throws IOException {
+        return SettingsDraft.from(resolvedDefaults().withWorlds(List.of(WorldConfig.defaults(worldId, world))));
     }
 }

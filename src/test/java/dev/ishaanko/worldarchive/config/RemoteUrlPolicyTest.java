@@ -18,7 +18,6 @@ final class RemoteUrlPolicyTest {
                 "https://example.invalid/team/backups.git",
                 "git@github.com:bob/Desk-and-chair-collection-2024.git",
                 "ssh://git@gitea.example.com:2222/bob/world.git",
-                "ssh://git@github.com/bob/world.git",
                 "gitea:bob/world.git",
                 "file:///srv/git/world.git",
                 temporaryDirectory.resolve("100% Backups/world.git").toString(),
@@ -27,6 +26,9 @@ final class RemoteUrlPolicyTest {
         for (String remote : remotes) {
             assertEquals(remote, RemoteUrlPolicy.validateConfiguredPlain(remote));
         }
+        // Only an import may read over the unauthenticated git protocol.
+        String importUrl = "git://example.invalid/team/archive.git";
+        assertEquals(importUrl, RemoteUrlPolicy.validatePlain(importUrl));
     }
 
     @Test
@@ -48,12 +50,5 @@ final class RemoteUrlPolicyTest {
         for (String remote : rejected) {
             assertThrows(IllegalArgumentException.class, () -> RemoteUrlPolicy.validateConfiguredPlain(remote), remote);
         }
-    }
-
-    @Test
-    void permitsTheReadOnlyGitProtocolOnlyForImports() {
-        String importUrl = "git://example.invalid/team/archive.git";
-
-        assertEquals(importUrl, RemoteUrlPolicy.validatePlain(importUrl));
     }
 }

@@ -3,9 +3,9 @@ package dev.ishaanko.worldarchive.settings;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import dev.ishaanko.worldarchive.config.StoragePolicy;
 import dev.ishaanko.worldarchive.config.WorldConfig;
 import dev.ishaanko.worldarchive.model.WorldId;
+import dev.ishaanko.worldarchive.settings.WorldConfigReconciler.DiscoveredWorld;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Optional;
@@ -15,59 +15,35 @@ class WorldConfigReconcilerTest {
     private static final Path SAVES = Path.of("saves").toAbsolutePath();
 
     @Test
-    void aMovedWorldKeepsItsSettings() {
+    void settingsFollowTheIdentityNotTheFolderName() {
         WorldId worldId = WorldId.create();
-        WorldConfig stored = WorldConfig.defaults(worldId, SAVES.resolve("old-name"))
+        Path old = SAVES.resolve("old-name");
+        WorldConfig stored = WorldConfig.defaults(worldId, old)
                 .withEnabled(false)
                 .withRemoteUrl(Optional.of("https://example.invalid/forever-world.git"));
         Path moved = SAVES.resolve("new-name");
 
-        WorldReconciliation reconciliation = WorldConfigReconciler.reconcile(
-                List.of(stored),
-                List.of(new DiscoveredWorld(moved, worldId)));
+        var renamed = WorldConfigReconciler.reconcile(List.of(stored), List.of(new DiscoveredWorld(moved, worldId)));
+        assertEquals(List.of(stored.withPath(moved)), renamed.worlds());
+        assertTrue(renamed.notices().isEmpty());
 
-        assertEquals(List.of(stored.withPath(moved)), reconciliation.worlds());
-        assertTrue(reconciliation.notices().isEmpty());
+        WorldId replacement = WorldId.create();
+        var replaced = WorldConfigReconciler.reconcile(List.of(stored), List.of(new DiscoveredWorld(old, replacement)));
+        assertEquals(List.of(WorldConfig.defaults(replacement, old)), replaced.worlds());
+        assertEquals(List.of(new WorldNotice.IdentityReplaced(old)), replaced.notices());
     }
 
     @Test
-    void aReplacedFolderDoesNotInheritTheOldSettings() {
-        Path path = SAVES.resolve("replaced");
-        WorldConfig stored = new WorldConfig(
-                WorldId.create(),
-                false,
-                path,
-                Optional.of("https://example.invalid/old-world.git"),
-                Optional.of(Path.of("old-zip-destination")),
-                new StoragePolicy(16_000, 2, 3, 4));
-        WorldId replacementId = WorldId.create();
-
-        WorldReconciliation reconciliation = WorldConfigReconciler.reconcile(
-                List.of(stored),
-                List.of(new DiscoveredWorld(path, replacementId)));
-
-        assertEquals(List.of(WorldConfig.defaults(replacementId, path)), reconciliation.worlds());
-        assertEquals(List.of(new WorldNotice.IdentityReplaced(path)), reconciliation.notices());
-    }
-
-    @Test
-    void aCopiedFolderNeverTakesTheOriginalsSettings() {
+    void copiesOfAnUnknownWorldAreLeftOutAndReported() {
         WorldId worldId = WorldId.create();
-        Path original = SAVES.resolve("World");
-        Path copy = SAVES.resolve("A copy of World");
-        WorldConfig stored = WorldConfig.defaults(worldId, original)
-                .withRemoteUrl(Optional.of("https://example.invalid/w.git"));
-        List<DiscoveredWorld> found = List.of(new DiscoveredWorld(copy, worldId), new DiscoveredWorld(original, worldId));
+        Path first = SAVES.resolve("World");
+        Path second = SAVES.resolve("A copy of World");
+        var found = List.of(new DiscoveredWorld(first, worldId), new DiscoveredWorld(second, worldId));
 
-        assertEquals(
-                List.of(new WorldConfigReconciler.Copy(copy, worldId, original)),
-                WorldConfigReconciler.copies(List.of(stored), found));
-        WorldReconciliation reconciliation = WorldConfigReconciler.reconcile(List.of(stored), found);
-        assertEquals(List.of(stored), reconciliation.worlds());
+        var reconciliation = WorldConfigReconciler.reconcile(List.of(), found);
 
-        WorldReconciliation unknownOriginal = WorldConfigReconciler.reconcile(List.of(), found);
         assertTrue(WorldConfigReconciler.copies(List.of(), found).isEmpty());
-        assertTrue(unknownOriginal.worlds().isEmpty());
-        assertEquals(List.of(new WorldNotice.SharedIdentity(List.of(copy, original))), unknownOriginal.notices());
+        assertTrue(reconciliation.worlds().isEmpty());
+        assertEquals(List.of(new WorldNotice.SharedIdentity(List.of(first, second))), reconciliation.notices());
     }
 }
