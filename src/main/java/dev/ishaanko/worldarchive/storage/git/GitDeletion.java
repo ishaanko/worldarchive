@@ -4,13 +4,10 @@ import dev.ishaanko.worldarchive.model.SafeText;
 
 public record GitDeletion(Outcome outcome, String message) {
     public enum Outcome {
-        /** This computer's copy, the remote copy, or both were removed; none is left. */
         DELETED,
-        /** Neither this computer nor the world's remote has the backup. */
         NOT_FOUND,
-        /** No copy here and no remote to check: for a backup that was synced, a remote copy may still exist. */
+        /** No copy here and no remote to check: a synced backup may still have a remote copy. */
         REMOTE_NOT_CONFIGURED,
-        /** Nothing more was removed than the message says; the backup still exists somewhere. */
         FAILED
     }
 

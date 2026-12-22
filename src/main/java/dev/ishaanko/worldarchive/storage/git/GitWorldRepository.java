@@ -38,21 +38,13 @@ import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/**
- * All Git work for one world's repository; every method blocks. Work that writes, or reads objects
- * that compaction could remove, holds the repository lock; listing refs does not.
- */
+// Work that writes, or reads objects compaction could remove, holds the repository lock.
 final class GitWorldRepository {
     private static final Logger LOGGER = LoggerFactory.getLogger("WorldArchive");
-
     private static final Pattern SNAPSHOT_REF =
             Pattern.compile("refs/heads/worldarchive/([0-9a-f-]{36})/([0-9a-f-]{36})");
-
-    // Git's own gc.auto and gc.autoPackLimit defaults.
     private static final int LOOSE_OBJECT_LIMIT = 6_700;
-
     private static final int PACK_LIMIT = 50;
-
     private final WorldId worldId;
     private final GitRepository repository;
     private final GitLfsObjects lfs;
@@ -94,7 +86,6 @@ final class GitWorldRepository {
         return GitRepositoryLock.withLock(repository.directory(), repository.settings().commandTimeout(), work);
     }
 
-    /** A snapshot that is not uploaded, by the setting or by a failure, stays here. */
     DestinationResult createBackup(BackupCapture capture, ProgressListener listener) {
         BackupManifest manifest = capture.manifest();
         OperationId operationId = OperationId.create();
@@ -155,7 +146,6 @@ final class GitWorldRepository {
         return snapshot;
     }
 
-    /** Newest first. */
     List<GitSnapshot> snapshots() throws IOException, InterruptedException, GitStorageException {
         if (!Files.isDirectory(repository.directory(), LinkOption.NOFOLLOW_LINKS)) {
             return List.of();
@@ -188,7 +178,6 @@ final class GitWorldRepository {
         return find(snapshots(), backupId);
     }
 
-    /** A damaged copy is a failed verification, not an error. */
     GitVerification verifyLocal(BackupId backupId) throws IOException, InterruptedException, GitStorageException {
         return locked(() -> {
             GitSnapshot snapshot = snapshot(backupId).orElseThrow(GitWorldRepository::noLocalCopy);
@@ -201,7 +190,6 @@ final class GitWorldRepository {
         });
     }
 
-    /** A missing or damaged local copy is replaced by the remote's, which is then the one checked. */
     GitVerification verifyRestorable(BackupId backupId, BackupManifest expected)
             throws IOException, InterruptedException, GitStorageException {
         return locked(() -> {
@@ -223,7 +211,6 @@ final class GitWorldRepository {
         });
     }
 
-    /** When this computer's copy is missing or damaged, the staging folder is emptied and the remote's is used. */
     void restore(BackupId backupId, BackupManifest expected, Path staging)
             throws IOException, InterruptedException, GitStorageException {
         requireEmptyFolder(staging);
@@ -248,10 +235,6 @@ final class GitWorldRepository {
         });
     }
 
-    /**
-     * Downloads the backup into a private ref, checks it (writing its files when restoring) and keeps
-     * it as this computer's copy.
-     */
     private void fromRemote(BackupId backupId, BackupManifest expected, Optional<GitSnapshot> local,
             Optional<Path> staging, Optional<Exception> localProblem)
             throws IOException, InterruptedException, GitStorageException {
@@ -321,7 +304,6 @@ final class GitWorldRepository {
         });
     }
 
-    /** The remote is never contacted. */
     boolean deleteLocal(BackupId backupId) throws IOException, InterruptedException, GitStorageException {
         return locked(() -> {
             Optional<GitSnapshot> snapshot = snapshot(backupId);
@@ -356,11 +338,6 @@ final class GitWorldRepository {
         });
     }
 
-    /**
-     * Frees the space of deleted snapshots: drops the refs that could keep them alive (the old local
-     * history branch and private refs a stopped operation left), lets Git remove every unreachable
-     * object, then deletes each LFS object no remaining object points at.
-     */
     void compact() throws IOException, InterruptedException, GitStorageException {
         locked(() -> {
             if (!repository.exists()) {
@@ -376,7 +353,6 @@ final class GitWorldRepository {
         });
     }
 
-    /** For after a delete or a conversion, which a compaction problem never fails. */
     void compactQuietly() {
         try {
             compact();
@@ -402,7 +378,6 @@ final class GitWorldRepository {
         return repository.exists() ? locked(() -> new GitSnapshotConverter(this).oldFormatCount()) : 0;
     }
 
-    /** Downloads the LFS objects of an imported snapshot from its source and checks it fully. */
     GitVerification hydrate(BackupId backupId, BackupManifest expected, String expectedCommit, String sourceUrl)
             throws IOException, InterruptedException, GitStorageException {
         return locked(() -> {
@@ -467,7 +442,6 @@ final class GitWorldRepository {
         return Math.max(1, (bytes + 999_999) / 1_000_000) + " MB";
     }
 
-    /** Lets Git pack loose objects when there are many, or merge packs when there are many. */
     private void packIfNeeded() {
         Path objects = repository.directory().resolve("objects");
         try (Stream<Path> loose = listOrEmpty(objects.resolve("17"));

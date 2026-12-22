@@ -4,10 +4,6 @@ import dev.ishaanko.worldarchive.model.BackupId;
 import java.time.Instant;
 import java.util.List;
 
-/**
- * What one conversion to the bucket format did. {@code unchanged} backups needed nothing; a
- * cancelled conversion still lists what it converted before it stopped.
- */
 public record GitConversion(
         List<BackupId> converted,
         int unchanged,

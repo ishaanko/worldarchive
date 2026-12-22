@@ -2,7 +2,6 @@ package dev.ishaanko.worldarchive.storage.git;
 
 import java.util.Optional;
 
-/** Git and Git LFS, checked independently: a tool that works has a version, one that does not a failure. */
 public record GitToolHealth(
         Optional<String> gitVersion,
         Optional<String> lfsVersion,
@@ -16,10 +15,6 @@ public record GitToolHealth(
         return lfsVersion.isPresent();
     }
 
-    /**
-     * A local backup does not need Git LFS, but sync, restore from a remote and import do, and one rule
-     * for every Git backup is easier to understand than one that changes when a remote is added.
-     */
     public boolean available() {
         return gitAvailable() && lfsAvailable();
     }

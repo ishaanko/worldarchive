@@ -18,24 +18,14 @@ import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/**
- * Brings backups in from another repository in two steps: a preview fetches WorldArchive's branches
- * into a private repository, and an install checks each chosen snapshot fully before publishing it.
- */
 final class GitImporter {
     private static final Logger LOGGER = LoggerFactory.getLogger("WorldArchive");
-
     static final int MAXIMUM_COMMITS = 10_000;
-
     private static final String IMPORT_REFS = "refs/worldarchive/import/";
-
     private static final String CANDIDATE_REFS = "refs/worldarchive/candidates/";
-
     // Commits or refs per command, well below the Windows command line limit.
     private static final int PER_COMMAND = 200;
-
     private final GitBackendSettings settings;
-
     private final GitCommandRunner runner;
 
     GitImporter(GitBackendSettings settings, GitCommandRunner runner) {
@@ -99,7 +89,6 @@ final class GitImporter {
         return new GitPreparedImport(source, preview.directory(), List.copyOf(candidates.values()), issues);
     }
 
-    /** Installs the chosen candidates of one world; one that fails its check is reported and not installed. */
     Map<BackupId, GitImportInstallStatus> install(
             GitWorldRepository world,
             Path previewRepository,
@@ -154,7 +143,6 @@ final class GitImporter {
         }
     }
 
-    // A failed download is only logged: the full check of each snapshot decides what is installed.
     private static void fetchLfsObjects(GitRepository repository, List<GitImportCandidate> incoming, String source)
             throws InterruptedException {
         for (List<GitImportCandidate> batch : batches(incoming)) {
@@ -170,7 +158,6 @@ final class GitImporter {
         }
     }
 
-    /** Returns the ref instructions that publish the snapshots that pass. */
     private static List<String> checked(
             GitWorldRepository world,
             List<GitImportCandidate> incoming,

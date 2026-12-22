@@ -30,30 +30,19 @@ import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/** One world's remote: its backup branches, when backups upload to it, and {@code main}. */
 final class GitRemote {
     private static final Logger LOGGER = LoggerFactory.getLogger("WorldArchive");
-
-    // Remote backups depend on these branch names, so they never change. main follows the newest backup.
+    // Persisted: remote backups depend on these names. main follows the newest backup.
     private static final String MAIN = "refs/heads/main";
-
     private static final String BRANCHES = "refs/heads/backups/";
-
     private static final DateTimeFormatter TIMESTAMP =
             DateTimeFormatter.ofPattern("uuuu-MM-dd/HH-mm-ss'Z'").withZone(ZoneOffset.UTC);
-
     private static final Pattern BRANCH =
             Pattern.compile(BRANCHES + "(\\d{4}-\\d{2}-\\d{2}/\\d{2}-\\d{2}-\\d{2}Z)-([0-9a-f-]{36})");
-
     private static final String SOURCE_IDENTITY = "source-identity: ";
-
-    // Holds the local day of the last upload and the remote it went to, for RemoteUpload.ONCE_A_DAY.
     private static final String LAST_UPLOAD = "worldarchive/last-upload";
-
     private static final int LAST_UPLOAD_BYTES = 4_096;
-
     private final GitRepository repository;
-
     private final WorldId worldId;
 
     GitRemote(GitRepository repository, WorldId worldId) {
@@ -69,7 +58,6 @@ final class GitRemote {
             return snapshots.stream().filter(branch -> branch.backupId().equals(backupId)).toList();
         }
 
-        /** Each backup's commit, for every backup whose branches agree on one commit. */
         Map<BackupId, String> commits() {
             Map<BackupId, Set<String>> commits = snapshots.stream().collect(Collectors.groupingBy(
                     Branch::backupId, Collectors.mapping(Branch::commitId, Collectors.toSet())));
@@ -79,7 +67,6 @@ final class GitRemote {
         }
     }
 
-    /** A change of one remote branch: moved to a commit, or deleted when the commit is empty. */
     record Change(String refName, String expectedCommit, Optional<String> newCommit) {
         static Change delete(Branch branch) {
             return new Change(branch.refName(), branch.commitId(), Optional.empty());
@@ -100,7 +87,6 @@ final class GitRemote {
 
     Branches branches() throws IOException, InterruptedException, GitStorageException {
         repository.connectRemote();
-        // Versions 0.1.0 to 0.1.3 named a branch worldarchive/<world id>/<backup id>.
         String legacy = "refs/heads/worldarchive/" + worldId + "/";
         String listing = repository.network("ls-remote", "--refs", remoteName(), MAIN, BRANCHES + "*", legacy + "*");
         Optional<String> main = Optional.empty();
@@ -141,7 +127,6 @@ final class GitRemote {
         }
     }
 
-    /** Whether a backup made on {@code day} uploads on its own, by the upload setting. */
     boolean uploadsOn(LocalDate day) {
         return switch (repository.settings().remoteUpload()) {
             case EVERY_BACKUP -> true;
@@ -150,15 +135,10 @@ final class GitRemote {
         };
     }
 
-    /** Uploads a new snapshot and records the day; a failed or cancelled upload leaves it pending. */
     DestinationResult upload(GitSnapshot snapshot, boolean moveMain, LocalDate day) {
         return attempt(snapshot, day, () -> push(snapshot, moveMain, Optional.empty()));
     }
 
-    /**
-     * Uploads a backup the player syncs. A branch holding the same backup in its old form, as after a
-     * conversion here, is replaced; one holding anything else is left, and the remote refuses the upload.
-     */
     DestinationResult sync(GitSnapshot snapshot, List<GitSnapshot> local, LocalDate today) {
         return attempt(snapshot, today, () -> {
             Branches branches = branches();
@@ -183,10 +163,6 @@ final class GitRemote {
         });
     }
 
-    /**
-     * A newer backup that never uploaded does not count, and one deleted here still does. An old-named
-     * branch has no time of its own, so this computer's snapshot supplies it.
-     */
     private static boolean holdsNewer(Branches branches, GitSnapshot snapshot, List<GitSnapshot> local) {
         Instant own = snapshot.committedAt().truncatedTo(ChronoUnit.SECONDS);
         Map<BackupId, Instant> here = new HashMap<>();
@@ -218,7 +194,6 @@ final class GitRemote {
                 "This computer's Git copy is safe; " + reason + ". Sync the backup to try the upload again.");
     }
 
-    /** Empty when there is no marker or it cannot be read, so the backup uploads. */
     private Optional<String> lastUpload() {
         Path marker = repository.directory().resolve(LAST_UPLOAD);
         if (!Files.isRegularFile(marker, LinkOption.NOFOLLOW_LINKS)) {
@@ -227,12 +202,11 @@ final class GitRemote {
         try {
             return Optional.of(AtomicFiles.readUtf8(marker, LAST_UPLOAD_BYTES));
         } catch (IOException exception) {
-            LOGGER.warn("Git could not read when world {} last uploaded: {}", worldId, exception.toString());
+            LOGGER.warn("Git could not read when world {} last uploaded: {}", worldId, SafeText.from(exception, "", 512));
             return Optional.empty();
         }
     }
 
-    // The remote is part of the mark, so a new remote gets the next backup even on a day the old one had one.
     private String uploadMark(LocalDate day) {
         return day + "\n" + repository.settings().remoteUrl().orElse("") + "\n";
     }
@@ -241,16 +215,10 @@ final class GitRemote {
         try {
             AtomicFiles.writeUtf8(repository.directory().resolve(LAST_UPLOAD), uploadMark(day), LAST_UPLOAD_BYTES);
         } catch (IOException exception) {
-            LOGGER.warn("Git could not record the upload of world {}: {}", worldId, exception.toString());
+            LOGGER.warn("Git could not record the upload of world {}: {}", worldId, SafeText.from(exception, "", 512));
         }
     }
 
-    /**
-     * Uploads the LFS objects, then the branch and, when asked, {@code main} in the same push, so a new
-     * remote makes it the default branch. Only the branch must arrive: {@code main} may be protected.
-     *
-     * @param replacing the commit the remote's branch holds when it is to be replaced, which the push leases
-     */
     private void push(GitSnapshot snapshot, boolean moveMain, Optional<String> replacing)
             throws IOException, InterruptedException, GitStorageException {
         repository.connectRemote();
@@ -296,7 +264,6 @@ final class GitRemote {
         return outcomes;
     }
 
-    /** Fetches one remote branch into a private ref, without LFS objects, and returns its commit. */
     String fetch(Branch branch, String privateRef) throws IOException, InterruptedException, GitStorageException {
         repository.connectRemote();
         repository.network("fetch", "--no-tags", "--no-write-fetch-head", "--progress", remoteName(),
@@ -309,10 +276,6 @@ final class GitRemote {
         return "refs/worldarchive/fetch/" + UUID.randomUUID();
     }
 
-    /**
-     * Whether a remote branch holds the local commit's backup in another form, such as before a
-     * conversion: both commit messages carry the same {@code source-identity}, which binds one manifest.
-     */
     boolean holdsSameBackup(Branch branch, String localCommit)
             throws IOException, InterruptedException, GitStorageException {
         Optional<String> local = sourceIdentity(localCommit);
@@ -346,7 +309,6 @@ final class GitRemote {
         repository.network("lfs", "fetch", remoteName(), commit);
     }
 
-    /** One atomic push that leases every branch, so a refused or moved branch leaves all as they were. */
     void change(List<Change> changes) throws IOException, InterruptedException, GitStorageException {
         List<String> arguments =
                 new ArrayList<>(List.of("push", "--atomic", "--porcelain", "--no-verify", "--progress"));

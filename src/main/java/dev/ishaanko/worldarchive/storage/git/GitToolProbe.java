@@ -11,10 +11,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
-/** Checks Git and Git LFS independently, so a partial installation is never reported healthy. */
 public final class GitToolProbe {
     private static final Pattern GIT_VERSION = Pattern.compile("git version (\\d{1,6})\\.(\\d{1,6})\\b");
-
     private final GitBackendSettings settings;
     private final GitCommandRunner runner;
 

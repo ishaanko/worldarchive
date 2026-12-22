@@ -12,19 +12,14 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.locks.ReentrantLock;
 
-/**
- * Serializes work on one repository: a fair lock per path covers every store in this game, also an old
- * one finishing after a settings change, and then a file lock beside the repository covers another game.
- */
+// Lock order: the in-game fair lock per path, then the file lock that covers another running game.
 final class GitRepositoryLock {
     private static final ConcurrentMap<Path, ReentrantLock> LOCKS = new ConcurrentHashMap<>();
-
     private static final long RETRY_MILLIS = 25;
 
     private GitRepositoryLock() {
     }
 
-    // The wait limit makes a second game or a stale lock on a network share fail instead of blocking forever.
     static <T> T withLock(Path repository, Duration crossProcessWait, GitInterruptibleOperation<T> work)
             throws IOException, InterruptedException, GitStorageException {
         Path key = repository.toAbsolutePath().normalize();
@@ -55,7 +50,6 @@ final class GitRepositoryLock {
                     return lock;
                 }
             } catch (OverlappingFileLockException _) {
-                // Held by this game through another path to the same file.
             }
             if (System.nanoTime() - deadline >= 0) {
                 throw new GitStorageException(

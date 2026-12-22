@@ -3,7 +3,6 @@ package dev.ishaanko.worldarchive.storage.git;
 import java.nio.file.Path;
 import java.util.List;
 
-/** A private fetched repository kept between preview and confirmation; closing deletes its temporary folder. */
 public final class GitPreparedImport implements AutoCloseable {
     private final String remote;
     private final Path repository;

@@ -4,7 +4,6 @@ import dev.ishaanko.worldarchive.model.BackupId;
 import dev.ishaanko.worldarchive.model.WorldId;
 import java.time.Instant;
 
-/** One backup's snapshot: the ref that names it, the commit it points at, and that commit's time. */
 public record GitSnapshot(WorldId worldId, BackupId backupId, String refName, String commitId, Instant committedAt) {
     public GitSnapshot {
         if (!refName.equals(refName(worldId, backupId))) {

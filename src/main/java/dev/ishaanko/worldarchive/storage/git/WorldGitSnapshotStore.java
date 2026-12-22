@@ -32,20 +32,13 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
-/**
- * The entry point for Git backups: one bare repository per world, {@code <world id>.git}, each with
- * an optional remote of its own. Operations run on the executor; cancelling one's future with
- * interruption stops the Git processes it started.
- */
 public final class WorldGitSnapshotStore implements BackupBackend {
     private static final String REPOSITORY_SUFFIX = ".git";
-
     private final GitBackendSettings settings;
     private final Map<WorldId, String> worldRemoteUrls;
     private final GitCommandRunner runner;
     private final ExecutorService executor;
     private final ConcurrentMap<WorldId, GitWorldRepository> worlds = new ConcurrentHashMap<>();
-    // Set by the first check that finds both tools, so later backups skip the check.
     private final AtomicReference<GitToolHealth> workingTools = new AtomicReference<>();
 
     public WorldGitSnapshotStore(GitBackendSettings settings, Map<WorldId, String> worldRemoteUrls,
@@ -65,7 +58,6 @@ public final class WorldGitSnapshotStore implements BackupBackend {
         return submit(this::checkTools);
     }
 
-    /** Runs on the calling thread. */
     @Override
     public DestinationResult createBackup(BackupCapture capture, ProgressListener progressListener)
             throws InterruptedException {
@@ -79,7 +71,6 @@ public final class WorldGitSnapshotStore implements BackupBackend {
         return world(capture.manifest().worldId()).createBackup(capture, progressListener);
     }
 
-    /** Newest first; all worlds when none is named. */
     public CompletionStage<List<GitSnapshot>> listSnapshots(Optional<WorldId> worldId) {
         return submit(() -> {
             List<GitSnapshot> snapshots = new ArrayList<>();
@@ -91,7 +82,6 @@ public final class WorldGitSnapshotStore implements BackupBackend {
         });
     }
 
-    /** A snapshot whose manifest is missing or does not match its commit is left out. */
     public CompletionStage<Map<BackupId, BackupManifest>> readManifests(WorldId worldId,
             Collection<GitSnapshot> snapshots) {
         List<GitSnapshot> requested = List.copyOf(snapshots);
@@ -101,7 +91,6 @@ public final class WorldGitSnapshotStore implements BackupBackend {
         });
     }
 
-    /** Fails when there is no copy to restore; the remote's replaces a missing or damaged local one. */
     public CompletionStage<GitVerification> verifyRestorableSnapshot(WorldId worldId, BackupId backupId,
             BackupManifest expectedManifest) {
         return submit(() -> world(worldId).verifyRestorable(backupId, expectedManifest));
@@ -111,7 +100,6 @@ public final class WorldGitSnapshotStore implements BackupBackend {
         return submit(() -> world(worldId).verifyLocal(backupId));
     }
 
-    /** Restores into an empty staging folder that the caller owns and returns it. */
     public CompletionStage<Path> restoreSnapshot(WorldId worldId, BackupId backupId, BackupManifest expectedManifest,
             Path emptyStaging) {
         Path staging = emptyStaging.toAbsolutePath().normalize();
@@ -125,7 +113,6 @@ public final class WorldGitSnapshotStore implements BackupBackend {
         });
     }
 
-    /** Deletes everywhere the backups exist, then frees the space they used here. */
     public CompletionStage<Map<BackupId, GitDeletion>> deleteSnapshots(WorldId worldId, Set<BackupId> backupIds) {
         Set<BackupId> requested = Set.copyOf(backupIds);
         return submit(() -> world(worldId).delete(requested));
@@ -135,7 +122,6 @@ public final class WorldGitSnapshotStore implements BackupBackend {
         return submit(() -> world(worldId).deleteLocal(backupId));
     }
 
-    /** Empty without a remote. */
     public CompletionStage<Map<BackupId, String>> remoteSnapshotCommits(WorldId worldId) {
         return submit(() -> world(worldId).remoteCommits());
     }
@@ -157,7 +143,6 @@ public final class WorldGitSnapshotStore implements BackupBackend {
         return submit(() -> world(worldId).sync(backupId));
     }
 
-    /** Cancel keeps what was converted so far; the result lists it. */
     public CompletionStage<GitConversion> convertSnapshots(WorldId worldId, ProgressListener progressListener) {
         return submit(() -> world(worldId).convert(progressListener));
     }
@@ -174,7 +159,6 @@ public final class WorldGitSnapshotStore implements BackupBackend {
         return settings.repository();
     }
 
-    /** Whether a listing of the repositories' folder sees every backup. */
     public boolean rootListable() {
         return settings.folderOrigin().listable(settings.repository());
     }
@@ -228,7 +212,6 @@ public final class WorldGitSnapshotStore implements BackupBackend {
                     try {
                         discovered.add(WorldId.parse(name.substring(0, name.length() - REPOSITORY_SUFFIX.length())));
                     } catch (IllegalArgumentException _) {
-                        // Not a world's repository.
                     }
                 }
             }

@@ -26,14 +26,9 @@ import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/**
- * Rewrites one world's snapshots that hold region files whole in the bucket format, oldest first. A
- * snapshot's ref moves only to a commit that passed the content check with the same files, in one
- * compare-and-swap; only compaction, afterwards, deletes the old objects. The caller holds the lock.
- */
+// A ref moves only to a fully checked commit, in one compare-and-swap; only compaction deletes old objects.
 final class GitSnapshotConverter {
     private static final Logger LOGGER = LoggerFactory.getLogger("WorldArchive");
-
     private final GitWorldRepository world;
     private final GitRepository repository;
     private final GitSnapshotReader reader;
@@ -91,14 +86,12 @@ final class GitSnapshotConverter {
         if (cancelled) {
             Thread.currentThread().interrupt();
         } else {
-            // Also when nothing was converted now: an earlier run may have stopped before it freed the old objects.
             world.compactQuietly();
         }
         return new GitConversion(converted.stream().map(GitSnapshot::backupId).toList(), unchanged, failures,
                 Math.max(0, before - repositoryBytes()), cancelled);
     }
 
-    /** Counts a missing object too: only the conversion's content check can tell what that snapshot needs. */
     int oldFormatCount() throws IOException, InterruptedException, GitStorageException {
         int count = 0;
         for (GitSnapshot snapshot : world.snapshots()) {
@@ -110,7 +103,6 @@ final class GitSnapshotConverter {
         return count;
     }
 
-    /** Returns the new commit's bucketed regions, or empty when no region file parses. */
     private Optional<List<GitRegionFile>> convert(GitSnapshot snapshot, Map<String, GitLfsPointer> wholeRegions,
             Map<String, GitRegionFile> previous) throws IOException, InterruptedException, GitStorageException {
         if (wholeRegions.isEmpty()) {
@@ -142,7 +134,6 @@ final class GitSnapshotConverter {
         }
     }
 
-    /** The region files stored as one LFS object each; empty when the snapshot already holds buckets. */
     private Optional<Map<String, GitLfsPointer>> wholeFileRegions(GitSnapshot snapshot)
             throws IOException, InterruptedException, GitStorageException {
         List<GitTreeValidator.Listing> listing = new ArrayList<>(1);

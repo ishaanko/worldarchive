@@ -16,7 +16,6 @@ final class GitSnapshotManifestCodec {
             .setPrettyPrinting()
             .disableHtmlEscaping()
             .create();
-
     private static final JsonFields<IOException> FIELDS = new JsonFields<>(IOException::new);
 
     private GitSnapshotManifestCodec() {

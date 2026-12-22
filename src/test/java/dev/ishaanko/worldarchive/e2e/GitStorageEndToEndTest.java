@@ -174,8 +174,8 @@ class GitStorageEndToEndTest {
     /** A sync tool removed the empty refs folder after Git packed the refs: the next backup keeps every snapshot. */
     @Test
     void aRepositoryWhoseRefsFolderWasRemovedKeepsItsSnapshots() throws Exception {
-        engine = start(root, Engine.onlyDestination(DestinationType.GIT));
-        TestWorld world = TestWorld.create(engine, "Packed");
+        TestWorld world = TestWorld.create(root.resolve("saves"), "Packed");
+        engine = start(root, remoteConfig(world, bareRepository(root.resolve("packed.git")), RemoteUpload.EVERY_BACKUP));
         Map<String, byte[]> files = world.files();
         BackupId first = engine.backupNow(world, BackupTrigger.MANUAL).backupId();
         Path repository = engine.git.repositoryFor(world.id());

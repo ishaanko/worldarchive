@@ -6,7 +6,6 @@ import dev.ishaanko.worldarchive.support.Digests;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 
-/** The metadata in every snapshot tree; the source identity in the commit message binds the commit to it. */
 record GitSnapshotManifest(
         int storageFormatVersion,
         BackupManifest manifest,
@@ -14,7 +13,6 @@ record GitSnapshotManifest(
         String sourceIdentity) {
     // Persisted: a version 1 tree stores every file whole, version 2 also holds region files as buckets.
     static final int WHOLE_FILES_VERSION = 1;
-
     static final int REGION_BUCKETS_VERSION = 2;
 
     GitSnapshotManifest {

@@ -11,7 +11,7 @@ import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/** Deletes temporary trees without following links: a link or Windows junction is removed, not its target. */
+// Never follows a link or a Windows junction: it is removed itself, not its target.
 final class GitTemporaryFiles {
     private static final Logger LOGGER = LoggerFactory.getLogger("WorldArchive");
 

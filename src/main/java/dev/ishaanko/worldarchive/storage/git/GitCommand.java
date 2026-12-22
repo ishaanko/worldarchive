@@ -9,10 +9,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
-/**
- * One Git process; the arguments start with the program. A command with an idle limit is stopped when
- * it writes nothing for that long; one without runs until it exits or its caller is interrupted.
- */
 public record GitCommand(
         List<String> arguments,
         Path workingDirectory,
@@ -20,7 +16,6 @@ public record GitCommand(
         Input standardInput,
         Optional<Duration> idleTimeout,
         int maximumOutputBytes) {
-    /** The runner calls this once, on a thread of its own. */
     @FunctionalInterface
     public interface Input {
         Input NONE = _ -> {

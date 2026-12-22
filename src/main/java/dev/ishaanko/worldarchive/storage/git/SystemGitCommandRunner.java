@@ -21,24 +21,17 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.LongSupplier;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
-/**
- * Runs Git with {@link ProcessBuilder}, never through a shell. Output goes to temporary files, so a
- * helper that keeps a handle open (an SSH control master, a credential cache) never holds a finished
- * command back. Commands never prompt, and inherited {@code GIT_} variables are removed.
- */
+// Output goes to files: a helper holding a handle (SSH control master) never holds a command back.
 public final class SystemGitCommandRunner implements GitCommandRunner {
     private static final long TERMINATION_GRACE_MILLIS = 500;
-
     private static final long IDLE_CHECK_MILLIS = 250;
-
     private static final long FAILED_EXIT_WAIT_MILLIS = 100;
-
     private static final Set<String> COMMAND_VARIABLES = Set.of("GIT_AUTHOR_DATE", "GIT_AUTHOR_EMAIL",
             "GIT_AUTHOR_NAME", "GIT_COMMITTER_DATE", "GIT_COMMITTER_EMAIL", "GIT_COMMITTER_NAME",
             "GIT_LFS_FORCE_PROGRESS");
-
     // A macOS game started from the Dock has a minimal PATH without the package managers' folders, and
     // the /usr/bin/git shim opens an install dialog when the Command Line Tools are missing.
     private static final List<Path> MAC_TOOL_FOLDERS = isMac()
@@ -78,7 +71,6 @@ public final class SystemGitCommandRunner implements GitCommandRunner {
                         cancelled.addSuppressed(exception);
                         throw cancelled;
                     }
-                    // Output that stops in the middle is Git's doing, and its message explains more.
                     if (!process.waitFor(FAILED_EXIT_WAIT_MILLIS, TimeUnit.MILLISECONDS) || process.exitValue() == 0) {
                         throw exception;
                     }
@@ -99,7 +91,6 @@ public final class SystemGitCommandRunner implements GitCommandRunner {
         void accept(Process process) throws IOException, InterruptedException, E;
     }
 
-    /** Whatever ends this early also ends the process tree. */
     private static <E extends Exception> int execute(ProcessBuilder builder, GitCommand command, LongSupplier written,
             ProcessBody<E> body) throws IOException, InterruptedException, E {
         Process process;
@@ -144,9 +135,9 @@ public final class SystemGitCommandRunner implements GitCommandRunner {
             environment.put(name, value);
         });
         if (!MAC_TOOL_FOLDERS.isEmpty()) {
-            // Appended, so the player's own tools still win.
-            Set<String> path = new LinkedHashSet<>(List.of(
-                    environment.getOrDefault("PATH", "").split(File.pathSeparator)));
+            Set<String> path = Stream.of(environment.getOrDefault("PATH", "").split(File.pathSeparator))
+                    .filter(entry -> !entry.isBlank())
+                    .collect(Collectors.toCollection(LinkedHashSet::new));
             MAC_TOOL_FOLDERS.forEach(folder -> path.add(folder.toString()));
             environment.put("PATH", String.join(File.pathSeparator, path));
         }
@@ -225,10 +216,6 @@ public final class SystemGitCommandRunner implements GitCommandRunner {
         return depth;
     }
 
-    /**
-     * A read from a pipe never sees an interrupt, so this stops the process tree when the reading thread
-     * is interrupted. Closing waits until a stop it began has finished.
-     */
     private static final class CancelWatch implements AutoCloseable {
         private final AtomicBoolean done = new AtomicBoolean();
         private final Thread watcher;
@@ -293,10 +280,6 @@ public final class SystemGitCommandRunner implements GitCommandRunner {
         }
     }
 
-    /**
-     * Writes standard input on a virtual thread while the process runs. A failure of the pipe itself is
-     * Git's doing and shows in its exit code; any other, such as an unreadable source file, is the command's.
-     */
     private static final class InputFeed extends FilterOutputStream {
         private Thread writer;
         private volatile boolean broken;

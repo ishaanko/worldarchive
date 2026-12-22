@@ -22,28 +22,18 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
-/**
- * One bare repository and the Git commands run in it. {@link #prepare} readies it for a write. Its
- * settings live in {@code worldarchive/config}, which the repository configuration includes, so a user's
- * global configuration cannot install hooks, move LFS objects or change stored bytes. Callers hold the
- * repository lock for everything except reads.
- */
+// Callers hold the repository lock for everything except reads.
 final class GitRepository {
     private static final Pattern OBJECT_ID = Pattern.compile("[0-9a-f]{40}");
-
     private static final Pattern SHA256 = Pattern.compile("[0-9a-f]{64}");
-
     private static final Pattern PROGRESS = Pattern.compile(
             "(remote: )?(Enumerating objects|Counting objects|Compressing objects|Writing objects"
                     + "|Receiving objects|Resolving deltas|Delta compression|Total \\d"
                     + "|Uploading LFS objects|Downloading LFS objects).*");
-
     private static final String MANAGED_CONFIG = "worldarchive/config";
-
     private final Path directory;
     private final GitBackendSettings settings;
     private final GitCommandRunner runner;
-    // Each is written to the repository's own configuration once per session.
     private boolean includeChecked;
     private boolean remoteConnected;
 
@@ -61,7 +51,6 @@ final class GitRepository {
         return settings;
     }
 
-    /** A temporary folder inside the repository, on the same volume as its objects. */
     Path temporaryFolder() {
         return directory.resolve("worldarchive").resolve("tmp");
     }
@@ -77,17 +66,12 @@ final class GitRepository {
                 && Files.isDirectory(directory.resolve("refs"), LinkOption.NOFOLLOW_LINKS);
     }
 
-    /**
-     * Whether this repository is gone without a trace from WorldArchive's default folder, which is
-     * reachable or was never made. In a folder the player chose, it may sit on a drive that is away.
-     */
     boolean removedFromDefaultFolder() {
         return settings.folderOrigin() == FolderOrigin.DEFAULT
                 && Files.notExists(directory, LinkOption.NOFOLLOW_LINKS)
                 && FolderOrigin.DEFAULT.listable(directory.getParent());
     }
 
-    /** Creates a missing default folder; a missing folder the player chose means its drive is away. */
     void requireFolder() throws IOException, GitStorageException {
         Path folder = directory.getParent();
         if (Files.isDirectory(folder)) {
@@ -116,7 +100,6 @@ final class GitRepository {
         writeIfChanged(directory.resolve(MANAGED_CONFIG), managedConfiguration());
         writeIfChanged(directory.resolve("info").resolve("attributes"), attributes());
         if (!includeChecked) {
-            // Adds the include when no value matches, and keeps includes the player added.
             git("config", "--local", "--replace-all", "include.path", MANAGED_CONFIG, "^" + MANAGED_CONFIG + "$");
             includeChecked = true;
         }
@@ -148,7 +131,6 @@ final class GitRepository {
         return run(directory, Map.of(), GitCommand.Input.NONE, Optional.empty(), inRepository(arguments));
     }
 
-    /** A network command may stay silent no longer than the idle limit. */
     String network(String... arguments) throws IOException, InterruptedException, GitStorageException {
         return checked(networkResult(arguments));
     }
@@ -158,7 +140,6 @@ final class GitRepository {
                 Optional.of(settings.commandTimeout()), inRepository(arguments));
     }
 
-    /** The reader consumes standard output while Git writes it. */
     void stream(GitCommand.Input input, GitCommandRunner.OutputReader reader, String... arguments)
             throws IOException, InterruptedException, GitStorageException {
         GitCommandResult result = runner.stream(
@@ -179,14 +160,12 @@ final class GitRepository {
         return Optional.of(objectId(result.standardOutput()));
     }
 
-    /** Applies ref changes such as {@code create <ref> <commit>} in one all-or-nothing transaction. */
     void updateRefs(List<String> instructions) throws IOException, InterruptedException, GitStorageException {
         if (!instructions.isEmpty()) {
             git(GitCommand.Input.utf8(String.join("\n", instructions) + "\n"), "update-ref", "--stdin");
         }
     }
 
-    /** After an interrupted or failed transaction, what {@code refName} points at decides whether it applied. */
     void updateRefs(String refName, String commit, String... instructions)
             throws IOException, InterruptedException, GitStorageException {
         try {
@@ -201,12 +180,10 @@ final class GitRepository {
         }
     }
 
-    /** Removes a private ref, also after a cancel; one that stays is dropped by the next compaction. */
     void deleteRef(String refName) throws IOException, GitStorageException {
         uninterruptibly(() -> result("update-ref", "-d", refName));
     }
 
-    /** Runs work that must finish although the thread was interrupted; the flag is set again afterwards. */
     static <T> T uninterruptibly(GitInterruptibleOperation<T> work) throws IOException, GitStorageException {
         boolean interrupted = Thread.interrupted();
         try {
@@ -237,7 +214,6 @@ final class GitRepository {
         return SHA256.matcher(value).matches();
     }
 
-    /** Git's own explanation of a failure without progress lines, redacted and cut to a safe length. */
     static String failureMessage(GitCommandResult result) {
         String text = result.standardError().isBlank() ? result.standardOutput() : result.standardError();
         String detail = text.lines()
@@ -255,7 +231,7 @@ final class GitRepository {
                 + " connected, or choose another Git folder in the settings.");
     }
 
-    /** Rejects a folder that is a link or a Windows junction; the folders above it may be links. */
+    // A link or a Windows junction is rejected; the folders above it may be links.
     static void requireOrdinaryFolder(Path folder, String problem) throws IOException, GitStorageException {
         BasicFileAttributes attributes =
                 Files.readAttributes(folder, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
@@ -314,7 +290,7 @@ final class GitRepository {
                 """.formatted(quoted(hooks.toString()));
     }
 
-    // The first line unsets every attribute that could change stored bytes; this file outranks global ones.
+    // Unsets every attribute that could change stored bytes; this file outranks the global ones.
     private String attributes() {
         StringBuilder attributes = new StringBuilder("# Written by WorldArchive; changes are overwritten.\n")
                 .append("* -text -filter -ident -working-tree-encoding\n");
@@ -335,8 +311,7 @@ final class GitRepository {
         AtomicFiles.writeUtf8(file, content);
     }
 
-    // Removes what a stopped Git left behind. No WorldArchive process uses these under the repository
-    // lock; the age limit spares a Git command the player may be running by hand.
+    // The age limit spares a Git command the player may be running by hand.
     private void removeLeftovers() throws IOException {
         Instant staleBefore = Instant.now().minus(settings.commandTimeout());
         deleteStale(directory, 1, staleBefore, name -> name.endsWith(".lock") || name.startsWith("fast_import_crash_"));
@@ -357,7 +332,6 @@ final class GitRepository {
                 try {
                     Files.deleteIfExists(file);
                 } catch (NoSuchFileException ignored) {
-                    // Git removed it itself.
                 }
             }
         }

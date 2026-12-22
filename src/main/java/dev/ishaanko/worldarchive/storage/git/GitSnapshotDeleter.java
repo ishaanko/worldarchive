@@ -12,15 +12,10 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Stream;
 
-/**
- * Deletes several backups of one world. The remote goes first: each batch is one atomic push, so a
- * refused one changes nothing there and nothing of it is deleted here. Local refs go last, in one
- * transaction, only for backups that are gone from the remote.
- */
+// The remote goes first; local refs go last, only for backups that are gone from the remote.
 final class GitSnapshotDeleter {
     // Keeps a push well below the Windows command line limit of 32,767 characters.
     private static final int BACKUPS_PER_PUSH = 100;
-
     private static final Map<String, String> PLACEHOLDER_IDENTITY = Map.of(
             "GIT_AUTHOR_NAME", "WorldArchive",
             "GIT_AUTHOR_EMAIL", "worldarchive@localhost",
@@ -28,7 +23,6 @@ final class GitSnapshotDeleter {
             "GIT_COMMITTER_NAME", "WorldArchive",
             "GIT_COMMITTER_EMAIL", "worldarchive@localhost",
             "GIT_COMMITTER_DATE", "1970-01-01T00:00:00Z");
-
     private final GitRepository repository;
     private final Optional<GitRemote> remote;
     private final List<String> privateRefs = new ArrayList<>();
@@ -38,7 +32,6 @@ final class GitSnapshotDeleter {
         this.remote = remote;
     }
 
-    /** {@code local} holds every local snapshot of the world. */
     Map<BackupId, GitDeletion> delete(Map<BackupId, GitSnapshot> local, Set<BackupId> requested)
             throws IOException, InterruptedException, GitStorageException {
         Map<BackupId, GitDeletion> results = new LinkedHashMap<>();
@@ -81,10 +74,6 @@ final class GitSnapshotDeleter {
         return results;
     }
 
-    /**
-     * Whether every remote copy is this computer's commit, or the same backup in its old form, as after
-     * a conversion here. A remote that cannot tell counts as holding something else.
-     */
     private boolean sameBackup(Optional<GitSnapshot> snapshot, List<GitRemote.Branch> copies)
             throws InterruptedException {
         if (snapshot.isEmpty()) {
@@ -103,7 +92,6 @@ final class GitSnapshotDeleter {
         }
     }
 
-    /** Returns the backups whose remote branches are gone. */
     private List<BackupId> deleteRemote(GitRemote.Branches branches, List<BackupId> onRemote,
             Map<BackupId, GitSnapshot> local, Map<BackupId, GitDeletion> results)
             throws IOException, InterruptedException, GitStorageException {
@@ -148,10 +136,6 @@ final class GitSnapshotDeleter {
                 .anyMatch(branch -> branch.commitId().equals(branches.main().get()));
     }
 
-    /**
-     * Where {@code main} goes when it shows a deleted backup: the newest backup the remote keeps,
-     * fetched first when this computer lacks it, or an empty placeholder commit when none is left.
-     */
     private String newMain(GitRemote.Branches branches, List<BackupId> deleted, Map<BackupId, GitSnapshot> local)
             throws IOException, InterruptedException, GitStorageException {
         List<GitRemote.Branch> kept = branches.snapshots().stream()
@@ -173,7 +157,6 @@ final class GitSnapshotDeleter {
         return remote.orElseThrow().fetch(kept.getFirst(), privateRef);
     }
 
-    /** Whether the remote applied a failed push anyway before the connection ended. */
     private boolean goneFromRemote(List<BackupId> batch) {
         try {
             GitRemote.Branches after = GitRepository.uninterruptibly(() -> remote.orElseThrow().branches());
