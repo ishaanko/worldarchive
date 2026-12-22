@@ -1,6 +1,6 @@
 package dev.ishaanko.worldarchive.storage.git;
 
-/** Safe, user-displayable failure from Git snapshot storage. */
+/** A failure whose message a player can act on. */
 public final class GitStorageException extends Exception {
     public GitStorageException(String message) {
         super(message);

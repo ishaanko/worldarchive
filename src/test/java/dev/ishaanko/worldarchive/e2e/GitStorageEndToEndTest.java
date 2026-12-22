@@ -1,5 +1,15 @@
 package dev.ishaanko.worldarchive.e2e;
 
+import static dev.ishaanko.worldarchive.e2e.GitCli.bareRepository;
+import static dev.ishaanko.worldarchive.e2e.GitCli.fileCount;
+import static dev.ishaanko.worldarchive.e2e.GitCli.git;
+import static dev.ishaanko.worldarchive.e2e.GitCli.gitCopy;
+import static dev.ishaanko.worldarchive.e2e.GitCli.lfsObject;
+import static dev.ishaanko.worldarchive.e2e.GitCli.remoteBranch;
+import static dev.ishaanko.worldarchive.e2e.GitCli.remoteBranches;
+import static dev.ishaanko.worldarchive.e2e.GitCli.remoteConfig;
+import static dev.ishaanko.worldarchive.e2e.GitCli.remoteMain;
+
 import static dev.ishaanko.worldarchive.e2e.Engine.await;
 import static dev.ishaanko.worldarchive.e2e.TestWorld.assertSameFiles;
 import static dev.ishaanko.worldarchive.e2e.TestWorld.bytes;
@@ -10,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import dev.ishaanko.worldarchive.config.RemoteUpload;
 import dev.ishaanko.worldarchive.config.StoragePolicy;
 import dev.ishaanko.worldarchive.config.WorldArchiveConfig;
 import dev.ishaanko.worldarchive.core.DeleteBackupRequest;
@@ -21,14 +32,12 @@ import dev.ishaanko.worldarchive.model.BackupId;
 import dev.ishaanko.worldarchive.model.BackupResult;
 import dev.ishaanko.worldarchive.model.BackupStatus;
 import dev.ishaanko.worldarchive.model.BackupTrigger;
-import dev.ishaanko.worldarchive.model.DestinationResult;
 import dev.ishaanko.worldarchive.model.DestinationStatus;
 import dev.ishaanko.worldarchive.model.DestinationType;
 import dev.ishaanko.worldarchive.model.ProgressListener;
 import dev.ishaanko.worldarchive.model.SyncStatus;
 import dev.ishaanko.worldarchive.model.VerificationStatus;
 import dev.ishaanko.worldarchive.storage.git.GitSnapshot;
-import dev.ishaanko.worldarchive.support.Digests;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -42,8 +51,8 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
@@ -78,23 +87,7 @@ class GitStorageEndToEndTest {
         world.write("names/Cafe\u0301.txt", "a decomposed name".getBytes(StandardCharsets.UTF_8));
         world.write("names/pointer-like.txt",
                 "version https://git-lfs.github.com/spec/v1 is only text here\n".getBytes(StandardCharsets.UTF_8));
-        Map<String, byte[]> files = world.files();
-
-        BackupResult result = engine.backupNow(world, BackupTrigger.MANUAL);
-
-        assertEquals(BackupStatus.SUCCESS, result.status(), result.destinations().toString());
-        assertSameFiles(files, restore(result.backupId(), "Tricky restored"));
-        assertSameFiles(files, world.path());
-    }
-
-    /**
-     * A file outside the LFS patterns can hold the text of an LFS pointer, as in a datapack cloned
-     * without Git LFS. Such files back up and restore byte for byte, as does one under a pattern.
-     */
-    @Test
-    void filesThatHoldLfsPointerTextBackUpAndRestore() throws Exception {
-        engine = start(root, Engine.onlyDestination(DestinationType.GIT));
-        TestWorld world = TestWorld.create(engine, "Pointers");
+        // Text that reads as an LFS pointer, as in a datapack cloned without Git LFS.
         String pointer = "version https://git-lfs.github.com/spec/v1\n"
                 + "oid sha256:4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393\n"
                 + "size 12345\n";
@@ -107,14 +100,15 @@ class GitStorageEndToEndTest {
         BackupResult result = engine.backupNow(world, BackupTrigger.MANUAL);
 
         assertEquals(BackupStatus.SUCCESS, result.status(), result.destinations().toString());
-        assertSameFiles(files, restore(result.backupId(), "Pointers restored"));
+        assertSameFiles(files, restore(result.backupId(), "Tricky restored"));
+        assertSameFiles(files, world.path());
     }
 
     @Test
     void deletedBackupsLeaveTheRemoteAndThisComputerAndStayGoneAfterARestart() throws Exception {
-        Path remote = bareRepository("remote.git");
+        Path remote = bareRepository(root.resolve("remote.git"));
         TestWorld world = TestWorld.create(root.resolve("saves"), "Pruned");
-        WorldArchiveConfig config = gitOnly(world, remote);
+        WorldArchiveConfig config = remoteConfig(world, remote, RemoteUpload.EVERY_BACKUP);
         engine = start(root, config);
         List<BackupId> backups = backupOnThreeMinutes(world);
         assertTrue(await(engine.git.deleteLocalSnapshot(world.id(), backups.get(0))), "cleanup kept only the remote copy");
@@ -123,9 +117,9 @@ class GitStorageEndToEndTest {
                 List.of(request(backups.get(0)), request(backups.get(1))), ProgressListener.NO_OP));
 
         assertTrue(deleted.stream().allMatch(result -> result.status() == BackupStatus.SUCCESS), deleted.toString());
-        assertEquals(List.of(branch(remote, backups.get(2))), branches(remote));
-        assertEquals(commit(backups.get(2), world), git(remote, "rev-parse", "refs/heads/main").strip());
-        assertEquals(4, lfsObjects(world), "only the kept backup's LFS objects remain");
+        assertEquals(Set.of(backups.get(2)), remoteBranches(remote).keySet());
+        assertEquals(commit(backups.get(2), world), remoteMain(remote));
+        assertEquals(4, fileCount(engine.git.repositoryFor(world.id()).resolve("lfs/objects")), "only the kept backup's LFS objects remain");
         engine.close();
         engine = start(root, config);
         await(engine.imports.rebuildLocal());
@@ -136,9 +130,9 @@ class GitStorageEndToEndTest {
 
     @Test
     void locksLeftByAStoppedGitDoNotBlockTheNextBackupOrDelete() throws Exception {
-        Path remote = bareRepository("locked.git");
+        Path remote = bareRepository(root.resolve("locked.git"));
         TestWorld world = TestWorld.create(root.resolve("saves"), "Locked");
-        WorldArchiveConfig config = gitOnly(world, remote);
+        WorldArchiveConfig config = remoteConfig(world, remote, RemoteUpload.EVERY_BACKUP);
         engine = start(root, config);
         BackupId first = engine.backupNow(world, BackupTrigger.MANUAL).backupId();
         engine.close();
@@ -158,7 +152,7 @@ class GitStorageEndToEndTest {
         BackupResult next = engine.backupNow(world, BackupTrigger.MANUAL);
         BackupResult deleted = delete(first);
 
-        assertEquals(SyncStatus.SYNCED, destination(next).syncStatus(), next.destinations().toString());
+        assertEquals(SyncStatus.SYNCED, gitCopy(next).syncStatus(), next.destinations().toString());
         assertEquals(BackupStatus.SUCCESS, deleted.status(), deleted.destinations().toString());
         assertTrue(locks.stream().noneMatch(Files::exists));
     }
@@ -199,7 +193,7 @@ class GitStorageEndToEndTest {
 
     @Test
     void aProtectedMainNeverFailsAnUploadAndOnlyBlocksDeletingTheBackupItShows() throws Exception {
-        Path remote = bareRepository("protected.git");
+        Path remote = bareRepository(root.resolve("protected.git"));
         Path hook = remote.resolve("hooks").resolve("pre-receive");
         Files.writeString(hook, """
                 #!/bin/sh
@@ -212,7 +206,7 @@ class GitStorageEndToEndTest {
                 """.formatted(NO_COMMIT));
         assertTrue(hook.toFile().setExecutable(true));
         TestWorld world = TestWorld.create(root.resolve("saves"), "Protected");
-        engine = start(root, gitOnly(world, remote));
+        engine = start(root, remoteConfig(world, remote, RemoteUpload.EVERY_BACKUP));
         BackupId shown = engine.backupNow(world, BackupTrigger.MANUAL).backupId();
         engine.clock.advance(Duration.ofMinutes(1));
         world.write("level.dat", bytes(4_096, 72));
@@ -223,39 +217,39 @@ class GitStorageEndToEndTest {
         String afterRefusal = git(remote, "for-each-ref", "--format=%(refname) %(objectname)");
         BackupResult allowed = delete(newer.backupId());
 
-        assertEquals(SyncStatus.SYNCED, destination(newer).syncStatus(), newer.destinations().toString());
-        assertEquals(commit(shown, world), git(remote, "rev-parse", "refs/heads/main").strip());
-        assertEquals(DestinationStatus.FAILED, destination(refused).status());
+        assertEquals(SyncStatus.SYNCED, gitCopy(newer).syncStatus(), newer.destinations().toString());
+        assertEquals(commit(shown, world), remoteMain(remote));
+        assertEquals(DestinationStatus.FAILED, gitCopy(refused).status());
         assertEquals(before, afterRefusal);
         assertEquals(BackupStatus.SUCCESS, allowed.status(), allowed.destinations().toString());
-        assertEquals(List.of(branch(remote, shown)), branches(remote));
+        assertEquals(Set.of(shown), remoteBranches(remote).keySet());
     }
 
     @Test
     void deletingWhileTheRemoteIsUnreachableRemovesNothingAndWorksLater() throws Exception {
-        Path remote = bareRepository("travelling.git");
+        Path remote = bareRepository(root.resolve("travelling.git"));
         TestWorld world = TestWorld.create(root.resolve("saves"), "Offline");
-        engine = start(root, gitOnly(world, remote));
+        engine = start(root, remoteConfig(world, remote, RemoteUpload.EVERY_BACKUP));
         BackupId backupId = engine.backupNow(world, BackupTrigger.MANUAL).backupId();
         Path away = Files.move(remote, root.resolve("unplugged.git"));
 
         BackupResult refused = delete(backupId);
 
-        assertEquals(DestinationStatus.FAILED, destination(refused).status());
-        assertTrue(destination(refused).message().orElseThrow().contains("could not be reached"),
-                destination(refused).message().orElseThrow());
+        assertEquals(DestinationStatus.FAILED, gitCopy(refused).status());
+        assertTrue(gitCopy(refused).message().orElseThrow().contains("could not be reached"),
+                gitCopy(refused).message().orElseThrow());
         assertEquals(1, engine.records(world.id()).size());
         assertEquals(1, await(engine.git.listSnapshots(Optional.of(world.id()))).size());
         Files.move(away, remote);
         assertEquals(BackupStatus.SUCCESS, delete(backupId).status());
-        assertTrue(branches(remote).isEmpty());
+        assertTrue(remoteBranches(remote).isEmpty());
     }
 
     @Test
-    void aLostLfsObjectOrRepositoryIsRestoredFromTheRemoteAndRepairedHere() throws Exception {
-        Path remote = bareRepository("rescue.git");
+    void aLostOrRottedObjectOrRepositoryIsRestoredFromTheRemoteAndRepairedHere() throws Exception {
+        Path remote = bareRepository(root.resolve("rescue.git"));
         TestWorld world = TestWorld.create(root.resolve("saves"), "Rescued");
-        engine = start(root, gitOnly(world, remote));
+        engine = start(root, remoteConfig(world, remote, RemoteUpload.EVERY_BACKUP));
         Map<String, byte[]> files = world.files();
         BackupId backupId = engine.backupNow(world, BackupTrigger.MANUAL).backupId();
         Path repository = engine.git.repositoryFor(world.id());
@@ -264,8 +258,12 @@ class GitStorageEndToEndTest {
 
         assertSameFiles(files, restore(backupId, "Rescued once"));
         BackupResult verified = await(engine.recovery.verifyBackup(backupId, ProgressListener.NO_OP));
-        assertEquals(VerificationStatus.VERIFIED, destination(verified).verificationStatus());
+        assertEquals(VerificationStatus.VERIFIED, gitCopy(verified).verificationStatus());
         assertTrue(Files.isRegularFile(region), "the object is back on this computer");
+
+        rot(region);
+        assertSameFiles(files, restore(backupId, "Rescued from rot"));
+        assertArrayEquals(files.get("region/r.0.0.mca"), Files.readAllBytes(region), "the object is repaired here");
 
         deleteTree(repository);
         assertSameFiles(files, restore(backupId, "Rescued twice"));
@@ -282,7 +280,7 @@ class GitStorageEndToEndTest {
         TestWorld world = TestWorld.create(engine, "Rot");
         BackupId first = engine.backupNow(world, BackupTrigger.MANUAL).backupId();
         rot(lfsObject(engine.git.repositoryFor(world.id()), world.files().get("region/r.0.0.mca")));
-        assertEquals(VerificationStatus.FAILED, destination(await(engine.recovery.verifyBackup(
+        assertEquals(VerificationStatus.FAILED, gitCopy(await(engine.recovery.verifyBackup(
                 first, ProgressListener.NO_OP))).verificationStatus());
         engine.clock.advance(Duration.ofMinutes(5));
         world.write("level.dat", bytes(4_096, 77));
@@ -291,23 +289,7 @@ class GitStorageEndToEndTest {
 
         assertEquals(BackupStatus.SUCCESS, second.status(), second.destinations().toString());
         BackupResult verified = await(engine.recovery.verifyBackup(second.backupId(), ProgressListener.NO_OP));
-        assertEquals(VerificationStatus.VERIFIED, destination(verified).verificationStatus(), verified.toString());
-    }
-
-    /** With a remote, an LFS object that rotted in place is downloaded again, and the restore goes on. */
-    @Test
-    void aRestoreWithARemoteReplacesAnLfsObjectThatRottedInPlace() throws Exception {
-        Path remote = bareRepository("rot.git");
-        TestWorld world = TestWorld.create(root.resolve("saves"), "Rot");
-        engine = start(root, gitOnly(world, remote));
-        Map<String, byte[]> files = world.files();
-        BackupResult backup = engine.backupNow(world, BackupTrigger.MANUAL);
-        assertEquals(SyncStatus.SYNCED, destination(backup).syncStatus(), backup.toString());
-        Path object = lfsObject(engine.git.repositoryFor(world.id()), files.get("region/r.0.0.mca"));
-        rot(object);
-
-        assertSameFiles(files, restore(backup.backupId(), "Rot restored"));
-        assertArrayEquals(files.get("region/r.0.0.mca"), Files.readAllBytes(object), "the object is repaired here");
+        assertEquals(VerificationStatus.VERIFIED, gitCopy(verified).verificationStatus(), verified.toString());
     }
 
     @Test
@@ -326,9 +308,9 @@ class GitStorageEndToEndTest {
 
     @Test
     void hooksInsideTheRepositoryNeverRun() throws Exception {
-        Path remote = bareRepository("hooked.git");
+        Path remote = bareRepository(root.resolve("hooked.git"));
         TestWorld world = TestWorld.create(root.resolve("saves"), "Hooked");
-        engine = start(root, gitOnly(world, remote));
+        engine = start(root, remoteConfig(world, remote, RemoteUpload.EVERY_BACKUP));
         BackupId first = engine.backupNow(world, BackupTrigger.MANUAL).backupId();
         Path marker = root.resolve("a hook ran");
         for (String name : List.of("pre-push", "reference-transaction", "post-checkout", "pre-auto-gc")) {
@@ -343,7 +325,7 @@ class GitStorageEndToEndTest {
         BackupResult second = engine.backupNow(world, BackupTrigger.MANUAL);
         BackupResult deleted = delete(first);
 
-        assertEquals(SyncStatus.SYNCED, destination(second).syncStatus(), second.destinations().toString());
+        assertEquals(SyncStatus.SYNCED, gitCopy(second).syncStatus(), second.destinations().toString());
         assertEquals(BackupStatus.SUCCESS, deleted.status(), deleted.destinations().toString());
         assertFalse(Files.exists(marker));
     }
@@ -364,14 +346,20 @@ class GitStorageEndToEndTest {
 
     @Test
     void anImportSkipsBackupsWhoseIdentityTwoCommitsClaimAndKeepsTheRest() throws Exception {
-        Path remote = bareRepository("shared.git");
+        Path remote = bareRepository(root.resolve("shared.git"));
         Path laptop = root.resolve("laptop");
         TestWorld world = TestWorld.create(laptop.resolve("saves"), "Shared");
-        engine = start(laptop, gitOnly(world, remote));
+        engine = start(laptop, remoteConfig(world, remote, RemoteUpload.EVERY_BACKUP));
         List<BackupId> backups = backupOnThreeMinutes(world);
         engine.close();
-        String claimed = git(remote, "rev-parse", branch(remote, backups.get(0))).strip();
-        String rival = commitTree(remote, claimed);
+        String claimed = git(remote, "rev-parse", remoteBranch(remote, backups.get(0))).strip();
+        // The same tree, message and time committed by someone else gives another commit.
+        String time = "@" + git(remote, "log", "-1", "--format=%ct", claimed).strip() + " +0000";
+        String rival = git(remote, git(remote, "log", "-1", "--format=%B", claimed).getBytes(StandardCharsets.UTF_8),
+                Map.of("GIT_AUTHOR_NAME", "Someone Else", "GIT_AUTHOR_EMAIL", "someone@example.invalid",
+                        "GIT_COMMITTER_NAME", "Someone Else", "GIT_COMMITTER_EMAIL", "someone@example.invalid",
+                        "GIT_AUTHOR_DATE", time, "GIT_COMMITTER_DATE", time),
+                "commit-tree", git(remote, "rev-parse", claimed + "^{tree}").strip()).strip();
         git(remote, "update-ref", "refs/heads/backups/rival/" + backups.get(0), rival);
 
         engine = start(root.resolve("desktop"), Engine.onlyDestination(DestinationType.GIT));
@@ -395,7 +383,7 @@ class GitStorageEndToEndTest {
                 world.write("level.dat", bytes(4_096, 60 + minute));
             }
             BackupResult result = engine.backupNow(world, BackupTrigger.MANUAL);
-            assertEquals(SyncStatus.SYNCED, destination(result).syncStatus(), result.destinations().toString());
+            assertEquals(SyncStatus.SYNCED, gitCopy(result).syncStatus(), result.destinations().toString());
             backups.add(result.backupId());
         }
         return backups;
@@ -423,27 +411,8 @@ class GitStorageEndToEndTest {
         return engine.confirmedDelete(backupId);
     }
 
-    private static DestinationResult destination(BackupResult result) {
-        return result.destinations().stream()
-                .filter(destination -> destination.destination() == DestinationType.GIT)
-                .findFirst()
-                .orElseThrow();
-    }
-
     private String commit(BackupId backupId, TestWorld world) throws Exception {
         return git(engine.git.repositoryFor(world.id()), "rev-parse", GitSnapshot.refName(world.id(), backupId)).strip();
-    }
-
-    private long lfsObjects(TestWorld world) throws IOException {
-        try (Stream<Path> files = Files.walk(engine.git.repositoryFor(world.id()).resolve("lfs").resolve("objects"))) {
-            return files.filter(Files::isRegularFile).count();
-        }
-    }
-
-    private static Path lfsObject(Path repository, byte[] contents) {
-        String sha256 = Digests.hex(Digests.sha256().digest(contents));
-        return repository.resolve("lfs").resolve("objects")
-                .resolve(sha256.substring(0, 2)).resolve(sha256.substring(2, 4)).resolve(sha256);
     }
 
     /**
@@ -456,53 +425,6 @@ class GitStorageEndToEndTest {
         rotten[rotten.length / 2] ^= 0x40;
         Path replacement = Files.write(object.resolveSibling("rotten"), rotten);
         Files.move(replacement, object, StandardCopyOption.REPLACE_EXISTING);
-    }
-
-    /** The same snapshot committed by someone else: same tree, message and time, another commit. */
-    private static String commitTree(Path repository, String commit) throws Exception {
-        String tree = git(repository, "rev-parse", commit + "^{tree}").strip();
-        String time = "@" + git(repository, "log", "-1", "--format=%ct", commit).strip() + " +0000";
-        ProcessBuilder builder = new ProcessBuilder("git", "--git-dir", repository.toString(), "commit-tree", tree)
-                .redirectErrorStream(true);
-        builder.environment().putAll(Map.of(
-                "GIT_AUTHOR_NAME", "Someone Else", "GIT_AUTHOR_EMAIL", "someone@example.invalid",
-                "GIT_COMMITTER_NAME", "Someone Else", "GIT_COMMITTER_EMAIL", "someone@example.invalid",
-                "GIT_AUTHOR_DATE", time, "GIT_COMMITTER_DATE", time));
-        Process process = builder.start();
-        try (var input = process.getOutputStream()) {
-            input.write(git(repository, "log", "-1", "--format=%B", commit).getBytes(StandardCharsets.UTF_8));
-        }
-        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        assertTrue(process.waitFor(30, TimeUnit.SECONDS));
-        assertEquals(0, process.exitValue(), output);
-        return output.strip();
-    }
-
-    private static String branch(Path remote, BackupId backupId) throws Exception {
-        return branches(remote).stream().filter(ref -> ref.endsWith(backupId.toString())).findFirst().orElseThrow();
-    }
-
-    private static List<String> branches(Path remote) throws Exception {
-        return git(remote, "for-each-ref", "--format=%(refname)", "refs/heads/backups/").lines()
-                .filter(line -> !line.isBlank())
-                .toList();
-    }
-
-    private Path bareRepository(String name) throws Exception {
-        Path repository = Files.createDirectories(root.resolve(name));
-        git(repository, "init", "--bare", "--quiet");
-        return repository;
-    }
-
-    private static String git(Path repository, String... arguments) throws Exception {
-        List<String> command = new ArrayList<>(List.of("git", "--git-dir", repository.toString()));
-        command.addAll(List.of(arguments));
-        Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
-        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        if (!process.waitFor(30, TimeUnit.SECONDS) || process.exitValue() != 0) {
-            throw new IllegalStateException("git " + String.join(" ", arguments) + " failed: " + output);
-        }
-        return output;
     }
 
     private static void deleteTree(Path folder) throws IOException {

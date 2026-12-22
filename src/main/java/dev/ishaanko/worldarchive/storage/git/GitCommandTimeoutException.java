@@ -2,12 +2,10 @@ package dev.ishaanko.worldarchive.storage.git;
 
 import java.io.IOException;
 import java.time.Duration;
-import java.util.Objects;
 
-/** Signals that a Git command with an idle limit wrote nothing for that long and was stopped. */
 public final class GitCommandTimeoutException extends IOException {
     public GitCommandTimeoutException(Duration idleLimit) {
-        super("Git made no progress for " + describe(Objects.requireNonNull(idleLimit, "idleLimit"))
+        super("Git made no progress for " + describe(idleLimit)
                 + " and was stopped. Check the network connection and try again.");
     }
 

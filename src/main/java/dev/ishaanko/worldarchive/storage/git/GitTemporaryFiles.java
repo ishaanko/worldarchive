@@ -11,17 +11,13 @@ import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/**
- * Deletes WorldArchive's own temporary trees without following links: a link or a Windows
- * junction inside is removed itself, never its target.
- */
+/** Deletes temporary trees without following links: a link or Windows junction is removed, not its target. */
 final class GitTemporaryFiles {
     private static final Logger LOGGER = LoggerFactory.getLogger("WorldArchive");
 
     private GitTemporaryFiles() {
     }
 
-    /** Deletes a tree; a failure is logged and the rest stays for the next sweep. */
     static void deleteTree(Path root) {
         try {
             delete(root);
@@ -30,7 +26,6 @@ final class GitTemporaryFiles {
         }
     }
 
-    /** Deletes everything inside a folder and keeps the folder, creating it when missing. */
     static void deleteContents(Path folder) throws IOException {
         Files.createDirectories(folder);
         try (Stream<Path> children = Files.list(folder)) {
@@ -40,8 +35,7 @@ final class GitTemporaryFiles {
         }
     }
 
-    /** Deletes a file or a tree, bottom up. */
-    static void delete(Path root) throws IOException {
+    private static void delete(Path root) throws IOException {
         if (!Files.exists(root, LinkOption.NOFOLLOW_LINKS)) {
             return;
         }
