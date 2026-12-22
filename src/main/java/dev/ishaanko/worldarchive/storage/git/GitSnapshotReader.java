@@ -256,8 +256,10 @@ final class GitSnapshotReader {
         void write(ByteBuffer file) throws IOException;
     }
 
-    private void rebuild(GitRegionFile region, RegionTarget target) throws IOException, GitStorageException {
-        try (Arena arena = Arena.ofConfined()) {
+    private void rebuild(GitRegionFile region, RegionTarget target)
+            throws IOException, InterruptedException, GitStorageException {
+        long buckets = region.buckets().values().stream().mapToLong(GitLfsPointer::size).sum();
+        try (var _ = Region.reserve(buckets + region.index().storedSize()); Arena arena = Arena.ofConfined()) {
             List<Region.Chunk> chunks = new ArrayList<>();
             for (Map.Entry<Integer, GitLfsPointer> bucket : region.buckets().entrySet()) {
                 if (bucket.getValue().size() > Region.MAXIMUM_BUCKET_BYTES) {

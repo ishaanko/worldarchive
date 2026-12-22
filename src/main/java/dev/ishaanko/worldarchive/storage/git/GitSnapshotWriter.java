@@ -136,7 +136,8 @@ final class GitSnapshotWriter {
         if (file.size() > Region.MAXIMUM_FILE_BYTES) {
             return Optional.empty();
         }
-        try (Arena arena = Arena.ofShared()) {
+        // The file, its buckets and the file that a restore will write.
+        try (var _ = Region.reserve(3 * file.size()); Arena arena = Arena.ofShared()) {
             ByteBuffer bytes = GitLfsObjects.read(source, file.size(), arena)
                     .filter(read -> Digests.sha256(read).equals(file.sha256()))
                     .orElseThrow(() -> changed(file));

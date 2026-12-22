@@ -7,6 +7,7 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.Semaphore;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -26,6 +27,8 @@ record Region(List<Chunk> chunks) {
     private static final int VERSION = 1;
     private static final int BUCKET_HEADER_BYTES = Integer.BYTES + 2;
     private static final int CHUNK_HEADER_BYTES = Short.BYTES + 2 * Integer.BYTES;
+    private static final int MEMORY_MEGABYTES = 512;
+    private static final Semaphore MEMORY = new Semaphore(MEMORY_MEGABYTES, true);
     static final long MAXIMUM_BUCKET_BYTES =
             BUCKET_HEADER_BYTES + (long) CHUNKS / BUCKETS * (CHUNK_HEADER_BYTES + MAXIMUM_PAYLOAD_BYTES);
     private static final Pattern FILE_NAME = Pattern.compile("(?:.*/)?r\\.(-?[0-9]{1,11})\\.(-?[0-9]{1,11})\\.mca");
@@ -43,6 +46,21 @@ record Region(List<Chunk> chunks) {
         int sectors() {
             return present() ? Math.ceilDiv(Integer.BYTES + payload.remaining(), SECTOR_BYTES) : 0;
         }
+    }
+
+    interface Reservation extends AutoCloseable {
+        @Override
+        void close();
+    }
+
+    /**
+     * Waits until all workers together hold few enough regions in memory; one that needs more than the limit runs alone.
+     * A thread that holds a reservation must not ask for another.
+     */
+    static Reservation reserve(long bytes) throws InterruptedException {
+        int megabytes = Math.clamp(Math.ceilDiv(bytes, 1L << 20), 1, MEMORY_MEGABYTES);
+        MEMORY.acquire(megabytes);
+        return () -> MEMORY.release(megabytes);
     }
 
     static boolean isRegionFile(String path) {
