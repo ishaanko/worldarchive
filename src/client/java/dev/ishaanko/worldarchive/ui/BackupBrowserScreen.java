@@ -5,23 +5,17 @@ import dev.ishaanko.worldarchive.core.DeleteBackupRequest;
 import dev.ishaanko.worldarchive.model.BackupId;
 import dev.ishaanko.worldarchive.model.BackupOperation;
 import dev.ishaanko.worldarchive.model.BackupResult;
-import dev.ishaanko.worldarchive.ui.model.ActionDisabledReason;
 import dev.ishaanko.worldarchive.ui.model.BackupAction;
-import dev.ishaanko.worldarchive.ui.model.BackupActionPolicy;
 import dev.ishaanko.worldarchive.ui.model.BackupBrowserCapabilities;
-import dev.ishaanko.worldarchive.ui.model.BackupFilter;
 import dev.ishaanko.worldarchive.ui.model.BackupRow;
 import dev.ishaanko.worldarchive.ui.model.BackupSelection;
 import dev.ishaanko.worldarchive.ui.model.BackupSort;
 import dev.ishaanko.worldarchive.ui.model.BackupWorldContext;
 import dev.ishaanko.worldarchive.ui.model.DeletePrompt;
 import dev.ishaanko.worldarchive.ui.model.Paging;
-import dev.ishaanko.worldarchive.ui.model.ScreenGeometry;
 import dev.ishaanko.worldarchive.ui.model.SyncBatch;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CompletionStage;
 import java.util.stream.Collectors;
@@ -37,85 +31,44 @@ import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 
 /**
- * The backups of one world, with a filter, a sort order and pages, and the actions that act on
- * the selected backups.
- *
- * <p>A plain click selects one row, Ctrl or Cmd click toggles a row, and Shift click extends the
- * selection from the last clicked row on the page. The selection survives paging, so a delete of
- * many backups can be put together across pages. The actions and the selected count cover only
- * the selected backups that match the filter: a backup the filter hides is never acted on. Select
- * all replaces the selection with every backup that matches the filter, and Clear empties it. Only
- * Delete accepts more than one backup.</p>
+ * The backups of one world, with a filter, a sort order and pages. Actions and the selected count cover only the
+ * selected backups that match the filter: a backup the filter hides is never acted on.
  */
-public final class BackupBrowserScreen extends Screen {
-    private static final int ROW_HEIGHT = 38;
-
-    private static final int ROW_GAP = 2;
-
+public final class BackupBrowserScreen extends ColumnScreen {
+    private static final int BACKUP_ROW_HEIGHT = 38;
+    private static final int BACKUP_ROW_STEP = BACKUP_ROW_HEIGHT + 2;
     private static final int FILTER_Y = 41;
-
     private static final int ROWS_TOP = 64;
-
     private static final int MAXIMUM_PAGE_SIZE = 100;
-
-    private static final int CONTENT_MIN = 180;
-
-    private static final int CONTENT_MAX = 620;
-
-    private static final int CONTENT_MARGIN = 20;
-
     private static final int CAPABILITY_POLL_INTERVAL_TICKS = 20;
 
-    private final Screen parent;
-
     private final BackupWorldContext world;
-
     private final BackupClientFacade facade;
-
     private final BackupService service;
-
-    /** Loads of the backup list; a newer one drops the answer of an older one. */
-    private final ScreenCalls calls = new ScreenCalls(this);
-
+    private final ScreenCalls loads = new ScreenCalls(this);
     private final ScreenCalls folders = new ScreenCalls(this);
-
     private final ScreenCalls polls = new ScreenCalls(this);
-
     private final BackupSelection selection = new BackupSelection();
-
-    /** Every backup of the world, from the newest catalog load. */
     private List<BackupRow> rows = List.of();
-
-    /** The rows that match the filter, in sort order; rebuilt only when rows, filter or sort change. */
+    /** The rows that match the filter, in sort order. */
     private List<BackupRow> matching = List.of();
-
-    /** The backups on the current page, in page order, for Shift click ranges. */
+    /** The backups on the current page, for Shift click ranges. */
     private List<BackupId> page = List.of();
-
-    private BackupBrowserCapabilities capabilities = new BackupBrowserCapabilities(
-            false, true, Optional.empty(), false, false, Optional.empty());
-
+    private BackupBrowserCapabilities capabilities =
+            new BackupBrowserCapabilities(false, true, Optional.empty(), false, false, Optional.empty());
     private BackupSort sort = BackupSort.NEWEST;
-
     private String filter = "";
-
     private int pageIndex;
-
     private Component status = loadingStatus();
-
     private boolean loading = true;
-
     private int pollTicks;
-
     private boolean pollPending;
-
     private EditBox filterBox;
 
     public BackupBrowserScreen(Screen parent, BackupWorldContext world, BackupClientFacade facade) {
-        super(Component.translatable("screen.worldarchive.browser.title"));
-        this.parent = Objects.requireNonNull(parent, "parent");
-        this.world = Objects.requireNonNull(world, "world");
-        this.facade = Objects.requireNonNull(facade, "facade");
+        super(Component.translatable("screen.worldarchive.browser.title"), parent, 180, 620, 20);
+        this.world = world;
+        this.facade = facade;
         service = facade.backupService();
     }
 
@@ -127,10 +80,7 @@ public final class BackupBrowserScreen extends Screen {
         reload();
     }
 
-    /**
-     * Asks the runtime every second whether an operation runs or a warning applies. When a backup
-     * of this world finishes meanwhile, for example at world exit, the list loads again.
-     */
+    /** Polls once a second; a backup of this world that finished meanwhile, as at world exit, reloads the list. */
     @Override
     public void tick() {
         super.tick();
@@ -139,13 +89,10 @@ public final class BackupBrowserScreen extends Screen {
         }
         pollTicks = CAPABILITY_POLL_INTERVAL_TICKS;
         pollPending = true;
-        polls.start(
-                () -> facade.browserCapabilities(world),
-                this::capabilitiesPolled,
-                ignored -> pollPending = false);
+        polls.start(() -> facade.browserCapabilities(world), this::polled, _ -> pollPending = false);
     }
 
-    private void capabilitiesPolled(BackupBrowserCapabilities updated) {
+    private void polled(BackupBrowserCapabilities updated) {
         pollPending = false;
         if (updated.equals(capabilities)) {
             return;
@@ -161,206 +108,162 @@ public final class BackupBrowserScreen extends Screen {
 
     @Override
     protected void init() {
-        int contentWidth = ScreenGeometry.contentWidth(width, CONTENT_MIN, CONTENT_MAX, CONTENT_MARGIN);
-        int x = ScreenGeometry.centerX(width, contentWidth);
-        addRenderableOnly(Widgets.title(font, x, 5, contentWidth, 18, title));
-        addRenderableOnly(Widgets.muted(font, x, 22, contentWidth, 16, world.displayName()));
+        addRenderableOnly(Widgets.title(font, left(), 5, contentWidth(), 18, title));
+        addLine(Component.literal(world.displayName()).withStyle(ChatFormatting.GRAY), 22, 16);
         Layout layout = Layout.of(height, capabilities.warning().isPresent());
-        int pageSize = Math.clamp((layout.paginationY() - ROWS_TOP) / (ROW_HEIGHT + ROW_GAP), 1, MAXIMUM_PAGE_SIZE);
-        Paging paging = Paging.of(matching.size(), pageSize, pageIndex);
+        addFilterBar();
+        int fitting = Math.clamp((layout.paginationY() - ROWS_TOP) / BACKUP_ROW_STEP, 1, MAXIMUM_PAGE_SIZE);
+        List<BackupId> shown = new ArrayList<>();
+        Paging paging = addPage(matching, pageIndex, fitting, ROWS_TOP, BACKUP_ROW_STEP, (row, y) -> {
+            shown.add(row.backupId());
+            addRenderableWidget(new BackupRowButton(left(), y, contentWidth(), BACKUP_ROW_HEIGHT, row,
+                    selection.contains(row.backupId()), font, this::rowClicked));
+        });
         pageIndex = paging.pageIndex();
-        List<BackupRow> pageRows = paging.slice(matching);
-        page = ids(pageRows);
-        addFilterBar(x, contentWidth);
-        addRows(pageRows, x, contentWidth);
-        addPagination(paging, x, contentWidth, layout.paginationY());
-        capabilities.warning().ifPresent(warning -> addLine(
-                Component.literal(warning).withStyle(ChatFormatting.YELLOW), x, contentWidth, layout.warningY()));
-        addLine(status, x, contentWidth, layout.statusY());
-        addActions(x, contentWidth, layout);
+        page = shown;
+        if (!loading && shown.isEmpty()) {
+            Component empty = Component.translatable(filter.isBlank()
+                    ? "screen.worldarchive.browser.empty"
+                    : "screen.worldarchive.browser.no_match");
+            addLine(empty.copy().withStyle(ChatFormatting.GRAY), ROWS_TOP + 10, 20);
+        }
+        addPagination(paging, layout.paginationY());
+        capabilities.warning().ifPresent(warning -> addClippable(
+                Component.literal(warning).withStyle(ChatFormatting.YELLOW), layout.warningY()));
+        addClippable(status, layout.statusY());
+        addActions(layout);
     }
 
-    private void addFilterBar(int x, int contentWidth) {
-        int sortWidth = Math.min(120, Math.max(72, contentWidth / 4));
-        int selectWidth = Math.min(90, Math.max(60, contentWidth / 5));
-        int filterWidth = contentWidth - sortWidth - selectWidth - 8;
-        Component filterHint = Component.translatable("screen.worldarchive.browser.filter_hint");
-        filterBox = new EditBox(font, x, FILTER_Y, filterWidth, 20, filterHint);
+    private void addFilterBar() {
+        int sortWidth = Math.min(120, Math.max(72, contentWidth() / 4));
+        int selectWidth = Math.min(90, Math.max(60, contentWidth() / 5));
+        int filterWidth = contentWidth() - sortWidth - selectWidth - 8;
+        Component hint = Component.translatable("screen.worldarchive.browser.filter_hint");
+        filterBox = new EditBox(font, left(), FILTER_Y, filterWidth, 20, hint);
         filterBox.setMaxLength(128);
         filterBox.setValue(filter);
-        filterBox.setHint(filterHint);
+        filterBox.setHint(hint);
         filterBox.setResponder(this::filterChanged);
         addRenderableWidget(filterBox);
+        addButton(Component.translatable("screen.worldarchive.browser.sort", Component.translatable(sort.key())),
+                left() + filterWidth + 4, FILTER_Y, sortWidth, this::nextSort);
 
-        Button sortButton = Button.builder(
-                        Component.translatable("screen.worldarchive.browser.sort", Component.translatable(sortKey(sort))),
-                        ignored -> nextSort())
-                .bounds(x + filterWidth + 4, FILTER_Y, sortWidth, 20)
-                .build();
-        addRenderableWidget(sortButton);
-
-        List<BackupId> matchingIds = ids(matching);
-        Button selectButton = Button.builder(
-                        Component.translatable(selection.coversAll(matchingIds) ? "screen.worldarchive.browser.clear" : "screen.worldarchive.browser.select_all"),
-                        ignored -> {
-                            selection.selectAllOrClear(matchingIds);
-                            refresh();
-                        })
-                .bounds(x + filterWidth + sortWidth + 8, FILTER_Y, selectWidth, 20)
-                .build();
-        selectButton.active = !matchingIds.isEmpty();
-        selectButton.setTooltip(Tooltip.create(Component.translatable("screen.worldarchive.browser.select_all_tooltip")));
-        addRenderableWidget(selectButton);
+        List<BackupId> matchingIds = matching.stream().map(BackupRow::backupId).toList();
+        Component selectLabel = Component.translatable(selection.coversAll(matchingIds)
+                ? "screen.worldarchive.browser.clear"
+                : "screen.worldarchive.browser.select_all");
+        Button select = addButton(selectLabel, left() + filterWidth + sortWidth + 8, FILTER_Y, selectWidth, () -> {
+            selection.selectAllOrClear(matchingIds);
+            refresh();
+        });
+        select.active = !matchingIds.isEmpty();
+        select.setTooltip(Tooltip.create(Component.translatable("screen.worldarchive.browser.select_all_tooltip")));
     }
 
     private void filterChanged(String value) {
         if (!value.equals(filter)) {
             filter = value;
-            pageIndex = 0;
-            rematch();
-            refresh();
+            showFirstPage();
         }
     }
 
     private void nextSort() {
-        BackupSort[] values = BackupSort.values();
-        sort = values[(sort.ordinal() + 1) % values.length];
+        sort = BackupSort.values()[(sort.ordinal() + 1) % BackupSort.values().length];
+        showFirstPage();
+    }
+
+    private void showFirstPage() {
         pageIndex = 0;
-        rematch();
+        matching = sort.apply(rows, filter);
         refresh();
     }
 
-    private void addRows(List<BackupRow> pageRows, int x, int contentWidth) {
-        int y = ROWS_TOP;
-        for (BackupRow row : pageRows) {
-            BackupRowButton button = new BackupRowButton(x, y, contentWidth, ROW_HEIGHT, row, font, this::rowClicked);
-            button.setSelected(selection.contains(row.backupId()));
-            addRenderableWidget(button);
-            y += ROW_HEIGHT + ROW_GAP;
-        }
-        if (!loading && pageRows.isEmpty()) {
-            Component empty = Component.translatable(filter.isBlank() ? "screen.worldarchive.browser.empty" : "screen.worldarchive.browser.no_match")
-                    .withStyle(ChatFormatting.GRAY);
-            addRenderableOnly(new StringWidget(x, ROWS_TOP + 10, contentWidth, 20, empty, font));
-        }
-    }
-
     private void rowClicked(BackupRow row, InputWithModifiers input) {
-        BackupSelection.Click click;
-        if (input.hasShiftDown()) {
-            click = BackupSelection.Click.EXTEND;
-        } else if (input.hasControlDownWithQuirk()) {
-            click = BackupSelection.Click.TOGGLE;
-        } else {
-            click = BackupSelection.Click.SELECT;
-        }
+        BackupSelection.Click click = input.hasShiftDown()
+                ? BackupSelection.Click.EXTEND
+                : input.hasControlDownWithQuirk() ? BackupSelection.Click.TOGGLE : BackupSelection.Click.SELECT;
         selection.click(row.backupId(), click, page);
         refresh();
     }
 
-    private void addPagination(Paging paging, int x, int contentWidth, int y) {
-        int buttonWidth = Math.min(72, Math.max(48, contentWidth / 5));
+    private void addPagination(Paging paging, int y) {
+        int buttonWidth = Math.min(72, Math.max(48, contentWidth() / 5));
         List<Button> pager = Widgets.pageButtons(paging, index -> {
             pageIndex = index;
             refresh();
         });
-        pager.getFirst().setRectangle(buttonWidth, 18, x, y);
-        pager.getLast().setRectangle(buttonWidth, 18, x + contentWidth - buttonWidth, y);
+        pager.getFirst().setRectangle(buttonWidth, 18, left(), y);
+        pager.getLast().setRectangle(buttonWidth, 18, left() + contentWidth() - buttonWidth, y);
         pager.forEach(this::addRenderableWidget);
-        int selectedCount = selection.rows(matching).size();
-        Component summary = selectedCount == 0
-                ? Component.translatable("screen.worldarchive.browser.page", paging.pageIndex() + 1, paging.pageCount(), matching.size())
-                : Component.translatable(
-                        "screen.worldarchive.browser.page_selected", paging.pageIndex() + 1, paging.pageCount(), matching.size(), selectedCount);
+        int selected = selection.rows(matching).size();
+        Component summary = selected == 0
+                ? Component.translatable("screen.worldarchive.browser.page",
+                        paging.pageIndex() + 1, paging.pageCount(), matching.size())
+                : Component.translatable("screen.worldarchive.browser.page_selected",
+                        paging.pageIndex() + 1, paging.pageCount(), matching.size(), selected);
         addRenderableOnly(new StringWidget(
-                x + buttonWidth + 4,
-                y,
-                contentWidth - buttonWidth * 2 - 8,
-                18,
-                summary,
-                font));
+                left() + buttonWidth + 4, y, contentWidth() - buttonWidth * 2 - 8, 18, summary, font));
     }
 
-    private void addLine(Component text, int x, int contentWidth, int y) {
-        StringWidget line = new StringWidget(x, y, contentWidth, 14, text, font);
-        line.setTooltip(Tooltip.create(text));
-        addRenderableOnly(line);
+    private void addClippable(Component text, int y) {
+        addLine(text, y, 14).setTooltip(Tooltip.create(text));
     }
 
-    private void addActions(int x, int contentWidth, Layout layout) {
+    private void addActions(Layout layout) {
         List<BackupRow> selected = selection.rows(matching);
-        Map<BackupAction, ActionDisabledReason> reasons = BackupActionPolicy.evaluate(
-                loading ? capabilities.withOperationInProgress() : capabilities,
-                selected);
-        List<Button> primary = Stream.of(
-                        BackupAction.CREATE,
-                        BackupAction.RESTORE,
-                        BackupAction.DELETE,
-                        BackupAction.SYNC,
-                        BackupAction.VERIFY)
-                .map(action -> actionButton(action, reasons.get(action), selected.size()))
-                .toList();
-        List<Button> secondary = new ArrayList<>(Stream.of(
-                        BackupAction.OPEN_FOLDER,
-                        BackupAction.STORAGE,
-                        BackupAction.SETTINGS)
-                .map(action -> actionButton(action, reasons.get(action), selected.size()))
+        BackupBrowserCapabilities now = loading ? capabilities.withOperationInProgress() : capabilities;
+        addButtonRow(layout.primaryActionsY(), Stream.of(
+                        BackupAction.CREATE, BackupAction.RESTORE, BackupAction.DELETE,
+                        BackupAction.SYNC, BackupAction.VERIFY)
+                .map(action -> actionButton(action, now, selected))
                 .toList());
-        secondary.add(Button.builder(CommonComponents.GUI_DONE, ignored -> onClose()).build());
-        Widgets.row(x, layout.primaryActionsY(), contentWidth, primary);
-        Widgets.row(x, layout.secondaryActionsY(), contentWidth, secondary);
-        primary.forEach(this::addRenderableWidget);
-        secondary.forEach(this::addRenderableWidget);
+        List<Button> secondary = Stream.of(BackupAction.OPEN_FOLDER, BackupAction.STORAGE, BackupAction.SETTINGS)
+                .map(action -> actionButton(action, now, selected))
+                .collect(Collectors.toList());
+        secondary.add(Widgets.button(CommonComponents.GUI_DONE, this::onClose));
+        addButtonRow(layout.secondaryActionsY(), secondary);
     }
 
-    private Button actionButton(BackupAction action, ActionDisabledReason reason, int selectedCount) {
-        Component label = selectedCount > 1 && (action == BackupAction.DELETE || action == BackupAction.SYNC)
-                ? Component.translatable(actionKey(action) + "_count", selectedCount)
-                : Component.translatable(actionKey(action));
-        Button button = Button.builder(label, ignored -> runAction(action)).build();
-        button.active = reason == ActionDisabledReason.NONE;
-        if (!button.active) {
-            button.setTooltip(Tooltip.create(disabledReason(action, reason, selectedCount)));
-        }
+    private Button actionButton(BackupAction action, BackupBrowserCapabilities now, List<BackupRow> selected) {
+        boolean counted = selected.size() > 1 && (action == BackupAction.DELETE || action == BackupAction.SYNC);
+        Component label = counted
+                ? Component.translatable(action.key() + "_count", selected.size())
+                : Component.translatable(action.key());
+        Button button = Widgets.button(label, () -> run(action));
+        Optional<String> reason = action.disabledReason(now, selected);
+        button.active = reason.isEmpty();
+        reason.ifPresent(key -> button.setTooltip(Tooltip.create(Component.translatable(key))));
         return button;
     }
 
-    /**
-     * Runs a button's action on the selected backups that match the filter; the policy has already
-     * checked the selection it needs. They keep the browser's sort order, so a delete prompt lists
-     * them as the browser does.
-     */
-    private void runAction(BackupAction action) {
+    // The selection keeps the browser's order, so a delete prompt lists the backups as the browser does.
+    private void run(BackupAction action) {
         List<BackupRow> selected = selection.rows(matching);
-        Runnable run = switch (action) {
-            case CREATE -> () -> minecraft.setScreenAndShow(new BackupCreateScreen(this, label -> openOperation(
+        switch (action) {
+            case CREATE -> show(new BackupCreateScreen(this, label -> openOperation(
                     BackupOperation.CREATE,
                     "screen.worldarchive.browser.creating",
                     listener -> facade.createManualBackup(world, label, listener))));
-            case RESTORE -> () -> minecraft.setScreenAndShow(
-                    new BackupRestoreScreen(this, parent, world, selected.getFirst(), facade));
-            case DELETE -> () -> confirmDelete(selected);
-            case SYNC -> () -> sync(selected);
-            case VERIFY -> () -> openOperation(
+            case RESTORE -> show(new BackupRestoreScreen(this, parent, world, selected.getFirst(), facade));
+            case DELETE -> confirmDelete(selected);
+            case SYNC -> sync(selected);
+            case VERIFY -> openOperation(
                     BackupOperation.VERIFY,
                     "screen.worldarchive.browser.verifying",
                     listener -> service.verifyBackup(selected.getFirst().backupId(), listener));
-            case OPEN_FOLDER -> () -> openFolder(selected);
-            case STORAGE -> () -> minecraft.setScreenAndShow(new StorageScreen(this, world, facade));
-            case SETTINGS -> this::openSettings;
-        };
-        run.run();
+            case OPEN_FOLDER -> openFolder(selected);
+            case STORAGE -> show(new StorageScreen(this, world, facade));
+            case SETTINGS -> openSettings();
+        }
     }
 
     private void openOperation(
             BackupOperation operation,
             String titleKey,
             BackupOperationScreen.OperationStarter<BackupResult> starter) {
-        minecraft.setScreenAndShow(BackupOperationScreen.backupResult(
-                this, operation, Component.translatable(titleKey).getString(), starter));
+        show(BackupOperationScreen.backupResult(this, operation, Component.translatable(titleKey), starter));
     }
 
-    /** Syncs one backup with its per-copy outcome, or several, oldest first, as one operation. */
     private void sync(List<BackupRow> selected) {
         if (selected.size() == 1) {
             openOperation(
@@ -370,39 +273,34 @@ public final class BackupBrowserScreen extends Screen {
             return;
         }
         SyncBatch batch = SyncBatch.of(selected);
-        minecraft.setScreenAndShow(BackupOperationScreen.syncBatch(
+        show(BackupOperationScreen.syncBatch(
                 this,
-                Component.translatable("screen.worldarchive.browser.syncing_many", selected.size()).getString(),
+                Component.translatable("screen.worldarchive.browser.syncing_many", selected.size()),
                 batch,
                 listener -> service.syncBackups(world.worldId(), batch.backupIds(), listener)));
     }
 
-    /**
-     * Asks once for the selected backups, by name as the browser shows them. The delete request
-     * carries the copies each row shows, so a backup that changed since the list loaded is left
-     * alone. One backup or many, the delete is one call and one result screen.
-     */
+    // Each request names the copies its row shows, so a backup that changed since the list loaded is left alone.
     private void confirmDelete(List<BackupRow> selected) {
         List<DeleteBackupRequest> requests = selected.stream()
                 .map(row -> new DeleteBackupRequest(world.worldId(), row.backupId(), row.copies()))
                 .toList();
-        DeletePrompt prompt = DeletePrompt.of(selected);
-        Component title = prompt.count() == 1
-                ? Component.translatable("screen.worldarchive.delete.title_one")
-                : Component.translatable("screen.worldarchive.delete.title_many", prompt.count());
-        minecraft.setScreenAndShow(new BackupConfirmationScreen(
+        DeletePrompt prompt = new DeletePrompt(selected);
+        boolean one = prompt.count() == 1;
+        Component deleting = Component.translatable(one
+                ? "screen.worldarchive.browser.deleting_one"
+                : "screen.worldarchive.browser.deleting_many");
+        show(new BackupConfirmationScreen(
                 this,
-                title,
+                one
+                        ? Component.translatable("screen.worldarchive.delete.title_one")
+                        : Component.translatable("screen.worldarchive.delete.title_many", prompt.count()),
                 deletePromptText(prompt),
                 Component.translatable("screen.worldarchive.browser.action.delete").withStyle(ChatFormatting.RED),
-                () -> minecraft.setScreenAndShow(BackupOperationScreen.deleteBatch(
-                        this,
-                        Component.translatable(prompt.count() == 1 ? "screen.worldarchive.browser.deleting_one" : "screen.worldarchive.browser.deleting_many").getString(),
-                        listener -> service.deleteBackups(requests, listener),
-                        selected))));
+                () -> show(BackupOperationScreen.deleteBatch(
+                        this, deleting, listener -> service.deleteBackups(requests, listener), selected))));
     }
 
-    /** The delete prompt: what is deleted, by name as the browser shows it, and what goes with it. */
     private static Component deletePromptText(DeletePrompt prompt) {
         boolean one = prompt.count() == 1;
         List<Component> lines = new ArrayList<>();
@@ -424,41 +322,42 @@ public final class BackupBrowserScreen extends Screen {
         return CommonComponents.joinLines(lines);
     }
 
-    /** Opens the folder of the selected backup, or the world's backup folder; the runtime opens it on a worker. */
     private void openFolder(List<BackupRow> selected) {
         status = Component.translatable("screen.worldarchive.browser.opening_folder").withStyle(ChatFormatting.GRAY);
         refresh();
+        Optional<BackupId> only = selected.size() == 1
+                ? Optional.of(selected.getFirst().backupId())
+                : Optional.empty();
         folders.dropPending();
-        folders.start(
-                () -> facade.openManagedFolder(
-                        world,
-                        selected.size() == 1 ? Optional.of(selected.getFirst().backupId()) : Optional.empty()),
-                ignored -> {
-                },
-                failure -> {
-                    status = FailureMessages.status(failure);
-                    refresh();
-                });
+        folders.start(() -> facade.openManagedFolder(world, only), _ -> {
+        }, this::showStatus);
     }
 
     private void openSettings() {
         try {
             facade.openSettings(this);
         } catch (RuntimeException exception) {
-            status = FailureMessages.status(exception);
-            refresh();
+            showStatus(exception);
         }
+    }
+
+    private void showStatus(Throwable failure) {
+        status = FailureMessages.status(failure);
+        refresh();
     }
 
     private void reload() {
         loading = true;
         status = loadingStatus();
         refresh();
-        calls.dropPending();
-        calls.start(this::load, this::loaded, this::showFailure);
+        loads.dropPending();
+        loads.start(this::load, this::loaded, failure -> {
+            loading = false;
+            showStatus(failure);
+        });
     }
 
-    /** Lists the world's backups and builds their rows on the thread that loaded them. */
+    // Rows are built on the thread that loaded the records, off the render thread.
     private CompletionStage<BrowserLoad> load() {
         return service.listBackups(Optional.of(world.worldId()))
                 .thenApply(records -> records.stream().map(BackupRow::from).toList())
@@ -470,22 +369,12 @@ public final class BackupBrowserScreen extends Screen {
         rows = load.rows();
         capabilities = load.capabilities();
         selection.retain(rows.stream().map(BackupRow::backupId).collect(Collectors.toSet()));
-        rematch();
+        matching = sort.apply(rows, filter);
         status = Component.empty();
         refresh();
     }
 
-    private void showFailure(Throwable failure) {
-        loading = false;
-        status = FailureMessages.status(failure);
-        refresh();
-    }
-
-    private void rematch() {
-        matching = BackupFilter.apply(rows, filter, sort);
-    }
-
-    /** Lays the screen out again; a focused filter box keeps its focus and its cursor. */
+    /** Lays the screen out again; a focused filter box keeps its focus and cursor. */
     private void refresh() {
         if (width == 0 || height == 0) {
             return;
@@ -500,79 +389,11 @@ public final class BackupBrowserScreen extends Screen {
         }
     }
 
-    @Override
-    public void onClose() {
-        minecraft.setScreenAndShow(parent);
-    }
-
-    private static List<BackupId> ids(List<BackupRow> rows) {
-        return rows.stream().map(BackupRow::backupId).toList();
-    }
-
     private static Component loadingStatus() {
         return Component.translatable("screen.worldarchive.browser.loading").withStyle(ChatFormatting.GRAY);
     }
 
-    private static String sortKey(BackupSort value) {
-        return switch (value) {
-            case NEWEST -> "screen.worldarchive.browser.sort.newest";
-            case OLDEST -> "screen.worldarchive.browser.sort.oldest";
-            case LABEL -> "screen.worldarchive.browser.sort.label";
-            case SIZE_DESCENDING -> "screen.worldarchive.browser.sort.largest";
-            case CHANGED_FILES_DESCENDING -> "screen.worldarchive.browser.sort.most_changed";
-        };
-    }
-
-    private static String actionKey(BackupAction action) {
-        return switch (action) {
-            case CREATE -> "screen.worldarchive.browser.action.create";
-            case RESTORE -> "screen.worldarchive.browser.action.restore";
-            case DELETE -> "screen.worldarchive.browser.action.delete";
-            case SYNC -> "screen.worldarchive.browser.action.sync";
-            case VERIFY -> "screen.worldarchive.browser.action.verify";
-            case OPEN_FOLDER -> "screen.worldarchive.browser.action.open_folder";
-            case STORAGE -> "screen.worldarchive.browser.action.storage";
-            case SETTINGS -> "screen.worldarchive.browser.action.settings";
-        };
-    }
-
-    /** The tooltip of a disabled button; Sync names the Git copy it needs. */
-    private Component disabledReason(BackupAction action, ActionDisabledReason reason, int selectedCount) {
-        return switch (reason) {
-            case NONE -> throw new IllegalArgumentException("An available action has no disabled reason");
-            case CREATE_BLOCKED -> createBlocked();
-            case NO_DURABLE_COPY -> noCopy(action, selectedCount);
-            case OPERATION_IN_PROGRESS -> Component.translatable("screen.worldarchive.browser.disabled.busy");
-            case SOURCE_UNAVAILABLE -> Component.translatable("screen.worldarchive.browser.disabled.world_missing");
-            case NO_SELECTION -> Component.translatable("screen.worldarchive.browser.disabled.no_selection");
-            case MULTIPLE_SELECTED -> Component.translatable("screen.worldarchive.browser.disabled.select_one");
-            case REMOTE_NOT_CONFIGURED -> Component.translatable("screen.worldarchive.browser.disabled.no_remote");
-            case FOLDER_UNAVAILABLE -> Component.translatable("screen.worldarchive.browser.disabled.no_folder");
-        };
-    }
-
-    private static Component noCopy(BackupAction action, int selectedCount) {
-        if (action != BackupAction.SYNC) {
-            return Component.translatable("screen.worldarchive.browser.disabled.no_copy");
-        }
-        return Component.translatable(selectedCount > 1
-                ? "screen.worldarchive.browser.disabled.no_git_copy_many"
-                : "screen.worldarchive.browser.disabled.no_git_copy");
-    }
-
-    private Component createBlocked() {
-        return Component.translatable(switch (capabilities.createBlock().orElseThrow()) {
-            case WORLD_OFF -> "screen.worldarchive.browser.create_world_off";
-            case NO_DESTINATION -> "screen.worldarchive.browser.create_no_destination";
-            case GIT_MISSING -> "screen.worldarchive.browser.create_git_missing";
-            case STORAGE_PROBLEM -> "screen.worldarchive.browser.create_storage_problem";
-        });
-    }
-
-    /**
-     * The vertical position of each row below the backup list. Each row keeps its distance from
-     * the bottom edge, but never rises above its minimum on a very short screen.
-     */
+    /** The rows below the list keep their distance from the bottom edge, down to a minimum on a short screen. */
     private record Layout(int paginationY, int warningY, int statusY, int primaryActionsY, int secondaryActionsY) {
         private static Layout of(int height, boolean warning) {
             return new Layout(
@@ -584,11 +405,6 @@ public final class BackupBrowserScreen extends Screen {
         }
     }
 
-    /** One catalog load: the world's rows and what the runtime reported with them. */
     private record BrowserLoad(List<BackupRow> rows, BackupBrowserCapabilities capabilities) {
-        private BrowserLoad {
-            rows = List.copyOf(rows);
-            Objects.requireNonNull(capabilities, "capabilities");
-        }
     }
 }

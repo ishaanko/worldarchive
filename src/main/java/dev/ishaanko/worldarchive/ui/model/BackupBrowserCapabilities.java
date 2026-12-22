@@ -1,13 +1,8 @@
 package dev.ishaanko.worldarchive.ui.model;
 
-import java.util.Objects;
 import java.util.Optional;
 
-/**
- * What the runtime knows about a world that its backup records cannot tell the browser: whether an
- * operation runs, whether the world folder is there, why a new backup cannot be made, whether the
- * Git remote and the backup folder are ready, and a warning to show.
- */
+/** What the runtime knows about a world that its backup records cannot tell the browser. */
 public record BackupBrowserCapabilities(
         boolean operationInProgress,
         boolean sourceAvailable,
@@ -15,31 +10,28 @@ public record BackupBrowserCapabilities(
         boolean gitRemoteConfigured,
         boolean managedFolderAvailable,
         Optional<String> warning) {
-    public BackupBrowserCapabilities {
-        Objects.requireNonNull(createBlock, "createBlock");
-        Objects.requireNonNull(warning, "warning");
-    }
-
     /** Why the settings let no new backup of the world be made, although its folder is there. */
     public enum CreateBlock {
-        /** The player turned backups off for this world. */
-        WORLD_OFF,
-        /** No destination takes manual backups. */
-        NO_DESTINATION,
+        WORLD_OFF("screen.worldarchive.browser.create_world_off"),
+        NO_DESTINATION("screen.worldarchive.browser.create_no_destination"),
         /** Only Git takes manual backups, and Git or Git LFS is missing. */
-        GIT_MISSING,
+        GIT_MISSING("screen.worldarchive.browser.create_git_missing"),
         /** A backup folder is inside a world, so every backup is paused. */
-        STORAGE_PROBLEM
+        STORAGE_PROBLEM("screen.worldarchive.browser.create_storage_problem");
+
+        private final String key;
+
+        CreateBlock(String key) {
+            this.key = key;
+        }
+
+        public String key() {
+            return key;
+        }
     }
 
-    /** A copy that reports an operation in progress, for while the browser itself waits. */
     public BackupBrowserCapabilities withOperationInProgress() {
         return new BackupBrowserCapabilities(
-                true,
-                sourceAvailable,
-                createBlock,
-                gitRemoteConfigured,
-                managedFolderAvailable,
-                warning);
+                true, sourceAvailable, createBlock, gitRemoteConfigured, managedFolderAvailable, warning);
     }
 }

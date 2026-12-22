@@ -25,11 +25,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import net.minecraft.client.gui.screens.Screen;
 
-/**
- * What the backup screens ask of the runtime: its services, world lookups, storage actions,
- * navigation and the game facts they show. Every call returns at once and never throws for a
- * backup problem; the problem arrives as a failed stage whose message the screen can show.
- */
+/** What the screens ask of the runtime. Every call returns at once; a backup problem arrives as a failed stage. */
 public interface BackupClientFacade {
     BackupService backupService();
 
@@ -37,17 +33,12 @@ public interface BackupClientFacade {
 
     CompletionStage<List<BackupWorldEntry>> backupWorlds();
 
-    /** The world's identity; fails with the reason when WorldArchive does not back the world up. */
+    /** Fails with the reason when WorldArchive does not back the world up. */
     CompletionStage<BackupWorldContext> resolveWorld(BackupWorldSelection selection);
 
-    /**
-     * Requests a save-gated manual capture; screens must not capture a live world directly.
-     * Cancelling the returned stage stops the backup and removes its partial files.
-     */
+    // Screens never capture a live world themselves. Cancelling stops the backup and removes its partial files.
     CompletionStage<BackupResult> createManualBackup(
-            BackupWorldContext world,
-            Optional<String> label,
-            ProgressListener progressListener);
+            BackupWorldContext world, Optional<String> label, ProgressListener progressListener);
 
     CompletionStage<BackupBrowserCapabilities> browserCapabilities(BackupWorldContext world);
 
@@ -61,24 +52,18 @@ public interface BackupClientFacade {
 
     CompletionStage<Void> saveStoragePolicy(WorldId worldId, StoragePolicy policy);
 
-    /** How many of the world's Git backups are in the old format; 0 when it has none. */
     CompletionStage<Integer> oldFormatGitBackups(WorldId worldId);
 
-    /**
-     * Rewrites the world's old Git backups in the bucket format. Cancelling the returned stage
-     * stops it between backups; the ones converted until then stay converted.
-     */
+    /** Cancelling stops between backups; the ones converted until then stay converted. */
     CompletionStage<GitConversion> convertGitBackups(WorldId worldId, ProgressListener progressListener);
 
-    /** Opens the folder of the selected backup, or of the world's backups, in the file manager. */
     CompletionStage<Void> openManagedFolder(BackupWorldContext world, Optional<BackupId> selectedBackup);
 
     void openSettings(Screen returnTo);
 
-    /** Shows the platform folder picker; cancelling the result only ignores the choice. */
+    /** Cancelling the result only ignores the choice. */
     CompletableFuture<FolderSelectionResult> pickFolder(String title);
 
-    /** The Minecraft version that runs, for the restore screen's version notice; empty when the game cannot tell. */
     Optional<GameVersionStamp> runningGameVersion();
 
     void selectRestoredWorld(Screen returnTo, RestoreBackupResult result);

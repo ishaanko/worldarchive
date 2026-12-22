@@ -6,52 +6,27 @@ import dev.ishaanko.worldarchive.storage.management.CleanupPlan;
 import dev.ishaanko.worldarchive.storage.management.CleanupRequest;
 import dev.ishaanko.worldarchive.ui.model.BackupWorldContext;
 import dev.ishaanko.worldarchive.ui.model.Paging;
-import dev.ishaanko.worldarchive.ui.model.ScreenGeometry;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
 import java.util.Set;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.gui.components.Button;
-import net.minecraft.client.gui.components.StringWidget;
 import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 
-/**
- * The final confirmation before a cleanup deletes anything. It lists every selected backup with
- * the same text as the preview, and deletes only after the player checks that they reviewed them.
- */
-final class CleanupConfirmationScreen extends Screen {
-    private static final int ROW_HEIGHT = 24;
-
-    private static final int CONTENT_MIN = 240;
-
-    private static final int CONTENT_MAX = 440;
-
-    private static final int CONTENT_MARGIN = 20;
-
-    private final Screen preview;
-
+/** Lists every backup a cleanup will delete; it deletes only after the player checks that they reviewed them. */
+final class CleanupConfirmationScreen extends ColumnScreen {
     private final Screen returnTo;
-
     private final BackupWorldContext world;
-
     private final BackupClientFacade facade;
-
     private final CleanupPlan plan;
-
     private final Set<BackupId> selected;
-
     private final List<CleanupItem> items;
-
     private final ScreenCalls calls = new ScreenCalls(this);
-
     private boolean acknowledged;
-
     private boolean busy;
-
     private int page;
 
     CleanupConfirmationScreen(
@@ -61,73 +36,50 @@ final class CleanupConfirmationScreen extends Screen {
             BackupClientFacade facade,
             CleanupPlan plan,
             Set<BackupId> selected) {
-        super(Component.translatable("screen.worldarchive.cleanup.confirm_title"));
-        this.preview = Objects.requireNonNull(preview, "preview");
-        this.returnTo = Objects.requireNonNull(returnTo, "returnTo");
-        this.world = Objects.requireNonNull(world, "world");
-        this.facade = Objects.requireNonNull(facade, "facade");
-        this.plan = Objects.requireNonNull(plan, "plan");
+        super(Component.translatable("screen.worldarchive.cleanup.confirm_title"), preview, 240, 440, 20);
+        this.returnTo = returnTo;
+        this.world = world;
+        this.facade = facade;
+        this.plan = plan;
         this.selected = Set.copyOf(selected);
-        items = plan.items().stream()
-                .filter(item -> this.selected.contains(item.backupId()))
-                .toList();
+        items = plan.items().stream().filter(item -> this.selected.contains(item.backupId())).toList();
     }
 
     @Override
     protected void init() {
-        int contentWidth = ScreenGeometry.contentWidth(width, CONTENT_MIN, CONTENT_MAX, CONTENT_MARGIN);
-        int x = ScreenGeometry.centerX(width, contentWidth);
-        addRenderableOnly(Widgets.title(font, x, 9, contentWidth, 20, title));
-        addRenderableOnly(new StringWidget(
-                x,
-                31,
-                contentWidth,
-                18,
-                Component.translatable("screen.worldarchive.cleanup.confirm_warning")
-                        .withStyle(ChatFormatting.RED),
-                font));
-        Paging paging = Paging.of(items.size(), Math.min(6, (height - 142) / ROW_HEIGHT), page);
+        addTitle(9);
+        addLine(Component.translatable("screen.worldarchive.cleanup.confirm_warning").withStyle(ChatFormatting.RED),
+                31, 18);
+        int fitting = Math.min(6, (height - 142) / ROW_HEIGHT);
+        Paging paging = addPage(items, page, fitting, 56, ROW_HEIGHT, (item, y) -> addLine(
+                Component.literal(CleanupPreviewScreen.row(plan, item)), y, 20)
+                .setTooltip(Tooltip.create(CleanupPreviewScreen.details(item))));
         page = paging.pageIndex();
-        int y = 56;
-        for (CleanupItem item : paging.slice(items)) {
-            StringWidget row = new StringWidget(
-                    x, y, contentWidth, 20, Component.literal(CleanupText.row(plan, item)), font);
-            row.setTooltip(Tooltip.create(CleanupText.details(item)));
-            addRenderableOnly(row);
-            y += ROW_HEIGHT;
-        }
-        addFooter(x, contentWidth, paging);
+        addFooter(paging);
     }
 
-    private void addFooter(int x, int contentWidth, Paging paging) {
-        Button acknowledgement = Button.builder(
-                        Widgets.checkbox(acknowledged, Component.translatable("screen.worldarchive.cleanup.reviewed")),
-                        ignored -> {
-                            acknowledged = !acknowledged;
-                            rebuildWidgets();
-                        })
-                .bounds(x, height - 52, contentWidth, 20)
-                .build();
-        acknowledgement.active = !busy;
-        addRenderableWidget(acknowledgement);
+    private void addFooter(Paging paging) {
+        Component reviewed = Component.translatable("screen.worldarchive.cleanup.reviewed");
+        addButton(Widgets.checkbox(acknowledged, reviewed), left(), height - 52, contentWidth(), () -> {
+            acknowledged = !acknowledged;
+            rebuildWidgets();
+        }).active = !busy;
 
         List<Button> buttons = new ArrayList<>(Widgets.pageButtons(paging, index -> {
             page = index;
             rebuildWidgets();
         }));
-        Button delete = Button.builder(
-                        (items.size() == 1
-                                ? Component.translatable("screen.worldarchive.cleanup.delete_one")
-                                : Component.translatable("screen.worldarchive.cleanup.delete_many", items.size()))
-                                .withStyle(ChatFormatting.RED),
-                        ignored -> apply())
-                .build();
+        Button delete = Widgets.button(
+                (items.size() == 1
+                        ? Component.translatable("screen.worldarchive.cleanup.delete_one")
+                        : Component.translatable("screen.worldarchive.cleanup.delete_many", items.size()))
+                        .withStyle(ChatFormatting.RED),
+                this::apply);
         delete.active = acknowledged;
         buttons.add(delete);
-        buttons.add(Button.builder(CommonComponents.GUI_BACK, ignored -> onClose()).build());
+        buttons.add(Widgets.button(CommonComponents.GUI_BACK, this::onClose));
         buttons.forEach(button -> button.active &= !busy);
-        Widgets.row(x, height - 28, contentWidth, buttons);
-        buttons.forEach(this::addRenderableWidget);
+        addButtonRow(height - 28, buttons);
     }
 
     private void apply() {
@@ -135,19 +87,12 @@ final class CleanupConfirmationScreen extends Screen {
         rebuildWidgets();
         calls.start(
                 () -> facade.applyCleanup(new CleanupRequest(plan.confirmationToken(), selected)),
-                result -> minecraft.setScreenAndShow(CleanupResultScreen.succeeded(returnTo, world, plan, result)),
-                failure -> minecraft.setScreenAndShow(CleanupResultScreen.failed(returnTo, world, failure)));
+                result -> show(CleanupResultScreen.succeeded(returnTo, world, plan, result)),
+                failure -> show(CleanupResultScreen.failed(returnTo, world, failure)));
     }
 
     @Override
-    public void onClose() {
-        if (!busy) {
-            minecraft.setScreenAndShow(preview);
-        }
-    }
-
-    @Override
-    public boolean shouldCloseOnEsc() {
+    boolean closable() {
         return !busy;
     }
 }

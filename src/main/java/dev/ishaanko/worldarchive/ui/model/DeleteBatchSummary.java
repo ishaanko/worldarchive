@@ -9,31 +9,21 @@ import dev.ishaanko.worldarchive.model.SafeText;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
- * What a delete of one or more backups did: how many are gone, one line for each copy that is
- * still there, and one for each note of a deleted copy, such as a copy on a remote that is no
- * longer in the settings. Lines name the backup the way the browser does. A backup counts as
- * deleted only when no copy of it is left, because until then it stays listed.
+ * What a delete of one or more backups did, naming them as the browser does. A backup counts as deleted only when no
+ * copy of it is left, because until then it stays listed.
  */
 public record DeleteBatchSummary(
         BackupStatus status,
         String headline,
         List<String> details) {
     private static final int MAXIMUM_DETAIL_LINES = 6;
-
     private static final int MAXIMUM_REASON_LENGTH = 160;
 
-    public DeleteBatchSummary {
-        Objects.requireNonNull(status, "status");
-        Objects.requireNonNull(headline, "headline");
-        details = List.copyOf(details);
-    }
-
-    /** Summarizes {@code results}; {@code rows} are the browser rows that were confirmed. */
+    /** {@code rows} are the browser rows that were confirmed. */
     public static DeleteBatchSummary from(List<BackupResult> results, List<BackupRow> rows) {
         Map<BackupId, BackupRow> confirmed = rows.stream()
                 .collect(Collectors.toMap(BackupRow::backupId, Function.identity(), (first, second) -> first));
@@ -75,7 +65,7 @@ public record DeleteBatchSummary(
                 details);
     }
 
-    /** True when the delete kept this copy: it failed, or its remote deletion still waits. */
+    // A copy the delete kept: it failed, or its remote deletion still waits.
     private static boolean leftBehind(DestinationResult destination) {
         return destination.status() == DestinationStatus.FAILED
                 || destination.status() == DestinationStatus.PENDING_SYNC;
