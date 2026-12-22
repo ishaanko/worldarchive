@@ -36,15 +36,15 @@ abstract class ColumnScreen extends Screen {
     }
 
     final void addTitle(int y) {
-        addRenderableOnly(Widgets.title(font, left(), y, contentWidth(), 20, title));
+        addRenderableWidget(Widgets.title(font, left(), y, contentWidth(), 20, title));
     }
 
     final StringWidget addLine(Component text, int y, int lineHeight) {
-        return addRenderableOnly(new StringWidget(left(), y, contentWidth(), lineHeight, text, font));
+        return addRenderableWidget(new StringWidget(left(), y, contentWidth(), lineHeight, text, font));
     }
 
     final void addText(Component text, int y, int maximumRows) {
-        addRenderableOnly(new MultiLineTextWidget(left(), y, text, font)
+        addRenderableWidget(new MultiLineTextWidget(left(), y, text, font)
                 .setMaxWidth(contentWidth())
                 .setMaxRows(maximumRows));
     }

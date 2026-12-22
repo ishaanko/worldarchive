@@ -102,7 +102,7 @@ public final class BackupBrowserScreen extends ColumnScreen {
 
     @Override
     protected void init() {
-        addRenderableOnly(Widgets.title(font, left(), 5, contentWidth(), 18, title));
+        addRenderableWidget(Widgets.title(font, left(), 5, contentWidth(), 18, title));
         addLine(Component.literal(world.displayName()).withStyle(ChatFormatting.GRAY), 22, 16);
         Layout layout = Layout.of(height, capabilities.warning().isPresent());
         addFilterBar();
@@ -195,7 +195,7 @@ public final class BackupBrowserScreen extends ColumnScreen {
                         paging.pageIndex() + 1, paging.pageCount(), matching.size())
                 : Component.translatable("screen.worldarchive.browser.page_selected",
                         paging.pageIndex() + 1, paging.pageCount(), matching.size(), selected);
-        addRenderableOnly(new StringWidget(
+        addRenderableWidget(new StringWidget(
                 left() + buttonWidth + 4, y, contentWidth() - buttonWidth * 2 - 8, 18, summary, font));
     }
 

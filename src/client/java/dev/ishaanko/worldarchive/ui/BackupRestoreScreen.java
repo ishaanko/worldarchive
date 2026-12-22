@@ -53,13 +53,13 @@ final class BackupRestoreScreen extends ColumnScreen {
     protected void init() {
         int top = ScreenGeometry.anchorMiddle(12, height, -100);
         addTitle(top);
-        MultiLineTextWidget backup = addRenderableOnly(centeredText(
+        MultiLineTextWidget backup = addRenderableWidget(centeredText(
                 Component.literal(BackupRowText.title(row)).withStyle(ChatFormatting.WHITE), top + 22));
-        MultiLineTextWidget explanation = addRenderableOnly(centeredText(
+        MultiLineTextWidget explanation = addRenderableWidget(centeredText(
                 Component.translatable("screen.worldarchive.restore.explanation"),
                 backup.getY() + backup.getHeight() + 4));
         GameVersionNotice notice = GameVersionNotice.of(row.gameVersion(), facade.runningGameVersion());
-        MultiLineTextWidget version = addRenderableOnly(centeredText(
+        MultiLineTextWidget version = addRenderableWidget(centeredText(
                 Component.literal(notice.message()).withStyle(switch (notice.level()) {
                     case DOWNGRADE -> ChatFormatting.RED;
                     case UPGRADE -> ChatFormatting.YELLOW;
