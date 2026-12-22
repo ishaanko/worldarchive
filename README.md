@@ -21,7 +21,7 @@ cleanup.
 
 - Minecraft 26.4.1
 - Fabric Loader 0.20.0 or newer
-- Fabric API 0.169.3 or newer
+- Fabric API 0.170.0 or newer
 - Java 25
 - Mod Menu (optional)
 - Git 2.29 or newer and Git LFS on `PATH`, for Git backups only
