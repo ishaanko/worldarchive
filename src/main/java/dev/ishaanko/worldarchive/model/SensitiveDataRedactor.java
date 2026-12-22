@@ -1,6 +1,5 @@
 package dev.ishaanko.worldarchive.model;
 
-import java.util.Objects;
 import java.util.regex.Pattern;
 
 public final class SensitiveDataRedactor {

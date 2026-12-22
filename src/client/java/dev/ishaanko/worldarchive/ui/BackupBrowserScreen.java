@@ -239,22 +239,23 @@ public final class BackupBrowserScreen extends ColumnScreen {
     // The selection keeps the browser's order, so a delete prompt lists the backups as the browser does.
     private void run(BackupAction action) {
         List<BackupRow> selected = selection.rows(matching);
-        switch (action) {
-            case CREATE -> show(new BackupCreateScreen(this, label -> openOperation(
+        Runnable run = switch (action) {
+            case CREATE -> () -> show(new BackupCreateScreen(this, label -> openOperation(
                     BackupOperation.CREATE,
                     "screen.worldarchive.browser.creating",
                     listener -> facade.createManualBackup(world, label, listener))));
-            case RESTORE -> show(new BackupRestoreScreen(this, parent, world, selected.getFirst(), facade));
-            case DELETE -> confirmDelete(selected);
-            case SYNC -> sync(selected);
-            case VERIFY -> openOperation(
+            case RESTORE -> () -> show(new BackupRestoreScreen(this, parent, world, selected.getFirst(), facade));
+            case DELETE -> () -> confirmDelete(selected);
+            case SYNC -> () -> sync(selected);
+            case VERIFY -> () -> openOperation(
                     BackupOperation.VERIFY,
                     "screen.worldarchive.browser.verifying",
                     listener -> service.verifyBackup(selected.getFirst().backupId(), listener));
-            case OPEN_FOLDER -> openFolder(selected);
-            case STORAGE -> show(new StorageScreen(this, world, facade));
-            case SETTINGS -> openSettings();
-        }
+            case OPEN_FOLDER -> () -> openFolder(selected);
+            case STORAGE -> () -> show(new StorageScreen(this, world, facade));
+            case SETTINGS -> this::openSettings;
+        };
+        run.run();
     }
 
     private void openOperation(

@@ -137,9 +137,10 @@ final class BackupRestoreScreen extends ColumnScreen {
     }
 
     private void finishRestore(RestoreChoice choice, RestoreBackupResult result) {
-        switch (choice) {
-            case SELECT -> facade.selectRestoredWorld(selectWorldParent, result);
-            case PLAY -> facade.playRestoredWorld(selectWorldParent, result);
-        }
+        Runnable next = switch (choice) {
+            case SELECT -> () -> facade.selectRestoredWorld(selectWorldParent, result);
+            case PLAY -> () -> facade.playRestoredWorld(selectWorldParent, result);
+        };
+        next.run();
     }
 }

@@ -34,37 +34,36 @@ public enum BackupAction {
             case CREATE -> !capabilities.sourceAvailable()
                     ? "screen.worldarchive.browser.disabled.world_missing"
                     : capabilities.createBlock().map(BackupBrowserCapabilities.CreateBlock::key).orElse(null);
-            case RESTORE, VERIFY -> {
-                if (selection.size() != 1) {
-                    yield selection.isEmpty()
-                            ? "screen.worldarchive.browser.disabled.no_selection"
-                            : "screen.worldarchive.browser.disabled.select_one";
-                }
-                yield selection.getFirst().hasDurableCopy() ? null : "screen.worldarchive.browser.disabled.no_copy";
-            }
-            case DELETE -> {
-                if (selection.isEmpty()) {
-                    yield "screen.worldarchive.browser.disabled.no_selection";
-                }
-                yield selection.stream().allMatch(BackupRow::hasDurableCopy)
-                        ? null
-                        : "screen.worldarchive.browser.disabled.no_copy";
-            }
-            case SYNC -> {
-                if (selection.isEmpty()) {
-                    yield "screen.worldarchive.browser.disabled.no_selection";
-                }
-                if (!selection.stream().allMatch(row -> row.stored(DestinationType.GIT))) {
-                    yield selection.size() > 1
-                            ? "screen.worldarchive.browser.disabled.no_git_copy_many"
-                            : "screen.worldarchive.browser.disabled.no_git_copy";
-                }
-                yield capabilities.gitRemoteConfigured() ? null : "screen.worldarchive.browser.disabled.no_remote";
-            }
+            case RESTORE, VERIFY -> selection.size() > 1
+                    ? "screen.worldarchive.browser.disabled.select_one"
+                    : copyBlock(selection);
+            case DELETE -> copyBlock(selection);
+            case SYNC -> syncBlock(capabilities, selection);
             case OPEN_FOLDER -> capabilities.managedFolderAvailable()
                     ? null
                     : "screen.worldarchive.browser.disabled.no_folder";
             case STORAGE, SETTINGS -> null;
         });
+    }
+
+    private static String copyBlock(List<BackupRow> selection) {
+        if (selection.isEmpty()) {
+            return "screen.worldarchive.browser.disabled.no_selection";
+        }
+        return selection.stream().allMatch(BackupRow::hasDurableCopy)
+                ? null
+                : "screen.worldarchive.browser.disabled.no_copy";
+    }
+
+    private static String syncBlock(BackupBrowserCapabilities capabilities, List<BackupRow> selection) {
+        if (selection.isEmpty()) {
+            return "screen.worldarchive.browser.disabled.no_selection";
+        }
+        if (!selection.stream().allMatch(row -> row.stored(DestinationType.GIT))) {
+            return selection.size() > 1
+                    ? "screen.worldarchive.browser.disabled.no_git_copy_many"
+                    : "screen.worldarchive.browser.disabled.no_git_copy";
+        }
+        return capabilities.gitRemoteConfigured() ? null : "screen.worldarchive.browser.disabled.no_remote";
     }
 }
