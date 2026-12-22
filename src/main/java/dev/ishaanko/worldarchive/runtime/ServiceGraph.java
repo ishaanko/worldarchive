@@ -7,7 +7,6 @@ import dev.ishaanko.worldarchive.config.FolderOrigin;
 import dev.ishaanko.worldarchive.config.WorldArchiveConfig;
 import dev.ishaanko.worldarchive.config.WorldConfig;
 import dev.ishaanko.worldarchive.config.WorldIdentityStore;
-import dev.ishaanko.worldarchive.core.ConfiguredBackupDestinationSelector;
 import dev.ishaanko.worldarchive.core.FileSystemBackupCaptureFactory;
 import dev.ishaanko.worldarchive.core.FileWorldInventoryStore;
 import dev.ishaanko.worldarchive.core.LockingWorldOperationGate;
@@ -32,7 +31,6 @@ import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -44,12 +42,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * WorldArchive's backup engine as the game runs it. It keeps what lives as long as the game: the
- * catalog, the change inventories, the world captures, the per-world gates and the worker
- * executor. From each version of the settings it builds a {@link RuntimeState} of services. New
- * work uses the newest state; work that started on an older state finishes there, and older states
- * are closed once no work holds a {@link ConfigurationGate} permit. The e2e tests build the engine
- * through this class as well.
+ * WorldArchive's backup engine. It keeps what lives as long as the game and builds a {@link RuntimeState} from each
+ * version of the settings; older states are closed once no work holds a {@link ConfigurationGate} permit.
  */
 public final class ServiceGraph {
     private static final Logger LOGGER = LoggerFactory.getLogger("WorldArchive");
@@ -84,7 +78,7 @@ public final class ServiceGraph {
 
     private final ConfigurationGate gate;
 
-    /** The state new work uses; written under this object's lock, read without it every client tick. */
+    // Written under this object's lock, read without it every client tick.
     private volatile RuntimeState current;
 
     // Guarded by this: every state that is not closed yet.
@@ -93,12 +87,8 @@ public final class ServiceGraph {
     private boolean closed;
 
     /**
-     * @param storageRoot WorldArchive's folder in the game directory
-     * @param captures copies worlds into {@code capture-temp} in {@code storageRoot}
-     * @param finalizer gives a restored world the name the player chose
-     * @param executor runs all background work; {@link #shutdown} stops it at quit
-     * @param clock the clock of backup times; its zone decides the local days of the storage history
-     *        and of Git uploads set to once a day
+     * @param executor runs all background work; {@link #shutdown} stops it
+     * @param clock its zone decides the local days of the storage history and of once-a-day Git uploads
      */
     public ServiceGraph(
             Path storageRoot,
@@ -106,11 +96,11 @@ public final class ServiceGraph {
             RestoredWorldMetadataFinalizer finalizer,
             ExecutorService executor,
             Clock clock) {
-        Path root = Objects.requireNonNull(storageRoot, "storageRoot").toAbsolutePath().normalize();
-        this.captures = Objects.requireNonNull(captures, "captures");
-        this.finalizer = Objects.requireNonNull(finalizer, "finalizer");
-        this.executor = Objects.requireNonNull(executor, "executor");
-        this.clock = Objects.requireNonNull(clock, "clock");
+        Path root = storageRoot.toAbsolutePath().normalize();
+        this.captures = captures;
+        this.finalizer = finalizer;
+        this.executor = executor;
+        this.clock = clock;
         this.defaults = new DefaultDestinations(root);
         this.catalog = new FileBackupCatalog(root.resolve("catalog.json"));
         this.inventories = new FileWorldInventoryStore(root.resolve("inventories"));
@@ -122,20 +112,17 @@ public final class ServiceGraph {
         this.gate = new ConfigurationGate(() -> AsyncTasks.run(executor, this::closeRetiredStates));
     }
 
-    /** The state new work uses; empty until the settings first load. */
+    /** Empty until the settings first load. */
     public Optional<RuntimeState> current() {
         return Optional.ofNullable(current);
     }
 
-    /**
-     * Builds the services for {@code config}, with default folders filled in, and routes new work
-     * to them. Returns the new state, or empty when the settings did not change.
-     */
+    /** Routes new work to the settings' services; empty when the settings did not change. */
     public synchronized Optional<RuntimeState> install(WorldArchiveConfig config) {
         if (closed) {
             throw new IllegalStateException("WorldArchive is shutting down");
         }
-        WorldArchiveConfig resolved = defaults.resolve(Objects.requireNonNull(config, "config"));
+        WorldArchiveConfig resolved = defaults.resolve(config);
         if (current != null && current.config().equals(resolved)) {
             return Optional.empty();
         }
@@ -146,10 +133,8 @@ public final class ServiceGraph {
     }
 
     /**
-     * Readies a state that {@link #install} just built. The Git tools are checked again unless the
-     * previous state checked them with the same Git settings, and the catalog learns the backups
-     * the folders hold only when the folders changed, such as at the first load. The catalog scan
-     * holds a work permit, so a settings save cannot move the folders while it runs.
+     * Checks the Git tools unless {@code previous} did with the same Git settings, and scans the backup folders into
+     * the catalog only when they changed. The scan holds a work permit, so the folders cannot move under it.
      */
     public CompletionStage<Void> prime(Optional<RuntimeState> previous, RuntimeState state) {
         CompletableFuture<Void> tools = previous
@@ -177,7 +162,6 @@ public final class ServiceGraph {
         return CompletableFuture.allOf(tools, scan);
     }
 
-    /** Checks Git and Git LFS for a state, so its backups use Git only when both work. */
     public CompletionStage<Void> checkGitTools(RuntimeState state) {
         if (!state.config().git().enabled()) {
             state.selector().gitTools(RuntimeDestinationSelector.GitTools.TURNED_OFF);
@@ -198,10 +182,7 @@ public final class ServiceGraph {
     }
 
     /**
-     * Admits a settings change before it is saved. A change that moves a backup folder takes the
-     * folder-change permit, which is refused while backup work runs, and is refused when the
-     * catalog lists backups in a folder that would move. The returned release runs once the change
-     * was saved and published.
+     * Admits a settings change before it is saved; the returned release runs once it was published.
      *
      * @throws IllegalStateException when backup work runs or the catalog cannot be read
      * @throws IllegalArgumentException when the change would move a folder away from its backups
@@ -230,12 +211,11 @@ public final class ServiceGraph {
         }
     }
 
-    /** True while a backup of the world captures, waits or writes on any state. */
     public boolean busy(WorldId worldId) {
         return openStates().stream().anyMatch(state -> state.coordinator().isBusy(worldId));
     }
 
-    /** Stops routing work and releases every state; work already running is not stopped here. */
+    /** Releases every state; work already running is not stopped here. */
     public void close() {
         List<RuntimeState> closing;
         synchronized (this) {
@@ -248,12 +228,9 @@ public final class ServiceGraph {
     }
 
     /**
-     * Stops the engine at quit, once the caller has waited for the work permits. Work that still
-     * runs is then interrupted at once, which stops its Git processes and removes its partial
-     * files; when all work finished, the last callbacks first get {@code grace} to end on their
-     * own. Either way this waits up to {@code grace} for the workers to end, because the game
-     * exits right after and would otherwise cut that cleanup off halfway. True when every worker
-     * ended.
+     * Stops at quit, after the caller waited for the work permits. Unfinished work is interrupted, which stops its
+     * Git processes and removes partial files. Waits for the workers, because the game exits right after and would
+     * cut that cleanup off. True when every worker ended.
      */
     public boolean shutdown(boolean workFinished, Duration grace) throws InterruptedException {
         close();
@@ -289,7 +266,6 @@ public final class ServiceGraph {
         return List.copyOf(open);
     }
 
-    /** Closes the states that no work can use any more: every state but the current one. */
     private void closeRetiredStates() {
         List<RuntimeState> retired;
         synchronized (this) {
@@ -308,10 +284,7 @@ public final class ServiceGraph {
         }
     }
 
-    /**
-     * Whether a backup folder is one of WorldArchive's default folders, which a backup creates
-     * when needed, or one the player chose; a folder whose place cannot be read counts as chosen.
-     */
+    // A folder whose place cannot be read counts as chosen by the player, so a backup never creates it.
     private FolderOrigin origin(Path folder) {
         try {
             return defaults.origin(folder);
@@ -330,8 +303,8 @@ public final class ServiceGraph {
                 new SystemGitCommandRunner(),
                 executor);
         ZipBackupStoreResolver zipStores = new RuntimeZipBackupStores(paths, this::origin);
-        RuntimeDestinationSelector selector = new RuntimeDestinationSelector(new ConfiguredBackupDestinationSelector(
-                () -> config, List.of(git, new ZipBackupBackend(zipStores))));
+        RuntimeDestinationSelector selector =
+                new RuntimeDestinationSelector(config, List.of(git, new ZipBackupBackend(zipStores)));
         Set<WorldId> configuredWorlds = config.worlds().stream()
                 .map(WorldConfig::worldId)
                 .collect(Collectors.toUnmodifiableSet());

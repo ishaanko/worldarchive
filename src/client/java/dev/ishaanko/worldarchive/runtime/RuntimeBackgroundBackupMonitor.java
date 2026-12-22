@@ -3,7 +3,6 @@ package dev.ishaanko.worldarchive.runtime;
 import dev.ishaanko.worldarchive.model.OperationProgress;
 import dev.ishaanko.worldarchive.model.SafeText;
 import java.io.IOException;
-import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -19,10 +18,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Shows the player what background backups do: a toast with progress and a Cancel button for each
- * world-exit backup, then its outcome; a chat line for a scheduled backup's warning; and at the next
- * start, as a toast, the notice of a backup the game closed on. A notice that arrives while the game
- * closes is kept for that next start instead.
+ * Toasts and chat lines for backups nobody watches on a screen. A notice that arrives while the game closes is kept
+ * for the next start.
  */
 final class RuntimeBackgroundBackupMonitor implements BackgroundReports {
     private static final Logger LOGGER = LoggerFactory.getLogger("WorldArchive");
@@ -35,18 +32,17 @@ final class RuntimeBackgroundBackupMonitor implements BackgroundReports {
 
     private final BooleanSupplier closing;
 
-    /** The toasts whose Cancel button a click may press. Render thread only. */
+    // Toasts with a Cancel button.
     private final Set<BackupProgressToast> cancellable = ConcurrentHashMap.newKeySet();
 
     private final AtomicBoolean keptNoticeShown = new AtomicBoolean();
 
     RuntimeBackgroundBackupMonitor(Minecraft minecraft, RuntimeNoticeStore notices, BooleanSupplier closing) {
-        this.minecraft = Objects.requireNonNull(minecraft, "minecraft");
-        this.notices = Objects.requireNonNull(notices, "notices");
-        this.closing = Objects.requireNonNull(closing, "closing");
+        this.minecraft = minecraft;
+        this.notices = notices;
+        this.closing = closing;
     }
 
-    /** Routes screen clicks to the toasts, and shows the notice kept from the last session once a screen is up. */
     void register() {
         // Toasts get no input of their own; a click on a Cancel button is consumed here.
         ScreenEvents.AFTER_INIT.register((client, screen, width, height) -> ScreenMouseEvents.allowMouseClick(screen)
@@ -77,7 +73,6 @@ final class RuntimeBackgroundBackupMonitor implements BackgroundReports {
                 false));
     }
 
-    /** Keeps a notice for the next start, because the game closes before the player could read it. */
     void keep(Notice notice) {
         try {
             notices.keep(notice);
@@ -87,7 +82,6 @@ final class RuntimeBackgroundBackupMonitor implements BackgroundReports {
         }
     }
 
-    /** Text the player reads for a notice, in the game's language. */
     static Component text(Notice notice) {
         return Component.translatable(notice.key(), notice.arguments().toArray());
     }
@@ -104,7 +98,6 @@ final class RuntimeBackgroundBackupMonitor implements BackgroundReports {
         return false;
     }
 
-    /** The first time a screen is up, without the loading overlay, shows the notice the last session kept. */
     private void showKeptNotice() {
         if (minecraft.gui.overlay() != null || minecraft.gui.screen() == null
                 || !keptNoticeShown.compareAndSet(false, true)) {
@@ -118,10 +111,7 @@ final class RuntimeBackgroundBackupMonitor implements BackgroundReports {
         }
     }
 
-    /**
-     * Finishes {@code toast} with the outcome. A toast the toast manager no longer shows, because
-     * the player left a world since, is replaced by a new one, so the outcome is always seen.
-     */
+    // A toast the manager dropped, because the player left a world since, is replaced, so the outcome is seen.
     private void showOutcome(BackupProgressToast toast, Notice notice) {
         BackupProgressToast target = toast;
         if (target != null) {
@@ -134,7 +124,6 @@ final class RuntimeBackgroundBackupMonitor implements BackgroundReports {
         target.finish(text(notice), notice.severity());
     }
 
-    /** True while the toast manager shows or queues the toast. */
     private boolean shown(BackupProgressToast toast) {
         return minecraft.gui.toastManager().getToast(BackupProgressToast.class, toast) == toast;
     }
@@ -149,14 +138,14 @@ final class RuntimeBackgroundBackupMonitor implements BackgroundReports {
         }
     }
 
-    /** The toast of one world-exit backup; progress may arrive before the render thread made the toast. */
+    // Progress may arrive before the render thread made the toast.
     private final class ExitToast implements ExitReport {
         private final Runnable cancel;
 
         private volatile BackupProgressToast toast;
 
         private ExitToast(Runnable cancel) {
-            this.cancel = Objects.requireNonNull(cancel, "cancel");
+            this.cancel = cancel;
         }
 
         private void show() {

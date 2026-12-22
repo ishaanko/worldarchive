@@ -1,13 +1,13 @@
 package dev.ishaanko.worldarchive.runtime;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import dev.ishaanko.worldarchive.config.WorldArchiveConfig;
+import dev.ishaanko.worldarchive.config.WorldConfig;
 import dev.ishaanko.worldarchive.core.BackupBackend;
 import dev.ishaanko.worldarchive.core.BackupCapture;
-import dev.ishaanko.worldarchive.core.ConfiguredBackupDestinationSelector;
 import dev.ishaanko.worldarchive.core.CreateBackupRequest;
 import dev.ishaanko.worldarchive.model.BackupTrigger;
 import dev.ishaanko.worldarchive.model.DestinationResult;
@@ -21,45 +21,46 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 final class RuntimeDestinationSelectorTest {
+    private final WorldId worldId = WorldId.create();
+
     @TempDir
-    Path temporaryDirectory;
+    Path folder;
 
     @Test
-    void keepsZipAvailableWhileGitToolsAreMissingOrStillBeingChecked() {
-        BackupBackend git = backend(DestinationType.GIT);
-        BackupBackend zip = backend(DestinationType.ZIP);
-        RuntimeDestinationSelector selector = new RuntimeDestinationSelector(
-                new ConfiguredBackupDestinationSelector(
-                        WorldArchiveConfig::defaults,
-                        List.of(git, zip)));
-        CreateBackupRequest request = new CreateBackupRequest(
-                WorldId.create(),
-                temporaryDirectory.resolve("world"),
-                "World",
-                Optional.empty(),
-                BackupTrigger.MANUAL);
+    void zipStaysAvailableUntilGitToolsPassTheirCheck() {
+        RuntimeDestinationSelector selector = selector(WorldArchiveConfig.defaults());
+        CreateBackupRequest request = request("world", BackupTrigger.MANUAL);
 
-        assertEquals(List.of(DestinationType.ZIP), types(selector.select(request)));
-        assertTrue(selector.warning().isEmpty());
+        for (RuntimeDestinationSelector.GitTools tools : RuntimeDestinationSelector.GitTools.values()) {
+            selector.gitTools(tools);
+            boolean available = tools == RuntimeDestinationSelector.GitTools.AVAILABLE;
+            assertEquals(available ? List.of(DestinationType.GIT, DestinationType.ZIP) : List.of(DestinationType.ZIP),
+                    types(selector.select(request)), tools.name());
+            assertTrue(selector.hasConfiguredDestination(request));
+            assertEquals(tools == RuntimeDestinationSelector.GitTools.MISSING
+                    || tools == RuntimeDestinationSelector.GitTools.CHECK_FAILED, selector.warning().isPresent());
+        }
+    }
 
-        selector.gitTools(RuntimeDestinationSelector.GitTools.MISSING);
-        assertEquals(List.of(DestinationType.ZIP), types(selector.select(request)));
-        assertTrue(selector.hasConfiguredDestination(request));
-        assertTrue(selector.warning().isPresent());
+    @Test
+    void theSettingsCanTurnATriggerOrAWorldOffAndBindAWorldToItsFolder() {
+        WorldArchiveConfig defaults = WorldArchiveConfig.defaults();
+        WorldConfig world = WorldConfig.defaults(worldId, folder.resolve("world"));
+        RuntimeDestinationSelector off = selector(defaults.withWorlds(List.of(world.withEnabled(false))));
 
-        selector.gitTools(RuntimeDestinationSelector.GitTools.AVAILABLE);
-        assertEquals(
-                List.of(DestinationType.GIT, DestinationType.ZIP),
-                types(selector.select(request)));
-        assertTrue(selector.warning().isEmpty());
+        assertEquals(List.of(), selector(defaults).select(request("world", BackupTrigger.SCHEDULED)));
+        assertEquals(List.of(), off.select(request("world", BackupTrigger.MANUAL)));
+        assertThrows(IllegalArgumentException.class, () ->
+                selector(defaults.withWorlds(List.of(world))).select(request("copy", BackupTrigger.MANUAL)));
+    }
 
-        selector.gitTools(RuntimeDestinationSelector.GitTools.CHECK_FAILED);
-        assertEquals(List.of(DestinationType.ZIP), types(selector.select(request)));
-        assertTrue(selector.warning().isPresent());
+    private static RuntimeDestinationSelector selector(WorldArchiveConfig config) {
+        return new RuntimeDestinationSelector(
+                config, List.of(backend(DestinationType.GIT), backend(DestinationType.ZIP)));
+    }
 
-        selector.gitTools(RuntimeDestinationSelector.GitTools.TURNED_OFF);
-        assertEquals(List.of(DestinationType.ZIP), types(selector.select(request)));
-        assertFalse(selector.warning().isPresent());
+    private CreateBackupRequest request(String world, BackupTrigger trigger) {
+        return new CreateBackupRequest(worldId, folder.resolve(world), "World", Optional.empty(), trigger);
     }
 
     private static List<DestinationType> types(List<BackupBackend> backends) {
@@ -77,7 +78,7 @@ final class RuntimeDestinationSelectorTest {
             public DestinationResult createBackup(
                     BackupCapture capture,
                     ProgressListener progressListener) {
-                return DestinationResult.success(destination, destination.name().toLowerCase());
+                throw new UnsupportedOperationException();
             }
         };
     }

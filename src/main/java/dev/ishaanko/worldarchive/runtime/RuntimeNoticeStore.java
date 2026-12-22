@@ -6,25 +6,20 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Consumer;
 
-/**
- * Keeps one notice across a restart: the one the player could not see because the game closed.
- * A kept notice is not replaced before it was shown, and it is forgotten only after the display
- * took it, so a display that fails shows it at the next start instead.
- */
+/** Keeps one notice for the next start, because the game closed before the player could see it. */
 public final class RuntimeNoticeStore {
     private static final int MAXIMUM_BYTES = 1_024;
 
     private final Path file;
 
     public RuntimeNoticeStore(Path file) {
-        this.file = Objects.requireNonNull(file, "file").toAbsolutePath().normalize();
+        this.file = file.toAbsolutePath().normalize();
     }
 
-    /** Keeps {@code notice} for the next start, unless a notice that was not shown yet is kept. */
+    /** A notice that was not shown yet is never replaced. */
     public synchronized void keep(Notice notice) throws IOException {
         if (read().isPresent()) {
             return;
@@ -34,8 +29,8 @@ public final class RuntimeNoticeStore {
     }
 
     /**
-     * Hands the kept notice, if any, to {@code display}, and forgets it once the display returned.
-     * A file this version cannot read, such as the plain text notice of WorldArchive 0.3.9, is removed.
+     * Forgets the notice only after {@code display} returned. A file this version cannot read, such as the plain
+     * text notice of WorldArchive 0.3.9, is removed.
      */
     public synchronized void showKept(Consumer<Notice> display) throws IOException {
         read().ifPresent(display);

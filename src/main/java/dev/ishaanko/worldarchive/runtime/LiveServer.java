@@ -2,16 +2,10 @@ package dev.ishaanko.worldarchive.runtime;
 
 import java.nio.file.Path;
 
-/**
- * The integrated server as {@link LiveWorldBackups} sees it. The Fabric adapter implements it
- * around Minecraft's server, and tests implement it without Minecraft. Two instances are equal
- * when they stand for the same server.
- */
+/** The integrated server as {@link LiveWorldBackups} sees it; equal instances stand for the same server. */
 public interface LiveServer {
-    /** The world's folder as the game names it; links in it are not resolved. */
     Path worldDirectory();
 
-    /** The name the player gave the world. */
     String levelName();
 
     /**
@@ -22,18 +16,15 @@ public interface LiveServer {
      */
     void execute(Runnable task);
 
-    /** True on the server's own thread. */
     boolean isServerThread();
 
-    /** Writes every loaded chunk and all player data to disk now; server thread only. */
+    /** Writes every loaded chunk and all player data now. This and autosave: server thread only. */
     void saveAll();
 
-    /** True unless the player or a capture turned saving off; server thread only. */
     boolean isAutoSave();
 
-    /** Turns saving on or off for every level; server thread only. */
     void setAutoSave(boolean enabled);
 
-    /** Ticks since the server started. A paused game does not tick, so the count stays. */
+    /** A paused game does not tick. */
     int tickCount();
 }

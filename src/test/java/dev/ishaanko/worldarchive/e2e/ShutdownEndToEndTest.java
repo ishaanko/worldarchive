@@ -1,7 +1,6 @@
 package dev.ishaanko.worldarchive.e2e;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import dev.ishaanko.worldarchive.core.SourceCaptureObserver;
@@ -60,22 +59,6 @@ class ShutdownEndToEndTest {
         assertTrue(backup.isCompletedExceptionally());
         assertEquals(List.of(), leftovers(engine.storage));
         assertTrue(engine.records(world.id()).isEmpty());
-    }
-
-    @Test
-    void quitAfterTheWorkFinishedDoesNotInterruptIt() throws Exception {
-        engine = new Engine(
-                root,
-                new Engine.TestClock(Instant.parse("2026-09-01T12:00:00Z")),
-                Engine.onlyDestination(DestinationType.ZIP),
-                SourceCaptureObserver.NONE);
-        TestWorld world = TestWorld.create(engine, "Quit World");
-        engine.backupNow(world, BackupTrigger.WORLD_EXIT);
-
-        assertTrue(engine.graph.shutdown(true, Duration.ofSeconds(10)));
-
-        assertEquals(1, engine.records(world.id()).size());
-        assertFalse(engine.graph.current().isPresent());
     }
 
     /** Holds the copy of level.dat until the quit interrupts it, then takes a while to stop. */

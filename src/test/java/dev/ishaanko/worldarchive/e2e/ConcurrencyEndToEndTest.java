@@ -6,12 +6,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import dev.ishaanko.worldarchive.core.CaptureKind;
 import dev.ishaanko.worldarchive.core.CreateBackupRequest;
-import dev.ishaanko.worldarchive.core.PreparedBackup;
 import dev.ishaanko.worldarchive.core.SourceCaptureObserver;
 import dev.ishaanko.worldarchive.model.BackupResult;
 import dev.ishaanko.worldarchive.model.BackupStatus;
 import dev.ishaanko.worldarchive.model.BackupTrigger;
-import dev.ishaanko.worldarchive.model.ProgressListener;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
@@ -66,20 +64,20 @@ class ConcurrencyEndToEndTest {
         engine = start(holdFirstCapture());
         TestWorld world = TestWorld.create(engine, "Quitting");
         CountDownLatch exitStarted = new CountDownLatch(1);
+        CountDownLatch exitCaptured = new CountDownLatch(1);
 
-        CompletableFuture<PreparedBackup> scheduled = prepare(world, BackupTrigger.SCHEDULED, ProgressListener.NO_OP);
+        CompletableFuture<BackupResult> scheduled = backup(world);
         assertTrue(capturing.await(Engine.TIMEOUT.toSeconds(), TimeUnit.SECONDS));
-        CompletableFuture<PreparedBackup> exit = prepare(world, BackupTrigger.WORLD_EXIT, progress -> exitStarted.countDown());
+        CompletableFuture<BackupResult> exit = engine.coordinator.createBackup(
+                new CreateBackupRequest(
+                        world.id(), world.path(), world.name(), Optional.empty(), BackupTrigger.WORLD_EXIT),
+                CaptureKind.CLOSED_WORLD, exitCaptured::countDown, progress -> exitStarted.countDown());
         assertTrue(exitStarted.await(Engine.TIMEOUT.toSeconds(), TimeUnit.SECONDS));
 
-        assertFalse(exit.isDone());
+        assertFalse(exitCaptured.await(100, TimeUnit.MILLISECONDS));
         release.countDown();
-        BackupResult first = Engine.await(engine.coordinator.createPreparedBackup(
-                scheduled.get(Engine.TIMEOUT.toSeconds(), TimeUnit.SECONDS), ProgressListener.NO_OP));
-        BackupResult second = Engine.await(engine.coordinator.createPreparedBackup(
-                exit.get(Engine.TIMEOUT.toSeconds(), TimeUnit.SECONDS), ProgressListener.NO_OP));
-        assertEquals(BackupStatus.SUCCESS, first.status());
-        assertEquals(BackupStatus.SUCCESS, second.status());
+        assertEquals(BackupStatus.SUCCESS, Engine.await(scheduled).status());
+        assertEquals(BackupStatus.SUCCESS, Engine.await(exit).status());
         assertEquals(2, engine.records(world.id()).size());
     }
 
@@ -117,21 +115,6 @@ class ConcurrencyEndToEndTest {
 
     private CompletableFuture<BackupResult> backup(TestWorld world) {
         return engine.backup(world, BackupTrigger.MANUAL, Optional.empty()).toCompletableFuture();
-    }
-
-    /** Captures on a thread of its own, as the game does: the open world for a schedule, the closed one at exit. */
-    private CompletableFuture<PreparedBackup> prepare(TestWorld world, BackupTrigger trigger, ProgressListener listener) {
-        CreateBackupRequest request = new CreateBackupRequest(world.id(), world.path(), world.name(), Optional.empty(), trigger);
-        return CompletableFuture.supplyAsync(() -> {
-            try {
-                CaptureKind kind = trigger == BackupTrigger.WORLD_EXIT
-                        ? CaptureKind.CLOSED_WORLD
-                        : CaptureKind.OPEN_WORLD;
-                return engine.coordinator.prepareCapture(request, kind, listener);
-            } catch (Exception exception) {
-                throw new IllegalStateException(exception);
-            }
-        }, runnable -> Thread.ofVirtual().start(runnable));
     }
 
     private Engine start(SourceCaptureObserver observer) {
