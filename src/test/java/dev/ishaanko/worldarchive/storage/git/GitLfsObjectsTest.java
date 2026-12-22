@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import dev.ishaanko.worldarchive.config.FolderOrigin;
 import dev.ishaanko.worldarchive.support.Digests;
 import java.io.InputStream;
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
@@ -53,7 +54,7 @@ class GitLfsObjectsTest {
                 first.get(10, TimeUnit.SECONDS);
                 Path object = lfs.path(pointer.sha256());
                 Object placed = Files.readAttributes(object, BasicFileAttributes.class).fileKey();
-                try (InputStream reader = lfs.open(pointer)) {
+                try (InputStream reader = Files.newInputStream(object)) {
                     releaseSecond.countDown();
                     second.get(10, TimeUnit.SECONDS);
                     assertEquals(placed, Files.readAttributes(object, BasicFileAttributes.class).fileKey());
@@ -73,8 +74,8 @@ class GitLfsObjectsTest {
     /** Stores the object, writing its bytes and then waiting until the test lets this writer finish. */
     private static Void store(GitLfsObjects lfs, GitLfsPointer pointer, byte[] bytes, CountDownLatch writing,
             CountDownLatch release) throws Exception {
-        lfs.store(pointer, "region/r.0.0.mca", output -> {
-            output.write(bytes);
+        lfs.place(pointer, channel -> {
+            channel.write(ByteBuffer.wrap(bytes));
             writing.countDown();
             release.await();
         });

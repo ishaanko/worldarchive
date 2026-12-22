@@ -1,34 +1,22 @@
 package dev.ishaanko.worldarchive.storage.git;
 
+import dev.ishaanko.worldarchive.support.PathCollisions;
 import dev.ishaanko.worldarchive.support.PortablePath;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.SortedMap;
 import java.util.TreeMap;
 import java.util.regex.Pattern;
 
-/**
- * Reads {@code git ls-tree -r -z --full-tree} output and rejects every entry that could not be
- * restored as an ordinary world file: links, nested repositories, unknown modes, paths that are
- * not portable or hold a {@code .git} folder, WorldArchive's own names, and paths that collide on
- * Windows or macOS. The internal names a tree holds are the snapshot manifest at the root and the
- * parts of bucketed regions, {@code .worldarchive/regions/<path>/index} and {@code b00} to
- * {@code b15} beside it. A region's path passes the same checks as a file at that path, every
- * region has exactly one index, and any other name under {@code .worldarchive/} is rejected.
- * Whether the snapshot's format allows regions at all is for the reader, which knows it.
- */
+/** Rejects every tree entry that could not be restored as an ordinary world file on any system. */
 final class GitTreeValidator {
-    /** The manifest path inside every snapshot tree. */
     static final String MANIFEST_PATH = ".worldarchive-manifest.json";
 
     static final Set<String> INTERNAL_ROOT_NAMES = Set.of(
@@ -41,28 +29,16 @@ final class GitTreeValidator {
     private GitTreeValidator() {
     }
 
-    /** One listing: the ordinary files and the manifest in Git's order, and the parts of each bucketed region. */
     record Listing(List<GitTreeEntry> files, List<RegionParts> regions) {
-        Listing {
-            files = List.copyOf(files);
-            regions = List.copyOf(regions);
-        }
     }
 
-    /** The tree entries of one bucketed region at world path {@code path}: its index and its buckets by number. */
     record RegionParts(String path, GitTreeEntry index, SortedMap<Integer, GitTreeEntry> buckets) {
-        RegionParts {
-            Objects.requireNonNull(path, "path");
-            Objects.requireNonNull(index, "index");
-            buckets = Collections.unmodifiableSortedMap(new TreeMap<>(buckets));
-        }
     }
 
-    /** The files and regions of one listing. */
     static Listing read(InputStream listing) throws IOException, GitStorageException {
         List<GitTreeEntry> entries = new ArrayList<>();
         Map<String, RegionBuilder> regions = new LinkedHashMap<>();
-        Collisions collisions = new Collisions();
+        PathCollisions collisions = new PathCollisions();
         ByteArrayOutputStream entry = new ByteArrayOutputStream(256);
         byte[] buffer = new byte[BUFFER_BYTES];
         int read;
@@ -101,7 +77,6 @@ final class GitTreeValidator {
         return new Listing(entries, parts);
     }
 
-    /** Files one {@code .worldarchive/regions/<path>/<name>} entry under its region; any other name is refused. */
     private static void addRegionPart(GitTreeEntry entry, Map<String, RegionBuilder> regions)
             throws GitStorageException {
         String path = entry.path();
@@ -121,11 +96,10 @@ final class GitTreeValidator {
         }
     }
 
-    /** Requires a world path that every system can restore and that collides with no path listed before it. */
-    private static void requireRestorable(String path, Collisions collisions) throws GitStorageException {
+    private static void requireRestorable(String path, PathCollisions collisions) throws GitStorageException {
         try {
             PortablePath.requireGitSafe(path, INTERNAL_ROOT_NAMES);
-            collisions.add(path);
+            collisions.add(path, true);
         } catch (IllegalArgumentException exception) {
             throw new GitStorageException(
                     "The snapshot holds a file that cannot be restored: " + exception.getMessage(), exception);
@@ -155,32 +129,9 @@ final class GitTreeValidator {
         return new GitTreeEntry(fields[2], path);
     }
 
-    /** The parts of one region found so far. */
     private static final class RegionBuilder {
         private GitTreeEntry index;
 
         private final SortedMap<Integer, GitTreeEntry> buckets = new TreeMap<>();
-    }
-
-    /** Finds two paths that would name the same file or folder on Windows or macOS. */
-    private static final class Collisions {
-        private final Set<String> files = new HashSet<>();
-
-        private final Set<String> folders = new HashSet<>();
-
-        void add(String path) {
-            String key = PortablePath.collisionKey(path);
-            if (!files.add(key) || folders.contains(key)) {
-                throw new IllegalArgumentException("Path \"" + path + "\" collides with another path on Windows or macOS");
-            }
-            for (int slash = path.indexOf('/'); slash >= 0; slash = path.indexOf('/', slash + 1)) {
-                String folder = PortablePath.collisionKey(path.substring(0, slash));
-                if (files.contains(folder)) {
-                    throw new IllegalArgumentException(
-                            "Path \"" + path + "\" needs a folder where a file of the same name is");
-                }
-                folders.add(folder);
-            }
-        }
     }
 }

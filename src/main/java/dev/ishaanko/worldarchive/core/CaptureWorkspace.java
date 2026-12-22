@@ -17,7 +17,6 @@ import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFilePermission;
 import java.util.EnumSet;
 import java.util.List;
-import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -25,11 +24,8 @@ import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 /**
- * The private folders that hold world captures, below one capture root. A workspace keeps its
- * captures in a folder named after a random owner ID and locks {@code <owner>.lock} next to it
- * for as long as the process runs. Another game instance that shares the storage folder can
- * therefore tell a capture in use from one that a crash left behind: {@link #removeAbandoned}
- * deletes only folders whose lock it can take. Everything else under the root is kept.
+ * The private folders that hold captures. Each process locks {@code <owner>.lock} beside its folder for as long as it
+ * runs, so another game instance can tell a capture in use from one that a crash left behind.
  */
 final class CaptureWorkspace {
     private static final String LOCK_SUFFIX = ".lock";
@@ -41,25 +37,18 @@ final class CaptureWorkspace {
     private static final Pattern LEGACY_CAPTURE = Pattern.compile(
             "\\.capture-" + OWNER_ID.pattern() + "(\\.worldarchive-owner)?");
 
-    /**
-     * Owners in this JVM. Their lock files are never opened a second time here, because closing
-     * any channel on a file releases this process's POSIX lock on it.
-     */
+    /** Never open the lock file of one of these again: closing any channel on it releases this process's POSIX lock. */
     private static final Set<String> LOCAL_OWNERS = ConcurrentHashMap.newKeySet();
-
     private final Path root;
-
     private final String owner = UUID.randomUUID().toString();
 
-    // Guarded by this. Opened with the first capture and never closed: the lock must last as
-    // long as the process, and the operating system releases it when the process ends.
+    /** Guarded by this, and never closed: the lock must last as long as the process. */
     private FileChannel ownerLock;
 
     CaptureWorkspace(Path root) {
-        this.root = Objects.requireNonNull(root, "root").toAbsolutePath().normalize();
+        this.root = root.toAbsolutePath().normalize();
     }
 
-    /** Creates an empty private folder for one capture of {@code world}. */
     Lease open(Path world) throws IOException {
         requireOutside(world);
         Path capture = ownFolder().resolve(UUID.randomUUID().toString());
@@ -67,10 +56,6 @@ final class CaptureWorkspace {
         return new Lease(capture);
     }
 
-    /**
-     * Deletes the capture folders of game instances that have ended, such as after a crash, and
-     * the leftovers of WorldArchive 0.3.9. Run it once at startup, off the render thread.
-     */
     void removeAbandoned() throws IOException {
         List<Path> entries;
         try (Stream<Path> listed = Files.list(root)) {
@@ -123,7 +108,6 @@ final class CaptureWorkspace {
         }
     }
 
-    /** False when another process holds the lock, or when it cannot be taken at all. */
     private static boolean tryLock(FileChannel channel) {
         try {
             return channel.tryLock() != null;
@@ -170,10 +154,7 @@ final class CaptureWorkspace {
                 + "cannot be copied safely. Keep the WorldArchive folder outside the saves folder.");
     }
 
-    /**
-     * Deletes a folder tree without following links: a symbolic link or junction inside it is
-     * removed itself, never its target. A missing tree is already deleted.
-     */
+    /** Removes a link or junction itself, never its target. */
     static void deleteTree(Path tree) throws IOException {
         Files.walkFileTree(tree, new SimpleFileVisitor<>() {
             @Override
@@ -239,7 +220,6 @@ final class CaptureWorkspace {
         }
     }
 
-    /** One private capture folder; closing the lease deletes the folder, and closing again does nothing. */
     record Lease(Path path) implements AutoCloseable {
         @Override
         public void close() throws IOException {

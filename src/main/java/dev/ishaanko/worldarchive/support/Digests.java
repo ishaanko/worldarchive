@@ -2,6 +2,7 @@ package dev.ishaanko.worldarchive.support;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -9,7 +10,6 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 
-/** Shared SHA-256 helpers: digest factory, buffered file hashing, and hex encoding. */
 public final class Digests {
     public static final int COPY_BUFFER_BYTES = 64 * 1024;
 
@@ -30,11 +30,15 @@ public final class Digests {
             byte[] buffer = new byte[COPY_BUFFER_BYTES];
             int read;
             while ((read = input.read(buffer)) >= 0) {
-                if (read > 0) {
-                    digest.update(buffer, 0, read);
-                }
+                digest.update(buffer, 0, read);
             }
         }
+        return hex(digest.digest());
+    }
+
+    public static String sha256(ByteBuffer bytes) {
+        MessageDigest digest = sha256();
+        digest.update(bytes.duplicate());
         return hex(digest.digest());
     }
 

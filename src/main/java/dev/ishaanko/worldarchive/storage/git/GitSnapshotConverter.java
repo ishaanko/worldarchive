@@ -9,11 +9,10 @@ import dev.ishaanko.worldarchive.model.SafeText;
 import dev.ishaanko.worldarchive.support.Observers;
 import java.io.IOException;
 import java.nio.channels.ClosedByInterruptException;
-import java.nio.channels.FileChannel;
+import java.lang.foreign.Arena;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -208,7 +207,7 @@ final class GitSnapshotConverter {
             return Optional.empty();
         }
         List<GitTreeEntry> candidates = listing.getFirst().files().stream()
-                .filter(entry -> RegionLayout.isRegionFileName(entry.path().substring(entry.path().lastIndexOf('/') + 1)))
+                .filter(entry -> Region.isRegionFile(entry.path()))
                 .toList();
         Map<String, GitLfsPointer> regions = new HashMap<>();
         if (candidates.isEmpty()) {
@@ -236,7 +235,7 @@ final class GitSnapshotConverter {
     /** The region files among a checked snapshot's LFS files. */
     private static Map<String, GitLfsPointer> regionsOf(GitSnapshotReader.Contents contents) {
         return contents.lfsFiles().entrySet().stream()
-                .filter(file -> RegionLayout.isRegionFileName(file.getKey().substring(file.getKey().lastIndexOf('/') + 1)))
+                .filter(file -> Region.isRegionFile(file.getKey()))
                 .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
     }
 
@@ -246,9 +245,11 @@ final class GitSnapshotConverter {
             if (!lfs.hasSize(region)) {
                 return true;
             }
-            try (FileChannel channel = FileChannel.open(lfs.path(region.sha256()), StandardOpenOption.READ,
-                    LinkOption.NOFOLLOW_LINKS)) {
-                if (RegionLayout.parse(channel).isPresent()) {
+            if (region.size() > Region.MAXIMUM_FILE_BYTES) {
+                continue;
+            }
+            try (Arena arena = Arena.ofConfined()) {
+                if (GitLfsObjects.read(lfs.path(region.sha256()), region.size(), arena).flatMap(Region::parse).isPresent()) {
                     return true;
                 }
             }
