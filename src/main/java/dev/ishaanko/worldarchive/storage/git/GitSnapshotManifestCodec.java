@@ -10,16 +10,12 @@ import dev.ishaanko.worldarchive.support.JsonFields;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 
-/**
- * Strict JSON codec for the manifest file in every snapshot tree. Stored snapshots depend on the
- * exact bytes, so the field order and the pretty printing never change.
- */
+// Stored snapshots depend on the exact bytes, so the field order and the pretty printing never change.
 final class GitSnapshotManifestCodec {
     private static final Gson GSON = new GsonBuilder()
             .setPrettyPrinting()
             .disableHtmlEscaping()
             .create();
-
     private static final JsonFields<IOException> FIELDS = new JsonFields<>(IOException::new);
 
     private GitSnapshotManifestCodec() {

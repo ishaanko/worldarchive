@@ -1,33 +1,19 @@
 package dev.ishaanko.worldarchive.storage.git;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
-import com.google.gson.GsonBuilder;
-import com.google.gson.JsonArray;
-import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
 import dev.ishaanko.worldarchive.model.BackupId;
 import dev.ishaanko.worldarchive.model.BackupManifest;
-import dev.ishaanko.worldarchive.model.BackupManifestJson;
-import dev.ishaanko.worldarchive.model.BackupTrigger;
-import dev.ishaanko.worldarchive.model.GameVersionStamp;
 import dev.ishaanko.worldarchive.model.GoldenFixtures;
-import dev.ishaanko.worldarchive.model.WorldId;
-import dev.ishaanko.worldarchive.support.Digests;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
-import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
-/** The manifest in every snapshot keeps its exact bytes and rejects versions it does not know. */
+/** Formats that stored snapshots and remote backups depend on. */
 class GitSnapshotManifestCodecTest {
-    private static final String DIGEST = "cd".repeat(32);
-
     private static final String LABELED_SNAPSHOT_JSON = """
             {
               "storageFormatVersion": 1,
@@ -76,127 +62,34 @@ class GitSnapshotManifestCodecTest {
             }
             """;
 
+    // The golden identities also pin the canonical text they hash, with and without a game version.
     @Test
-    void rejectsUnsupportedStorageFormatVersion() {
-        assertThrows(
-                IOException.class,
-                () -> GitSnapshotManifestCodec.decode(withVersion(
-                        "storageFormatVersion",
-                        GitSnapshotManifest.REGION_BUCKETS_VERSION + 1)));
-    }
-
-    @Test
-    void rejectsUnsupportedBackupManifestFormatVersion() {
-        assertThrows(
-                IOException.class,
-                () -> GitSnapshotManifestCodec.decode(withVersion(
-                        "formatVersion",
-                        BackupManifest.CURRENT_FORMAT_VERSION + 1)));
-    }
-
-    @Test
-    void keepsTheLegacySourceIdentityForManifestsWithoutAGameVersion() {
-        BackupManifest manifest = manifest(Optional.empty());
-        String canonical = "worldarchive-source-v1\n"
-                + manifest.formatVersion() + "\n"
-                + manifest.backupId() + "\n"
-                + manifest.worldId() + "\n"
-                + manifest.worldName() + "\n"
-                + "absent\n"
-                + manifest.createdAt() + "\n"
-                + manifest.trigger() + "\n"
-                + manifest.sourceFileCount() + "\n"
-                + manifest.sourceByteCount() + "\n"
-                + manifest.changedFileCount() + "\n"
-                + manifest.contentSha256() + "\n"
-                + manifest.inventorySha256() + "\n";
-        String expected = Digests.hex(Digests.sha256().digest(canonical.getBytes(StandardCharsets.UTF_8)));
-
-        assertEquals(expected, GitSnapshotManifest.computeSourceIdentity(manifest));
-    }
-
-    @Test
-    void roundTripsManifestsWithAndWithoutAGameVersion() throws IOException {
-        byte[] unstamped = GitSnapshotManifestCodec.encode(
-                GitSnapshotManifest.create(manifest(Optional.empty()), List.of("*.mca")));
-        GameVersionStamp stamp = new GameVersionStamp("26.2", 4_820);
-        byte[] stamped = GitSnapshotManifestCodec.encode(
-                GitSnapshotManifest.create(manifest(Optional.of(stamp)), List.of("*.mca")));
-
-        assertFalse(JsonParser.parseString(new String(unstamped, StandardCharsets.UTF_8))
-                .getAsJsonObject().has("gameVersion"));
-        assertEquals(Optional.empty(), GitSnapshotManifestCodec.decode(unstamped).manifest().gameVersion());
-        assertEquals(Optional.of(stamp), GitSnapshotManifestCodec.decode(stamped).manifest().gameVersion());
-    }
-
-    @Test
-    void bindsTheGameVersionIntoTheSourceIdentity() {
-        String stamped = GitSnapshotManifest.computeSourceIdentity(
-                manifest(Optional.of(new GameVersionStamp("26.2", 4_820))));
-
-        assertNotEquals(GitSnapshotManifest.computeSourceIdentity(manifest(Optional.empty())), stamped);
-    }
-
-    @Test
-    void encodesManifestsExactlyAsStoredSnapshotsHoldThem() {
-        GitSnapshotManifest labeled = GitSnapshotManifest.create(
-                GoldenFixtures.labeledManifest(), List.of("*.mca", "*.dat"));
+    void manifestsKeepTheExactBytesStoredSnapshotsHoldAndReadThemBack() throws IOException {
+        GitSnapshotManifest labeled =
+                GitSnapshotManifest.create(GoldenFixtures.labeledManifest(), List.of("*.mca", "*.dat"));
         GitSnapshotManifest plain = GitSnapshotManifest.create(GoldenFixtures.plainManifest(), List.of("*.mca"));
 
         assertEquals(LABELED_SNAPSHOT_JSON, new String(GitSnapshotManifestCodec.encode(labeled), StandardCharsets.UTF_8));
         assertEquals(PLAIN_SNAPSHOT_JSON, new String(GitSnapshotManifestCodec.encode(plain), StandardCharsets.UTF_8));
-        assertEquals(LABELED_SNAPSHOT_JSON, withSharedManifestFields(labeled));
-        assertEquals(PLAIN_SNAPSHOT_JSON, withSharedManifestFields(plain));
+        assertEquals(labeled, GitSnapshotManifestCodec.decode(LABELED_SNAPSHOT_JSON.getBytes(StandardCharsets.UTF_8)));
+        assertEquals(plain, GitSnapshotManifestCodec.decode(PLAIN_SNAPSHOT_JSON.getBytes(StandardCharsets.UTF_8)));
     }
 
-    /** The Git layout written with the shared manifest fields, to prove they are byte-identical. */
-    private static String withSharedManifestFields(GitSnapshotManifest snapshot) {
-        JsonObject root = new JsonObject();
-        root.addProperty("storageFormatVersion", snapshot.storageFormatVersion());
-        BackupManifestJson.write(snapshot.manifest(), root);
-        root.addProperty("sourceIdentity", snapshot.sourceIdentity());
-        JsonArray patterns = new JsonArray();
-        snapshot.lfsPatterns().forEach(patterns::add);
-        root.add("lfsPatterns", patterns);
-        return new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create().toJson(root) + "\n";
+    @Test
+    void rejectsVersionsItDoesNotKnow() {
+        for (String json : List.of(
+                PLAIN_SNAPSHOT_JSON.replace("\"storageFormatVersion\": 1", "\"storageFormatVersion\": 3"),
+                PLAIN_SNAPSHOT_JSON.replace("\"formatVersion\": 1",
+                        "\"formatVersion\": " + (BackupManifest.CURRENT_FORMAT_VERSION + 1)))) {
+            assertThrows(IOException.class,
+                    () -> GitSnapshotManifestCodec.decode(json.getBytes(StandardCharsets.UTF_8)));
+        }
     }
 
-    private static BackupManifest manifest(Optional<GameVersionStamp> gameVersion) {
-        return BackupManifest.create(
-                BackupId.parse("33333333-3333-3333-3333-333333333333"),
-                WorldId.parse("44444444-4444-4444-4444-444444444444"),
-                "Versioned World",
-                Optional.empty(),
-                Instant.parse("2026-07-17T20:00:00Z"),
-                BackupTrigger.MANUAL,
-                1L,
-                4L,
-                1L,
-                DIGEST,
-                DIGEST,
-                gameVersion);
-    }
-
-    private static byte[] withVersion(String field, int version) {
-        BackupManifest manifest = BackupManifest.create(
-                BackupId.parse("33333333-3333-3333-3333-333333333333"),
-                WorldId.parse("44444444-4444-4444-4444-444444444444"),
-                "Versioned World",
-                Optional.empty(),
-                Instant.parse("2026-07-17T20:00:00Z"),
-                BackupTrigger.MANUAL,
-                1L,
-                4L,
-                1L,
-                DIGEST,
-                DIGEST,
-                Optional.empty());
-        JsonObject encoded = JsonParser.parseString(new String(
-                        GitSnapshotManifestCodec.encode(
-                                GitSnapshotManifest.create(manifest, List.of("*.mca"))),
-                        StandardCharsets.UTF_8))
-                .getAsJsonObject();
-        encoded.addProperty(field, version);
-        return encoded.toString().getBytes(StandardCharsets.UTF_8);
+    @Test
+    void remoteBranchNamesNeverChangeBecauseRemoteBackupsDependOnThem() {
+        assertEquals("refs/heads/backups/2026-07-21/22-33-23Z-859d850e-c1ad-4e42-b649-16c64aeaa846",
+                GitRemote.branchName(BackupId.parse("859d850e-c1ad-4e42-b649-16c64aeaa846"),
+                        Instant.parse("2026-07-21T22:33:23Z")));
     }
 }

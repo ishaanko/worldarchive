@@ -1,5 +1,6 @@
 package dev.ishaanko.worldarchive.storage.git;
 
+import java.io.File;
 import java.io.FilterOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -10,52 +11,43 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.LongSupplier;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
-/**
- * Runs Git with {@link ProcessBuilder}; no shell is ever involved. Standard output and error go
- * to private temporary files, so a helper process that keeps a handle open (an SSH control
- * master, a credential cache) can never hold a finished command back, and nothing polls the
- * process while it runs, except for a cancel while streamed output is read. Commands never prompt: terminal and askpass prompts are off, and every
- * inherited {@code GIT_} variable is removed. When the caller is interrupted, also while it
- * waits for streamed output, or a command with an idle limit stays silent that long, the whole
- * process tree is stopped: politely first, so Git can remove its lock files, then forcibly.
- */
+// Output goes to files: a helper holding a handle (SSH control master) never holds a command back.
 public final class SystemGitCommandRunner implements GitCommandRunner {
     private static final long TERMINATION_GRACE_MILLIS = 500;
-
     private static final long IDLE_CHECK_MILLIS = 250;
-
     private static final long FAILED_EXIT_WAIT_MILLIS = 100;
-
-    /** The only {@code GIT_} variables a command may set; WorldArchive's own code sets them. */
-    private static final Set<String> COMMAND_VARIABLES = Set.of(
-            "GIT_AUTHOR_DATE",
-            "GIT_AUTHOR_EMAIL",
-            "GIT_AUTHOR_NAME",
-            "GIT_COMMITTER_DATE",
-            "GIT_COMMITTER_EMAIL",
-            "GIT_COMMITTER_NAME",
+    private static final Set<String> COMMAND_VARIABLES = Set.of("GIT_AUTHOR_DATE", "GIT_AUTHOR_EMAIL",
+            "GIT_AUTHOR_NAME", "GIT_COMMITTER_DATE", "GIT_COMMITTER_EMAIL", "GIT_COMMITTER_NAME",
             "GIT_LFS_FORCE_PROGRESS");
+    // A macOS game started from the Dock has a minimal PATH without the package managers' folders, and
+    // the /usr/bin/git shim opens an install dialog when the Command Line Tools are missing.
+    private static final List<Path> MAC_TOOL_FOLDERS = isMac()
+            ? Stream.of("/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin")
+                    .map(Path::of)
+                    .filter(Files::isDirectory)
+                    .toList()
+            : List.of();
 
     @Override
     public GitCommandResult run(GitCommand command) throws IOException, InterruptedException {
-        Objects.requireNonNull(command, "command");
         try (OutputFile output = OutputFile.create(); OutputFile error = OutputFile.create()) {
             ProcessBuilder builder = builder(command)
                     .redirectOutput(output.path().toFile())
                     .redirectError(error.path().toFile());
-            int exitCode = execute(builder, command, () -> output.size() + error.size(), process -> {
+            int exitCode = execute(builder, command, () -> output.size() + error.size(), _ -> {
             });
             int limit = command.maximumOutputBytes();
             return new GitCommandResult(
@@ -66,14 +58,12 @@ public final class SystemGitCommandRunner implements GitCommandRunner {
     @Override
     public GitCommandResult stream(GitCommand command, OutputReader reader)
             throws IOException, InterruptedException, GitStorageException {
-        Objects.requireNonNull(command, "command");
-        Objects.requireNonNull(reader, "reader");
         int limit = command.maximumOutputBytes();
         try (OutputFile error = OutputFile.create()) {
             ProcessBuilder builder = builder(command).redirectError(error.path().toFile());
             int exitCode = execute(builder, command, error::size, process -> {
                 InputStream output = process.getInputStream();
-                try (CancelWatch ignored = CancelWatch.start(process)) {
+                try (CancelWatch _ = new CancelWatch(process)) {
                     reader.read(output);
                 } catch (IOException | GitStorageException exception) {
                     if (Thread.interrupted()) {
@@ -81,13 +71,15 @@ public final class SystemGitCommandRunner implements GitCommandRunner {
                         cancelled.addSuppressed(exception);
                         throw cancelled;
                     }
-                    Optional<GitStorageException> gitFailure = gitFailure(process, error, limit);
-                    if (gitFailure.isEmpty()) {
+                    if (!process.waitFor(FAILED_EXIT_WAIT_MILLIS, TimeUnit.MILLISECONDS) || process.exitValue() == 0) {
                         throw exception;
                     }
-                    gitFailure.get().addSuppressed(exception);
-                    throw gitFailure.get();
+                    GitStorageException failure = new GitStorageException(GitRepository.failureMessage(
+                            new GitCommandResult(process.exitValue(), "", error.read(limit), false, false)));
+                    failure.addSuppressed(exception);
+                    throw failure;
                 } finally {
+                    // Not before the catch: a closed pipe ends Git, whose exit would then replace the reader's error.
                     output.close();
                 }
             });
@@ -95,29 +87,18 @@ public final class SystemGitCommandRunner implements GitCommandRunner {
         }
     }
 
-    /**
-     * Git's own failure when the process has already ended with an error: output that stops in
-     * the middle is then Git's doing, and its message explains more than the reader can.
-     */
-    private static Optional<GitStorageException> gitFailure(Process process, OutputFile error, int limit)
-            throws IOException, InterruptedException {
-        if (!process.waitFor(FAILED_EXIT_WAIT_MILLIS, TimeUnit.MILLISECONDS) || process.exitValue() == 0) {
-            return Optional.empty();
-        }
-        GitCommandResult result = new GitCommandResult(process.exitValue(), "", error.read(limit), false, false);
-        return Optional.of(new GitStorageException(GitRepository.failureMessage(result)));
+    private interface ProcessBody<E extends Exception> {
+        void accept(Process process) throws IOException, InterruptedException, E;
     }
 
-    /**
-     * Starts the process, feeds its input, runs the body while it works and waits for its exit.
-     * Whatever ends this method early also ends the process tree.
-     */
-    private static <E extends Exception> int execute(
-            ProcessBuilder builder,
-            GitCommand command,
-            LongSupplier written,
+    private static <E extends Exception> int execute(ProcessBuilder builder, GitCommand command, LongSupplier written,
             ProcessBody<E> body) throws IOException, InterruptedException, E {
-        Process process = start(builder);
+        Process process;
+        try {
+            process = builder.start();
+        } catch (IOException exception) {
+            throw new IOException("Git could not be started. Install Git and make sure it is on PATH.", exception);
+        }
         boolean exited = false;
         try {
             InputFeed input = InputFeed.start(process, command.standardInput());
@@ -136,17 +117,9 @@ public final class SystemGitCommandRunner implements GitCommandRunner {
         }
     }
 
-    private static Process start(ProcessBuilder builder) throws IOException {
-        try {
-            return builder.start();
-        } catch (IOException exception) {
-            throw new IOException("Git could not be started. Install Git and make sure it is on PATH.", exception);
-        }
-    }
-
     private static ProcessBuilder builder(GitCommand command) {
         List<String> arguments = new ArrayList<>(command.arguments());
-        arguments.set(0, KnownGitToolDirectories.program(arguments.getFirst()));
+        arguments.set(0, program(arguments.getFirst()));
         ProcessBuilder builder = new ProcessBuilder(arguments).directory(command.workingDirectory().toFile());
         Map<String, String> environment = builder.environment();
         environment.keySet().removeIf(name -> name.toUpperCase(Locale.ROOT).startsWith("GIT_"));
@@ -161,18 +134,40 @@ public final class SystemGitCommandRunner implements GitCommandRunner {
             }
             environment.put(name, value);
         });
-        KnownGitToolDirectories.extendPath(environment);
+        if (!MAC_TOOL_FOLDERS.isEmpty()) {
+            Set<String> path = Stream.of(environment.getOrDefault("PATH", "").split(File.pathSeparator))
+                    .filter(entry -> !entry.isBlank())
+                    .collect(Collectors.toCollection(LinkedHashSet::new));
+            MAC_TOOL_FOLDERS.forEach(folder -> path.add(folder.toString()));
+            environment.put("PATH", String.join(File.pathSeparator, path));
+        }
         return builder;
     }
 
-    /** Waits for the exit; with an idle limit, gives up once the output stops growing that long. */
+    private static String program(String executable) {
+        if (!executable.equals("git")) {
+            return executable;
+        }
+        return MAC_TOOL_FOLDERS.stream()
+                .map(folder -> folder.resolve("git"))
+                .filter(Files::isExecutable)
+                .map(Path::toString)
+                .findFirst()
+                .orElse(executable);
+    }
+
+    private static boolean isMac() {
+        String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
+        return os.contains("mac") || os.contains("darwin");
+    }
+
     private static void awaitExit(Process process, Optional<Duration> idleLimit, LongSupplier written)
             throws InterruptedException, GitCommandTimeoutException {
         if (idleLimit.isEmpty()) {
             process.waitFor();
             return;
         }
-        long limit = idleLimit.orElseThrow().toNanos();
+        long limit = idleLimit.get().toNanos();
         long lastWritten = written.getAsLong();
         long lastChange = System.nanoTime();
         while (!process.waitFor(IDLE_CHECK_MILLIS, TimeUnit.MILLISECONDS)) {
@@ -181,16 +176,13 @@ public final class SystemGitCommandRunner implements GitCommandRunner {
                 lastWritten = current;
                 lastChange = System.nanoTime();
             } else if (System.nanoTime() - lastChange >= limit) {
-                throw new GitCommandTimeoutException(idleLimit.orElseThrow());
+                throw new GitCommandTimeoutException(idleLimit.get());
             }
         }
     }
 
-    /**
-     * Stops the process and every descendant it started. The tree is read once, while the root
-     * still runs, because Git for Windows' launcher and a transport helper both outlive a killed
-     * parent. Deeper processes are asked first; after a short grace period the rest is killed.
-     */
+    // The tree is read once, while the root still runs, because Git for Windows' launcher and a transport
+    // helper outlive a killed parent. Children are asked first, so Git can remove its lock files.
     private static void terminate(Process process) {
         List<ProcessHandle> tree = new ArrayList<>(process.descendants().toList());
         tree.sort(Comparator.comparingInt((ProcessHandle handle) -> depth(handle, process.pid())).reversed());
@@ -224,32 +216,21 @@ public final class SystemGitCommandRunner implements GitCommandRunner {
         return depth;
     }
 
-    /**
-     * Stops the process tree as soon as the caller is interrupted while it reads streamed output.
-     * A read from a pipe never sees an interrupt, so without this a cancel waits until Git writes
-     * something or exits. Closing it waits until a stop it began has finished.
-     */
     private static final class CancelWatch implements AutoCloseable {
-        private static final long CHECK_NANOS = TimeUnit.MILLISECONDS.toNanos(50);
-
         private final AtomicBoolean done = new AtomicBoolean();
-
         private final Thread watcher;
 
-        private CancelWatch(Process process, Thread caller) {
+        CancelWatch(Process process) {
+            Thread caller = Thread.currentThread();
             watcher = Thread.ofVirtual().name("worldarchive-git-cancel").start(() -> {
                 while (!done.get() && process.isAlive()) {
                     if (caller.isInterrupted()) {
                         terminate(process);
                         return;
                     }
-                    LockSupport.parkNanos(CHECK_NANOS);
+                    LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(50));
                 }
             });
-        }
-
-        static CancelWatch start(Process process) {
-            return new CancelWatch(process, Thread.currentThread());
         }
 
         @Override
@@ -270,13 +251,6 @@ public final class SystemGitCommandRunner implements GitCommandRunner {
         }
     }
 
-    /** Work done while the process runs, such as reading its streamed output. */
-    @FunctionalInterface
-    private interface ProcessBody<E extends Exception> {
-        void accept(Process process) throws IOException, InterruptedException, E;
-    }
-
-    /** One private temporary file that receives a process stream and is deleted afterwards. */
     private record OutputFile(Path path) implements AutoCloseable {
         static OutputFile create() throws IOException {
             return new OutputFile(Files.createTempFile("worldarchive-git-", ".log"));
@@ -300,68 +274,39 @@ public final class SystemGitCommandRunner implements GitCommandRunner {
         public void close() {
             try {
                 Files.deleteIfExists(path);
-            } catch (IOException ignored) {
+            } catch (IOException _) {
                 // A descendant on Windows may still hold the file; it is small and in temp.
             }
         }
     }
 
-    /**
-     * Writes standard input on a virtual thread, so the caller can wait for or read from the
-     * process at the same time. A failure of the pipe itself is Git's doing and shows in its
-     * exit code; any other failure, such as an unreadable source file, is the command's.
-     */
-    private static final class InputFeed {
-        private final PipeOutput pipe;
+    private static final class InputFeed extends FilterOutputStream {
+        private Thread writer;
+        private volatile boolean broken;
+        private volatile IOException failure;
 
-        private final Thread writer;
-
-        private final AtomicReference<IOException> failure;
-
-        private InputFeed(PipeOutput pipe, Thread writer, AtomicReference<IOException> failure) {
-            this.pipe = pipe;
-            this.writer = writer;
-            this.failure = failure;
+        private InputFeed(OutputStream pipe) {
+            super(pipe);
         }
 
         static InputFeed start(Process process, GitCommand.Input input) {
-            PipeOutput pipe = new PipeOutput(process.getOutputStream());
-            AtomicReference<IOException> failure = new AtomicReference<>();
-            if (input == GitCommand.Input.NONE) {
-                pipe.closeQuietly();
-                return new InputFeed(pipe, null, failure);
-            }
-            Thread writer = Thread.ofVirtual().name("worldarchive-git-input").start(() -> {
-                try (pipe) {
-                    input.writeTo(pipe);
+            InputFeed feed = new InputFeed(process.getOutputStream());
+            feed.writer = Thread.ofVirtual().name("worldarchive-git-input").start(() -> {
+                try (feed) {
+                    input.writeTo(feed);
                 } catch (IOException exception) {
-                    failure.set(exception);
+                    feed.failure = exception;
                 }
             });
-            return new InputFeed(pipe, writer, failure);
+            return feed;
         }
 
         void finish(int exitCode) throws IOException, InterruptedException {
-            if (writer == null) {
-                return;
-            }
             writer.join();
-            IOException failed = failure.get();
-            if (failed == null || pipe.broken && exitCode != 0) {
+            if (failure == null || broken && exitCode != 0) {
                 return;
             }
-            throw pipe.broken
-                    ? new IOException("Git stopped reading its input before it finished", failed)
-                    : failed;
-        }
-    }
-
-    /** Standard input of the process; remembers whether writing to it failed. */
-    private static final class PipeOutput extends FilterOutputStream {
-        private volatile boolean broken;
-
-        PipeOutput(OutputStream pipe) {
-            super(pipe);
+            throw broken ? new IOException("Git stopped reading its input before it finished", failure) : failure;
         }
 
         @Override
@@ -386,14 +331,6 @@ public final class SystemGitCommandRunner implements GitCommandRunner {
             } catch (IOException exception) {
                 broken = true;
                 throw exception;
-            }
-        }
-
-        void closeQuietly() {
-            try {
-                close();
-            } catch (IOException ignored) {
-                // Git reads no input; a closed pipe changes nothing.
             }
         }
     }

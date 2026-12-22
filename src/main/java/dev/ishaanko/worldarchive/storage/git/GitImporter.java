@@ -13,42 +13,26 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/**
- * Brings WorldArchive backups in from another repository in two steps. The preview fetches only
- * WorldArchive's branches into a private repository and reads every snapshot's manifest with one
- * Git process. Installing fetches the chosen commits into the world's repository, downloads their
- * LFS objects in a few commands and flushes them to disk, checks every snapshot fully, and
- * publishes the good ones in one ref transaction; the rest are reported as failed.
- */
 final class GitImporter {
     private static final Logger LOGGER = LoggerFactory.getLogger("WorldArchive");
-
-    /** The most commits a preview inspects. */
     static final int MAXIMUM_COMMITS = 10_000;
-
     private static final String IMPORT_REFS = "refs/worldarchive/import/";
-
     private static final String CANDIDATE_REFS = "refs/worldarchive/candidates/";
-
-    /** Commits or refs per command, well below the Windows command line limit. */
+    // Commits or refs per command, well below the Windows command line limit.
     private static final int PER_COMMAND = 200;
-
     private final GitBackendSettings settings;
-
     private final GitCommandRunner runner;
 
     GitImporter(GitBackendSettings settings, GitCommandRunner runner) {
-        this.settings = Objects.requireNonNull(settings, "settings");
-        this.runner = Objects.requireNonNull(runner, "runner");
+        this.settings = settings;
+        this.runner = runner;
     }
 
-    /** Fetches a repository's WorldArchive branches into a private repository and lists its backups. */
     GitPreparedImport prepare(String requestedSource) throws IOException, InterruptedException, GitStorageException {
         String source = RemoteUrlPolicy.validatePlain(requestedSource);
         Path workspace = Files.createTempDirectory("worldarchive-git-import-").toAbsolutePath().normalize();
@@ -61,7 +45,7 @@ final class GitImporter {
             preview.network("fetch", "--no-tags", "--no-write-fetch-head", "--progress", settings.remoteName(),
                     "+refs/heads/backups/*:" + IMPORT_REFS + "backups/*",
                     "+refs/heads/worldarchive/*:" + IMPORT_REFS + "worldarchive/*");
-            GitPreparedImport prepared = inspect(source, preview, workspace);
+            GitPreparedImport prepared = inspect(source, preview);
             kept = true;
             return prepared;
         } finally {
@@ -71,7 +55,7 @@ final class GitImporter {
         }
     }
 
-    private static GitPreparedImport inspect(String source, GitRepository preview, Path workspace)
+    private static GitPreparedImport inspect(String source, GitRepository preview)
             throws IOException, InterruptedException, GitStorageException {
         List<String> commits = preview.git("rev-list", "--topo-order", "--max-count=" + (MAXIMUM_COMMITS + 1),
                         "--glob=" + IMPORT_REFS.substring(0, IMPORT_REFS.length() - 1))
@@ -102,13 +86,9 @@ final class GitImporter {
         preview.updateRefs(candidates.values().stream()
                 .map(candidate -> "update " + candidate.sourceRef() + " " + candidate.commitId())
                 .toList());
-        return new GitPreparedImport(source, preview.directory(), workspace, List.copyOf(candidates.values()), issues);
+        return new GitPreparedImport(source, preview.directory(), List.copyOf(candidates.values()), issues);
     }
 
-    /**
-     * Installs chosen candidates of one world from a preview's private repository. Each snapshot
-     * is checked in full; one that fails is reported and not installed.
-     */
     Map<BackupId, GitImportInstallStatus> install(
             GitWorldRepository world,
             Path previewRepository,
@@ -163,7 +143,6 @@ final class GitImporter {
         }
     }
 
-    /** A failed download is only logged; the full check of each snapshot decides what is installed. */
     private static void fetchLfsObjects(GitRepository repository, List<GitImportCandidate> incoming, String source)
             throws InterruptedException {
         for (List<GitImportCandidate> batch : batches(incoming)) {
@@ -179,7 +158,6 @@ final class GitImporter {
         }
     }
 
-    /** Checks each fetched snapshot fully and returns the ref instructions that publish the good ones. */
     private static List<String> checked(
             GitWorldRepository world,
             List<GitImportCandidate> incoming,
@@ -209,7 +187,7 @@ final class GitImporter {
     private static void deleteQuietly(GitRepository repository, List<String> privateRefs) {
         for (String privateRef : privateRefs) {
             try {
-                GitRepository.uninterruptibly(() -> repository.result("update-ref", "-d", privateRef));
+                repository.deleteRef(privateRef);
             } catch (IOException | GitStorageException exception) {
                 LOGGER.warn("A private import ref stays until the next cleanup: {}", privateRef);
             }
