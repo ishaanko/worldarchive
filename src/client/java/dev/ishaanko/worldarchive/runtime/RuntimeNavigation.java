@@ -33,7 +33,6 @@ import org.slf4j.LoggerFactory;
 /** Opens WorldArchive's screens, the backup folders, and a restored world. */
 final class RuntimeNavigation {
     private static final Logger LOGGER = LoggerFactory.getLogger("WorldArchive");
-
     private final Minecraft minecraft;
     private final ServiceGraph graph;
 

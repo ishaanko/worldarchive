@@ -23,38 +23,20 @@ import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-/** How a world folder the game lists or opens gets its identity, with real folders and links. */
 final class WorldIdentityResolverTest {
     private final WorldIdentityStore identities = new WorldIdentityStore();
-
     private final List<Path> found = new CopyOnWriteArrayList<>();
-
     private final List<Path> copies = new CopyOnWriteArrayList<>();
 
     @TempDir
     Path root;
 
-    /** A game folder moved to another drive and linked back: its worlds are keyed by their real folder. */
     @Test
-    void aWorldBehindALinkedSavesFolderIsKeyedByItsRealFolder() throws IOException {
+    void aWorldBehindALinkedSavesOrWorldFolderIsKeyedByItsRealFolderAndKeepsItsListedName() throws IOException {
         Path realSaves = Files.createDirectories(root.resolve("other drive/saves"));
         Path saves = link(root.resolve("game/saves"), realSaves);
-        Path realWorld = world(realSaves.resolve("World"));
-        WorldIdentityResolver resolver = resolver(saves);
-
-        BackupWorldContext resolved = resolved(resolver, selection(saves, "World"));
-
-        assertEquals(realWorld.toRealPath(), resolved.worldDirectory());
-        assertTrue(resolved.matches(selection(saves, "World")));
-        assertTrue(resolver.isRegistered(resolved.worldId(), realWorld.toRealPath()));
-        assertEquals(List.of(realWorld.toRealPath()), found);
-    }
-
-    @Test
-    void aWorldFolderThatIsALinkIsKeyedByItsRealFolderAndKeepsItsListedName() throws IOException {
-        Path saves = Files.createDirectories(root.resolve("game/saves"));
         Path realWorld = world(root.resolve("elsewhere/My World"));
-        link(saves.resolve("Linked"), realWorld);
+        link(realSaves.resolve("Linked"), realWorld);
         WorldIdentityResolver resolver = resolver(saves);
 
         BackupWorldContext resolved = resolved(resolver, selection(saves, "Linked"));
@@ -62,9 +44,11 @@ final class WorldIdentityResolverTest {
         assertEquals(realWorld.toRealPath(), resolved.worldDirectory());
         assertEquals("Linked", resolved.storageName());
         assertEquals(saves, resolved.worldsDirectory());
+        assertTrue(resolved.matches(selection(saves, "Linked")));
+        assertTrue(resolver.isRegistered(resolved.worldId(), realWorld.toRealPath()));
+        assertEquals(List.of(realWorld.toRealPath()), found);
     }
 
-    /** A folder copied in a file manager carries the original's identity; it must never share its backups. */
     @Test
     void aCopyIsRefusedWhileTheOriginalIsThereAndResolvesOnceItHasItsOwnIdentity() throws IOException {
         Path saves = Files.createDirectories(root.resolve("saves"));
@@ -84,7 +68,6 @@ final class WorldIdentityResolverTest {
         assertTrue(resolver.isRegistered(originalId, original.toRealPath()));
     }
 
-    /** The settings still name the old folder of a renamed world; that folder is gone, so the world moves. */
     @Test
     void aRenamedWorldKeepsItsIdentityInItsNewFolder() throws IOException {
         Path saves = Files.createDirectories(root.resolve("saves"));
@@ -101,35 +84,24 @@ final class WorldIdentityResolverTest {
         assertEquals(List.of(renamed.toRealPath()), found);
     }
 
-    /** A restore that reuses the name of a deleted world gets that folder; the old identity's claim is stale. */
+    /** A restore into a deleted world's folder takes it over, and the settings win over every earlier claim. */
     @Test
-    void aWorldRestoredIntoAnOldFolderTakesItOver() throws IOException {
+    void theNewestClaimOfAFolderWinsAndTheSettingsWinOverIt() throws IOException {
         Path saves = Files.createDirectories(root.resolve("saves"));
         Path folder = world(saves.resolve("World"));
         WorldId restored = identities.loadOrCreate(folder);
         WorldId deleted = WorldId.create();
         WorldIdentityResolver resolver = resolver(saves);
-        resolver.configure(settings(WorldConfig.defaults(deleted, folder.toRealPath())));
+        WorldArchiveConfig settings = settings(WorldConfig.defaults(deleted, folder.toRealPath()));
+        resolver.configure(settings);
 
         assertTrue(resolver.register(restored, folder));
-
         assertTrue(resolver.isRegistered(restored, folder.toRealPath()));
         assertFalse(resolver.isRegistered(deleted, folder.toRealPath()));
-    }
 
-    /** The settings always win: a claim they contradict goes when they load. */
-    @Test
-    void theSettingsWinOverAnEarlierClaim() throws IOException {
-        Path saves = Files.createDirectories(root.resolve("saves"));
-        Path folder = world(saves.resolve("World"));
-        WorldIdentityResolver resolver = resolver(saves);
-        BackupWorldContext resolved = resolved(resolver, selection(saves, "World"));
-        WorldId configured = WorldId.create();
-
-        resolver.configure(settings(WorldConfig.defaults(configured, folder.toRealPath())));
-
-        assertTrue(resolver.isRegistered(configured, folder.toRealPath()));
-        assertFalse(resolver.isRegistered(resolved.worldId(), folder.toRealPath()));
+        resolver.configure(settings);
+        assertTrue(resolver.isRegistered(deleted, folder.toRealPath()));
+        assertFalse(resolver.isRegistered(restored, folder.toRealPath()));
     }
 
     @Test
@@ -142,7 +114,6 @@ final class WorldIdentityResolverTest {
         assertThrows(IOException.class, () -> resolver(saves).resolve(selection(saves, "World")));
     }
 
-    /** A world found later inside a backup folder pauses backups, although the settings passed their own check. */
     @Test
     void aBackupFolderInsideAWorldFoundLaterPausesBackups() throws IOException {
         Path saves = Files.createDirectories(root.resolve("saves"));

@@ -32,14 +32,11 @@ import org.slf4j.LoggerFactory;
 /** Builds the backup engine for the game folder, connects it to the game, and shuts it down when the game quits. */
 public final class WorldArchiveRuntime {
     private static final Logger LOGGER = LoggerFactory.getLogger("WorldArchive");
-
     private static final Duration QUIT_WAIT = Duration.ofSeconds(30);
 
     // For interrupted work to stop its Git processes and remove its partial files.
     private static final Duration CLEANUP_WAIT = Duration.ofSeconds(5);
-
     private static final Duration FRAME = Duration.ofMillis(16);
-
     private static WorldArchiveRuntime instance;
 
     private final ExecutorService workers = Executors.newThreadPerTaskExecutor(
@@ -49,17 +46,11 @@ public final class WorldArchiveRuntime {
 
     // Worlds whose folder the settings could not record.
     private final Map<WorldId, Path> unsavedWorlds = new ConcurrentHashMap<>();
-
     private final Minecraft minecraft;
-
     private final ServiceGraph graph;
-
     private final WorldIdentityResolver resolver;
-
     private final RuntimeBackgroundBackupMonitor monitor;
-
     private final LiveWorldBackups live;
-
     private final RuntimeClientFacade facade;
 
     private WorldArchiveRuntime(Minecraft minecraft) {

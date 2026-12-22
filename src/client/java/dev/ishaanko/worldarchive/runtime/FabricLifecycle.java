@@ -18,14 +18,11 @@ import org.slf4j.LoggerFactory;
  */
 final class FabricLifecycle {
     private static final Logger LOGGER = LoggerFactory.getLogger("WorldArchive");
-
     private final LiveWorldBackups live;
-
     private final Runnable shutdown;
 
     // Guarded by this; the render and the server thread both use them.
     private IntegratedServer runningServer;
-
     private boolean quitting;
 
     FabricLifecycle(LiveWorldBackups live, Runnable shutdown) {

@@ -47,35 +47,20 @@ import org.slf4j.LoggerFactory;
  */
 public final class ServiceGraph {
     private static final Logger LOGGER = LoggerFactory.getLogger("WorldArchive");
-
     private static final int MESSAGE_LIMIT = 512;
-
     private final DefaultDestinations defaults;
-
     private final FileBackupCatalog catalog;
-
     private final FileWorldInventoryStore inventories;
-
     private final FileSystemBackupCaptureFactory captures;
-
     private final WorldIdentityStore identities = new WorldIdentityStore();
-
     private final FileImportSourceRegistry importSources;
-
     private final FileBackupDeletionRegistry deletions;
-
     private final FileStorageHistoryStore history;
-
     private final LockingWorldOperationGate captureMutex = new LockingWorldOperationGate();
-
     private final LockingWorldOperationGate operationGate = new LockingWorldOperationGate();
-
     private final RestoredWorldMetadataFinalizer finalizer;
-
     private final ExecutorService executor;
-
     private final Clock clock;
-
     private final ConfigurationGate gate;
 
     // Written under this object's lock, read without it every client tick.
@@ -83,7 +68,6 @@ public final class ServiceGraph {
 
     // Guarded by this: every state that is not closed yet.
     private final List<RuntimeState> open = new ArrayList<>();
-
     private boolean closed;
 
     /**

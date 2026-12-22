@@ -23,16 +23,13 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-/** What quitting the game does to a backup that is still running. */
 class ShutdownEndToEndTest {
-    /** How long the held copy takes to stop once interrupted, like a Git process that is being stopped. */
     private static final long STOP_MILLIS = 300;
 
     @TempDir
     Path root;
 
     private final CountDownLatch copying = new CountDownLatch(1);
-
     private Engine engine;
 
     @AfterEach
@@ -61,7 +58,6 @@ class ShutdownEndToEndTest {
         assertTrue(engine.records(world.id()).isEmpty());
     }
 
-    /** Holds the copy of level.dat until the quit interrupts it, then takes a while to stop. */
     private SourceCaptureObserver holdCopyUntilInterrupted() {
         return new SourceCaptureObserver() {
             @Override
@@ -83,7 +79,6 @@ class ShutdownEndToEndTest {
         };
     }
 
-    /** Files a stopped backup could leave: world copies and partial archives, but not the capture owner's lock. */
     private static List<Path> leftovers(Path storage) throws IOException {
         try (Stream<Path> files = Files.walk(storage)) {
             return files.filter(Files::isRegularFile)

@@ -23,7 +23,6 @@ final class BackgroundNoticesTest {
             DestinationResult.failed(DestinationType.GIT, "The remote refused the push"));
 
     private static final BackupResult FAILED = result(DestinationResult.failed(DestinationType.GIT, "Disk full"));
-
     private static final BackupResult SKIPPED = result();
 
     @Test

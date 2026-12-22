@@ -279,8 +279,11 @@ final class RuntimeClientFacade implements BackupClientFacade, BackupService, Ba
                     registered.completeExceptionally(failure);
                     return;
                 }
-                register(result);
-                registered.complete(result);
+                try {
+                    register(result);
+                } finally {
+                    registered.complete(result);
+                }
             });
             return registered;
         });

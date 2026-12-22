@@ -24,25 +24,18 @@ import java.util.stream.Collectors;
  */
 public final class WorldIdentityResolver {
     private static final int MESSAGE_LIMIT = 300;
-
     private final Path savesDirectory;
-
     private final WorldIdentityStore identities;
-
     private final Listener listener;
 
     // Guarded by this; the two maps are kept in step.
     private final Map<WorldId, Path> pathsByWorld = new HashMap<>();
-
     private final Map<Path, WorldId> worldsByPath = new HashMap<>();
-
     private Map<WorldId, Path> configured = Map.of();
-
     private WorldArchiveConfig settings;
 
     // Changes with the settings and every claim, so a storage check knows when it is out of date.
     private long version;
-
     private Optional<String> storageIssue = Optional.empty();
 
     public WorldIdentityResolver(Path savesDirectory, WorldIdentityStore identities, Listener listener) {

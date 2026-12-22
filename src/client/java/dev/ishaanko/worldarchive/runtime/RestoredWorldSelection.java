@@ -8,13 +8,9 @@ import net.minecraft.client.gui.screens.worldselection.WorldSelectionList;
 /** Selects a restored world once the vanilla world list, which loads asynchronously, shows it. */
 final class RestoredWorldSelection {
     private static final int MAXIMUM_ATTEMPTS = 600;
-
     private final SelectWorldScreen screen;
-
     private final String storageName;
-
     private int attempts;
-
     private boolean complete;
 
     private RestoredWorldSelection(SelectWorldScreen screen, String storageName) {

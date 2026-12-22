@@ -27,11 +27,8 @@ class ConcurrencyEndToEndTest {
     Path root;
 
     private final CountDownLatch capturing = new CountDownLatch(1);
-
     private final CountDownLatch release = new CountDownLatch(1);
-
     private final AtomicInteger levelCopies = new AtomicInteger();
-
     private Engine engine;
 
     @AfterEach
@@ -58,7 +55,6 @@ class ConcurrencyEndToEndTest {
         assertEquals(BackupStatus.SUCCESS, held.get(Engine.TIMEOUT.toSeconds(), TimeUnit.SECONDS).status());
     }
 
-    /** The player quits while a scheduled capture still copies: the exit capture waits for it instead of failing. */
     @Test
     void aSecondCaptureOfTheSameWorldWaitsForTheFirstAndBothSucceed() throws Exception {
         engine = start(holdFirstCapture());
@@ -100,7 +96,6 @@ class ConcurrencyEndToEndTest {
         assertEquals(2, engine.records(world.id()).size());
     }
 
-    /** Holds the first copy of level.dat until the test releases it, and counts every copy of it. */
     private SourceCaptureObserver holdFirstCapture() {
         return new SourceCaptureObserver() {
             @Override

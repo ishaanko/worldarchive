@@ -10,9 +10,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public final class ConfigurationGate {
     private final Runnable idle;
-
     private int work;
-
     private boolean folderChange;
 
     /** @param idle runs outside the lock each time the last work permit is released */
@@ -75,7 +73,6 @@ public final class ConfigurationGate {
     /** Closing releases the hold once, from any thread. */
     public static final class Permit implements AutoCloseable {
         private final AtomicBoolean closed = new AtomicBoolean();
-
         private final Runnable release;
 
         private Permit(Runnable release) {

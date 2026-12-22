@@ -49,7 +49,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-/** The coordinator on a real catalog, inventory store and capture; only the destinations are fakes. */
 final class SerializedBackupCoordinatorTest {
     private static final Instant NOW = Instant.parse("2026-07-17T12:00:00Z");
 
@@ -57,13 +56,9 @@ final class SerializedBackupCoordinatorTest {
     Path temporaryDirectory;
 
     private final ExecutorService executor = Executors.newThreadPerTaskExecutor(Thread.ofVirtual().factory());
-
     private final WorldId worldId = WorldId.create();
-
     private FileBackupCatalog catalog;
-
     private FileWorldInventoryStore inventories;
-
     private Path world;
 
     @BeforeEach
@@ -220,10 +215,6 @@ final class SerializedBackupCoordinatorTest {
         assertEquals(List.of(), worldCopies());
     }
 
-    /**
-     * A cancel completes the backup's stage at once, while a destination may still be stopping.
-     * whenIdle waits for it, so the runtime keeps the backup folders in place until then.
-     */
     @Test
     void whenIdleWaitsForADestinationThatIsStillStoppingAfterACancel() throws Exception {
         CountDownLatch interrupted = new CountDownLatch(1);
@@ -409,7 +400,6 @@ final class SerializedBackupCoordinatorTest {
                 Clock.fixed(NOW, ZoneOffset.UTC));
     }
 
-    /** Publishes its progress listener and waits for the test to release its result. */
     private static FakeBackend pendingBackend(
             DestinationType destination,
             Map<DestinationType, ProgressListener> listeners,
@@ -452,7 +442,6 @@ final class SerializedBackupCoordinatorTest {
         return catalog.find(result.backupId()).orElseThrow().manifest().changedFileCount();
     }
 
-    /** Every copied world file still under the capture folder. */
     private List<Path> worldCopies() throws IOException {
         Path captures = temporaryDirectory.resolve("capture-temp");
         if (!Files.exists(captures)) {

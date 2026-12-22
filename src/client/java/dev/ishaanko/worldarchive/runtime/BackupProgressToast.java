@@ -28,57 +28,31 @@ final class BackupProgressToast implements Toast {
             Component.translatable("screen.worldarchive.backup_toast.cancelling");
 
     private static final int WIDTH = 200;
-
     private static final int HEIGHT = 40;
-
     private static final int TEXT_X = 8;
-
     private static final int MAX_ROWS = 2;
-
     private static final long FINISHED_VISIBLE_MS = 6_000;
-
     private static final int BACKGROUND = 0xF0161616;
-
     private static final int BORDER = 0xFFA0A0A0;
-
     private static final int TITLE_COLOR = 0xFFFFFFFF;
-
     private static final int RUNNING_COLOR = 0xFFC0C0C0;
-
     private static final int SUCCESS_COLOR = 0xFF55FF55;
-
     private static final int WARNING_COLOR = 0xFFFFFF55;
-
     private static final int ERROR_COLOR = 0xFFFF5555;
-
     private static final int BAR_BACKGROUND = 0xFF303030;
-
     private static final int BAR_PROGRESS = 0xFF5AAE61;
-
     private static final int BUTTON_TOP = 4;
-
     private static final int BUTTON_HEIGHT = 12;
-
     private static final int BUTTON_PADDING = 4;
-
     private static final int BUTTON_RIGHT_MARGIN = 6;
-
     private static final int BUTTON_BACKGROUND = 0xFF2A2A2A;
-
     private static final int BUTTON_BORDER = 0xFF808080;
-
     private static final int BUTTON_BORDER_HOVERED = 0xFFFFFFFF;
-
     private final Minecraft minecraft;
-
     private final Font font;
-
     private final Runnable cancel;
-
     private final AtomicReference<State> state;
-
     private final int buttonLeft;
-
     private final int buttonWidth;
 
     // Where the toast manager last placed this toast; render thread only.

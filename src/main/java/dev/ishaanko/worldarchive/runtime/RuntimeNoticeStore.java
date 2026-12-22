@@ -12,7 +12,6 @@ import java.util.function.Consumer;
 /** Keeps one notice for the next start, because the game closed before the player could see it. */
 public final class RuntimeNoticeStore {
     private static final int MAXIMUM_BYTES = 1_024;
-
     private final Path file;
 
     public RuntimeNoticeStore(Path file) {

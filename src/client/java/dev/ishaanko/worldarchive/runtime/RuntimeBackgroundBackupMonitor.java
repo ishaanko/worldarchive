@@ -23,18 +23,13 @@ import org.slf4j.LoggerFactory;
  */
 final class RuntimeBackgroundBackupMonitor implements BackgroundReports {
     private static final Logger LOGGER = LoggerFactory.getLogger("WorldArchive");
-
     private static final int LEFT_MOUSE_BUTTON = 0;
-
     private final Minecraft minecraft;
-
     private final RuntimeNoticeStore notices;
-
     private final BooleanSupplier closing;
 
     // Toasts with a Cancel button.
     private final Set<BackupProgressToast> cancellable = ConcurrentHashMap.newKeySet();
-
     private final AtomicBoolean keptNoticeShown = new AtomicBoolean();
 
     RuntimeBackgroundBackupMonitor(Minecraft minecraft, RuntimeNoticeStore notices, BooleanSupplier closing) {
@@ -141,7 +136,6 @@ final class RuntimeBackgroundBackupMonitor implements BackgroundReports {
     // Progress may arrive before the render thread made the toast.
     private final class ExitToast implements ExitReport {
         private final Runnable cancel;
-
         private volatile BackupProgressToast toast;
 
         private ExitToast(Runnable cancel) {
