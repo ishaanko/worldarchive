@@ -4,16 +4,12 @@ import java.time.Duration;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-/**
- * Keeps backup folders from moving while WorldArchive writes into them. Neither side waits, because the render and
- * server threads call it: a refusal is an exception whose message the player can act on.
- */
+/** The render and server threads call this gate, so it refuses instead of waiting. */
 public final class ConfigurationGate {
     private final Runnable idle;
     private int work;
     private boolean folderChange;
 
-    /** @param idle runs outside the lock each time the last work permit is released */
     public ConfigurationGate(Runnable idle) {
         this.idle = idle;
     }
@@ -26,7 +22,6 @@ public final class ConfigurationGate {
         return new Permit(this::leaveWork);
     }
 
-    /** For work that a settings change itself starts, so it is granted while that change runs. */
     synchronized Permit enterSettingsWork() {
         work++;
         return new Permit(this::leaveWork);
@@ -41,7 +36,6 @@ public final class ConfigurationGate {
         return new Permit(this::leaveFolderChange);
     }
 
-    /** For shutdown; true when no work holds a permit. */
     public synchronized boolean awaitIdle(Duration timeout) throws InterruptedException {
         long deadline = System.nanoTime() + timeout.toNanos();
         while (work > 0) {
@@ -70,7 +64,6 @@ public final class ConfigurationGate {
         folderChange = false;
     }
 
-    /** Closing releases the hold once, from any thread. */
     public static final class Permit implements AutoCloseable {
         private final AtomicBoolean closed = new AtomicBoolean();
         private final Runnable release;

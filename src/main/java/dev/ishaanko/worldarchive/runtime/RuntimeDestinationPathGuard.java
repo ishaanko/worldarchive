@@ -5,7 +5,6 @@ import dev.ishaanko.worldarchive.model.DestinationType;
 import dev.ishaanko.worldarchive.model.WorldId;
 import java.util.List;
 
-/** Refuses to move a backup folder away from backups the catalog lists in it. */
 final class RuntimeDestinationPathGuard {
     private RuntimeDestinationPathGuard() {
     }

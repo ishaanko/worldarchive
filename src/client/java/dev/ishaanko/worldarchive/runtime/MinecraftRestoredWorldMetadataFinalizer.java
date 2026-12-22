@@ -6,7 +6,6 @@ import java.nio.file.Path;
 import net.minecraft.world.level.storage.LevelStorageSource;
 import net.minecraft.world.level.validation.ContentValidationException;
 
-/** Renames a restored world through Minecraft's own level-storage validation. */
 final class MinecraftRestoredWorldMetadataFinalizer implements RestoredWorldMetadataFinalizer {
     @Override
     public void finalizeDisplayName(Path worldDirectory, String displayName) throws IOException {

@@ -29,12 +29,10 @@ import net.minecraft.network.chat.Component;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/** Builds the backup engine for the game folder, connects it to the game, and shuts it down when the game quits. */
 public final class WorldArchiveRuntime {
     private static final Logger LOGGER = LoggerFactory.getLogger("WorldArchive");
     private static final Duration QUIT_WAIT = Duration.ofSeconds(30);
 
-    // For interrupted work to stop its Git processes and remove its partial files.
     private static final Duration CLEANUP_WAIT = Duration.ofSeconds(5);
     private static final Duration FRAME = Duration.ofMillis(16);
     private static WorldArchiveRuntime instance;
@@ -44,7 +42,6 @@ public final class WorldArchiveRuntime {
 
     private final AtomicBoolean closed = new AtomicBoolean();
 
-    // Worlds whose folder the settings could not record.
     private final Map<WorldId, Path> unsavedWorlds = new ConcurrentHashMap<>();
     private final Minecraft minecraft;
     private final ServiceGraph graph;
@@ -91,7 +88,6 @@ public final class WorldArchiveRuntime {
         return facade;
     }
 
-    /** Opens the open world's backup browser over {@code returnTo}; false while its identity is still unknown. */
     public boolean openBrowser(Screen returnTo) {
         return facade.openLiveBrowser(returnTo);
     }
@@ -114,14 +110,12 @@ public final class WorldArchiveRuntime {
             if (failure == null) {
                 reload(config);
             } else {
-                // Backups wait; a fixed file or a reset publishes the settings to reload.
                 LOGGER.warn("WorldArchive settings could not be read, so backups are paused: {}",
                         SafeText.from(failure, "no reason was given", 300));
             }
         });
     }
 
-    // Runs on the settings thread.
     private synchronized void reload(WorldArchiveConfig config) {
         if (closed.get()) {
             return;
@@ -143,10 +137,6 @@ public final class WorldArchiveRuntime {
                 : Optional.empty();
     }
 
-    /**
-     * New work is refused, and running work gets one wait before it is interrupted. What could not finish is kept
-     * as a notice for the next start.
-     */
     public void shutdown() {
         if (!closed.compareAndSet(false, true)) {
             return;
@@ -173,10 +163,6 @@ public final class WorldArchiveRuntime {
         ClientSettingsAccess.shutdown();
     }
 
-    /**
-     * Waits on the render thread, as when the game quits from the title screen: frames are drawn and window events
-     * handled, so the game does not stop answering.
-     */
     private boolean awaitWorkShowingScreen() throws InterruptedException {
         ConfigurationGate gate = graph.gate();
         if (gate.awaitIdle(Duration.ZERO)) {
@@ -217,7 +203,6 @@ public final class WorldArchiveRuntime {
 
         @Override
         public void copyFound(Path copy) {
-            // Saving scans the saves folder, which gives a copied world its own identity.
             ClientSettingsAccess.service().saveSettings(UnaryOperator.identity()).whenComplete((ignored, failure) -> {
                 if (failure != null) {
                     LOGGER.warn("The saves folder could not be scanned for copied worlds: {}",

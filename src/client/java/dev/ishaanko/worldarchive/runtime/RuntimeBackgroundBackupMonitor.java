@@ -17,10 +17,6 @@ import net.minecraft.network.chat.Component;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/**
- * Toasts and chat lines for backups nobody watches on a screen. A notice that arrives while the game closes is kept
- * for the next start.
- */
 final class RuntimeBackgroundBackupMonitor implements BackgroundReports {
     private static final Logger LOGGER = LoggerFactory.getLogger("WorldArchive");
     private static final int LEFT_MOUSE_BUTTON = 0;
@@ -28,7 +24,6 @@ final class RuntimeBackgroundBackupMonitor implements BackgroundReports {
     private final RuntimeNoticeStore notices;
     private final BooleanSupplier closing;
 
-    // Toasts with a Cancel button.
     private final Set<BackupProgressToast> cancellable = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean keptNoticeShown = new AtomicBoolean();
 
@@ -39,7 +34,7 @@ final class RuntimeBackgroundBackupMonitor implements BackgroundReports {
     }
 
     void register() {
-        // Toasts get no input of their own; a click on a Cancel button is consumed here.
+        // Toasts get no input of their own, so a click on a Cancel button is consumed here.
         ScreenEvents.AFTER_INIT.register((client, screen, width, height) -> ScreenMouseEvents.allowMouseClick(screen)
                 .register((ignoredScreen, event) -> !clickToast(event)));
         ClientTickEvents.END_CLIENT_TICK.register(client -> showKeptNotice());

@@ -6,7 +6,6 @@ import dev.ishaanko.worldarchive.support.AsyncTasks;
 import java.util.List;
 import java.util.Optional;
 
-/** What the player reads about world-exit and scheduled backups. */
 public final class BackgroundNotices {
     private static final int REASON_LIMIT = 200;
 

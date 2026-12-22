@@ -5,10 +5,7 @@ import dev.ishaanko.worldarchive.model.DestinationResult;
 import dev.ishaanko.worldarchive.model.WorldId;
 import java.util.List;
 
-/**
- * A delete the player confirmed. It goes ahead only while the backup list still names exactly {@code copies},
- * checked inside the world's gate.
- */
+// A delete goes ahead only while the backup list still names exactly these copies, checked inside the world's gate.
 public record DeleteBackupRequest(WorldId worldId, BackupId backupId, List<DestinationResult> copies) {
     public DeleteBackupRequest {
         copies = List.copyOf(copies);

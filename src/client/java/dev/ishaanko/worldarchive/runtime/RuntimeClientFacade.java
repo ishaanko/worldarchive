@@ -44,10 +44,6 @@ import net.minecraft.network.chat.Component;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/**
- * The runtime behind the backup screens. Every call returns a stage at once and never throws on the render thread;
- * the disk is read on workers, and nothing here waits for a backup.
- */
 final class RuntimeClientFacade implements BackupClientFacade, BackupService, BackupImportService {
     private static final Logger LOGGER = LoggerFactory.getLogger("WorldArchive");
     private final ServiceGraph graph;
@@ -101,7 +97,6 @@ final class RuntimeClientFacade implements BackupClientFacade, BackupService, Ba
                 }));
     }
 
-    /** The open world is saved by the server first and never copied while it can still change. */
     @Override
     public CompletionStage<BackupResult> createManualBackup(
             BackupWorldContext world, Optional<String> label, ProgressListener progressListener) {
@@ -190,7 +185,6 @@ final class RuntimeClientFacade implements BackupClientFacade, BackupService, Ba
         return withState(state -> state.storage().prepareCleanup(worldId));
     }
 
-    /** A plan made before a settings change is refused by the current state. */
     @Override
     public CompletionStage<CleanupResult> applyCleanup(CleanupRequest request) {
         return withPermit(state -> state.storage().applyCleanup(request));
@@ -243,7 +237,6 @@ final class RuntimeClientFacade implements BackupClientFacade, BackupService, Ba
         navigation.playRestoredWorld(returnTo, result);
     }
 
-    /** Opens the open world's backup browser over {@code returnTo}; false while its identity is unknown. */
     boolean openLiveBrowser(Screen returnTo) {
         Optional<BackupWorldContext> world = live.liveWorld();
         if (world.isEmpty() || graph.current().isEmpty()) {
@@ -258,10 +251,6 @@ final class RuntimeClientFacade implements BackupClientFacade, BackupService, Ba
         return withState(state -> state.recovery().listBackups(worldId));
     }
 
-    /**
-     * Restores into a new world and registers it before the permit is released. Cancelling cancels the restore, and
-     * like it the returned stage completes only once the restore stopped.
-     */
     @Override
     public CompletionStage<RestoreBackupResult> restoreBackup(
             RestoreBackupRequest request, ProgressListener progressListener) {
@@ -289,7 +278,6 @@ final class RuntimeClientFacade implements BackupClientFacade, BackupService, Ba
         });
     }
 
-    /** The restored world exists either way; opening it or the world list registers it later. */
     private void register(RestoreBackupResult result) {
         try {
             if (!resolver.register(result.restoredWorldId(), result.restoredWorldDirectory())) {
@@ -338,11 +326,9 @@ final class RuntimeClientFacade implements BackupClientFacade, BackupService, Ba
         return withState(state -> state.imports().previewLocal());
     }
 
-    /** A preview made before a settings change is unknown to the current state, so the import is refused. */
     @Override
     public CompletionStage<ImportSummary> execute(UUID token, Set<BackupId> selected) {
         return withPermit(state -> state.imports().execute(token, selected))
-                // Each imported world gets the remote its backups came from; the import stands even if that fails.
                 .thenCompose(summary -> ClientSettingsAccess.service()
                         .connectWorldRemotes(summary.connections())
                         .handle((ignored, failure) -> {
@@ -359,7 +345,6 @@ final class RuntimeClientFacade implements BackupClientFacade, BackupService, Ba
         return withState(state -> state.imports().discard(token));
     }
 
-    /** A missing state or a failure while starting the call becomes a failed stage whose message the screen shows. */
     private <T> CompletionStage<T> withState(Function<RuntimeState, ? extends CompletionStage<T>> call) {
         Optional<RuntimeState> state = graph.current();
         if (closed.getAsBoolean() || state.isEmpty()) {
@@ -375,7 +360,6 @@ final class RuntimeClientFacade implements BackupClientFacade, BackupService, Ba
         }
     }
 
-    /** For calls that write into the backup folders: a work permit is held until the stage completes. */
     private <T> CompletionStage<T> withPermit(Function<RuntimeState, ? extends CompletionStage<T>> call) {
         return withState(state -> {
             ConfigurationGate.Permit permit = graph.gate().enterWork();

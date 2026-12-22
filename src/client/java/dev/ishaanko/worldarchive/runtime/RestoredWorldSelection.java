@@ -5,7 +5,6 @@ import net.fabricmc.fabric.api.client.screen.v1.Screens;
 import net.minecraft.client.gui.screens.worldselection.SelectWorldScreen;
 import net.minecraft.client.gui.screens.worldselection.WorldSelectionList;
 
-/** Selects a restored world once the vanilla world list, which loads asynchronously, shows it. */
 final class RestoredWorldSelection {
     private static final int MAXIMUM_ATTEMPTS = 600;
     private final SelectWorldScreen screen;

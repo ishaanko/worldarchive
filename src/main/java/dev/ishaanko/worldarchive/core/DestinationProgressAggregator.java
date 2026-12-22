@@ -9,7 +9,6 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
-/** Combines the progress of several destinations into one value that never goes back. */
 final class DestinationProgressAggregator {
     static final String WRITING_MESSAGE = "Writing backup destinations";
     private static final long FALLBACK_TOTAL_UNITS = 1_000L;

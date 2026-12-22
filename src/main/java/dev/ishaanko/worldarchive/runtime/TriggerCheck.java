@@ -8,7 +8,6 @@ import dev.ishaanko.worldarchive.ui.model.BackupWorldContext;
 import java.util.Arrays;
 import java.util.Optional;
 
-/** The one rule for whether a manual, scheduled or world-exit backup of a world may start now. */
 public final class TriggerCheck {
     private TriggerCheck() {
     }
@@ -20,7 +19,6 @@ public final class TriggerCheck {
         TRIGGER_OFF,
         GIT_MISSING;
 
-        /** True when the refusal follows the player's own settings, so the trigger reports nothing. */
         public boolean silentFor(BackupTrigger trigger) {
             return trigger != BackupTrigger.MANUAL && (this == WORLD_OFF || this == TRIGGER_OFF);
         }
@@ -33,7 +31,6 @@ public final class TriggerCheck {
         record Refused(Reason reason, String message) implements Decision {
         }
     }
-
 
     public static Decision evaluate(
             RuntimeState state,
@@ -67,7 +64,6 @@ public final class TriggerCheck {
                 + " backups. Turn one on in WorldArchive settings.");
     }
 
-    /** True when some destination takes backups from {@code trigger}, whatever the world. */
     public static boolean anyDestinationTakes(WorldArchiveConfig config, BackupTrigger trigger) {
         return Arrays.stream(DestinationType.values())
                 .anyMatch(type -> RuntimeDestinationSelector.takes(config, type, trigger));

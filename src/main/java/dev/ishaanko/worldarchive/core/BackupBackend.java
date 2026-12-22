@@ -7,10 +7,7 @@ import dev.ishaanko.worldarchive.model.ProgressListener;
 public interface BackupBackend {
     DestinationType destinationType();
 
-    /**
-     * Blocks until the copy is written; a destination problem is a result, not an exception. An interrupt asks it
-     * to stop: a durable copy already made is still returned, for example as PENDING_SYNC when a push was cut short.
-     */
+    // An interrupt asks the write to stop; a durable copy already made is still returned, for example as PENDING_SYNC.
     DestinationResult createBackup(BackupCapture capture, ProgressListener progressListener)
             throws InterruptedException;
 }

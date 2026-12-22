@@ -32,11 +32,6 @@ import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
 
-/**
- * Runs backups: a private capture of the world, then every selected destination in parallel, then the catalog
- * record. One capture of a world runs at a time, and the backups of one world write in the order their captures
- * finished. Triggers are never merged. A cancel stops a backup until it records; copies already made are kept.
- */
 public final class SerializedBackupCoordinator {
     private final BackupCatalog catalog;
     private final FileSystemBackupCaptureFactory captureFactory;
@@ -46,13 +41,9 @@ public final class SerializedBackupCoordinator {
     private final WorldOperationGate operationGate;
     private final ExecutorService executor;
     private final Clock clock;
-    // Never removed, so every operation of a world finds the same lane.
     private final ConcurrentMap<WorldId, Lane> lanes = new ConcurrentHashMap<>();
 
-    /**
-     * Coordinators of old and new settings share both gates: {@code captureMutex} admits one capture per world,
-     * and {@code operationGate} also keeps restore, delete and cleanup out while destinations write.
-     */
+    // Coordinators of old and new settings share both gates; operationGate also keeps restore, delete and cleanup out.
     public SerializedBackupCoordinator(
             BackupCatalog catalog,
             FileSystemBackupCaptureFactory captureFactory,
@@ -72,15 +63,11 @@ public final class SerializedBackupCoordinator {
         this.clock = clock;
     }
 
-    /** Backs up a world that no game runs. */
     public CompletableFuture<BackupResult> createBackup(CreateBackupRequest request, ProgressListener listener) {
         return createBackup(request, CaptureKind.CLOSED_WORLD, () -> { }, listener);
     }
 
-    /**
-     * Captures the world on a worker, then writes it. {@code captured} runs exactly once, when the backup no
-     * longer reads the world, also when it failed or was cancelled.
-     */
+    // captured runs exactly once, when the backup no longer reads the world, also when it failed or was cancelled.
     public CompletableFuture<BackupResult> createBackup(
             CreateBackupRequest request,
             CaptureKind kind,
@@ -112,15 +99,11 @@ public final class SerializedBackupCoordinator {
         return operation.result;
     }
 
-    /** True while a backup of the world captures, waits, writes, or records. */
     public boolean isBusy(WorldId worldId) {
         return lane(worldId).busy();
     }
 
-    /**
-     * Completes once the world is not busy. A cancelled backup's stage completes before its workers stopped, so
-     * a caller that must not change destination folders under a backup waits for this instead.
-     */
+    /** A cancelled backup completes before its workers stopped; wait for this before changing destination folders. */
     public CompletionStage<Void> whenIdle(WorldId worldId) {
         return lane(worldId).whenIdle();
     }
@@ -138,7 +121,6 @@ public final class SerializedBackupCoordinator {
             try {
                 previous = inventoryStore.load(request.worldId());
             } catch (IOException exception) {
-                // Without the last inventory, every file counts as changed.
                 operation.report(OperationPhase.PREPARING, 0, 0,
                         "Change inventory is unavailable; capturing a full baseline");
             }
@@ -148,7 +130,6 @@ public final class SerializedBackupCoordinator {
         }
     }
 
-    /** Writes now, or queues behind the writing backup of the same world. */
     private void enqueue(Operation operation, CapturedBackup captured) {
         Lane lane = operation.lane;
         // Reported before queuing, so it never follows the writing report.
@@ -186,7 +167,6 @@ public final class SerializedBackupCoordinator {
                 });
     }
 
-    /** Starts one worker per destination; each can be interrupted and still reports the copy it made. */
     private void writeDestinations(Operation operation, WorldOperationGate.Permit permit) {
         try {
             BackupCapture capture;
@@ -214,25 +194,20 @@ public final class SerializedBackupCoordinator {
             CompletableFuture.allOf(outcomes.toArray(CompletableFuture[]::new))
                     .whenComplete((ignored, failure) -> commitOnExecutor(operation, outcomes));
         } catch (Throwable throwable) {
-            // A continuation must always release the permit and the lane.
             finish(operation, null, throwable);
         }
     }
 
-    /**
-     * Records on a fresh worker, never on the destination worker that finished last: a cancelled write can leave
-     * that thread interrupted, and file locks fail on an interrupted thread, losing the record of a finished copy.
-     */
+    // Record on a fresh worker: a cancelled write can leave its thread interrupted, and file locks fail on such a
+    // thread, losing the record of a finished copy.
     private void commitOnExecutor(Operation operation, List<CompletableFuture<DestinationResult>> outcomes) {
         try {
             executor.execute(() -> commit(operation, outcomes));
         } catch (RejectedExecutionException exception) {
-            // The game is closing. Recording here beats losing a finished copy.
             commit(operation, outcomes);
         }
     }
 
-    /** Records every destination that made a copy, even when the backup was cancelled meanwhile. */
     private void commit(Operation operation, List<CompletableFuture<DestinationResult>> outcomes) {
         try {
             boolean cancelled;
@@ -257,7 +232,6 @@ public final class SerializedBackupCoordinator {
                 finish(operation, result, null);
             }
         } catch (Throwable throwable) {
-            // A continuation must always release the permit and the lane.
             finish(operation, null, throwable);
         }
     }
@@ -274,16 +248,11 @@ public final class SerializedBackupCoordinator {
         try {
             inventoryStore.save(operation.request.worldId(), capture.inventory());
         } catch (IOException exception) {
-            // The backup is recorded; the next backup of this world counts every file as changed.
             operation.report(OperationPhase.PUBLISHING, bytes, bytes,
                     "Backup complete; change inventory could not be updated");
         }
     }
 
-    /**
-     * Ends the operation once: deletes its capture, releases its permit and its place in the lane, reports and
-     * completes its stage, and starts the next backup of the world.
-     */
     private void finish(Operation operation, BackupResult result, Throwable failure) {
         Lane lane = operation.lane;
         CapturedBackup capture;
@@ -310,7 +279,6 @@ public final class SerializedBackupCoordinator {
             try {
                 capture.close();
             } catch (IOException exception) {
-                // A leftover copy does not fail a backup that succeeded; the next game start removes it.
                 if (failure != null) {
                     failure.addSuppressed(exception);
                 }
@@ -323,7 +291,6 @@ public final class SerializedBackupCoordinator {
             operation.reportCompleted(result);
             operation.result.complete(result);
         } else {
-            // A cancelled operation reports nothing, so this is a real failure.
             operation.report(OperationPhase.FAILED, 0, 0, "Backup could not be completed");
             operation.result.completeExceptionally(failure);
         }
@@ -352,17 +319,13 @@ public final class SerializedBackupCoordinator {
         return new CancellationException("Backup was cancelled");
     }
 
-    /** A cancel is accepted only while RUNNING. */
     private enum Stage {
         RUNNING,
         COMMITTING,
         DONE
     }
 
-    /**
-     * One world's unfinished operations. Its monitor also guards the mutable fields of every operation of the
-     * world, so a cancel and a stage change never interleave.
-     */
+    // A lane's monitor also guards the mutable fields of its world's operations, so cancel and stage never interleave.
     private static final class Lane {
         private final ArrayDeque<Operation> waiting = new ArrayDeque<>();
         private Operation writer;
@@ -375,7 +338,6 @@ public final class SerializedBackupCoordinator {
             }
         }
 
-        /** Returns the future to complete, outside the lock, when this was the last operation. */
         private synchronized CompletableFuture<Void> remove() {
             return --unfinished == 0 ? idle : null;
         }
@@ -393,7 +355,6 @@ public final class SerializedBackupCoordinator {
         }
     }
 
-    /** One backup from its capture to its catalog record. */
     private final class Operation {
         private final OperationId operationId = OperationId.create();
         private final BackupId backupId = BackupId.create();
@@ -402,10 +363,8 @@ public final class SerializedBackupCoordinator {
         private final ProgressListener listener;
         private final Lane lane;
         private final CompletableFuture<BackupResult> result = new CompletableFuture<>() {
-            /**
-             * Refused once the backup records. The stage completes as cancelled before the work is stopped, so an
-             * interrupted worker cannot complete it with its own failure first.
-             */
+            // Complete as cancelled before stopping the work, so an interrupted worker cannot complete it with its own
+            // failure.
             @Override
             public boolean cancel(boolean mayInterruptIfRunning) {
                 synchronized (lane) {
@@ -419,7 +378,6 @@ public final class SerializedBackupCoordinator {
                 return cancelled;
             }
         };
-        // Written under the lane's lock.
         private final List<InterruptibleFuture<?>> tasks = new ArrayList<>();
         private Stage stage = Stage.RUNNING;
         private volatile boolean cancelRequested;
@@ -433,10 +391,7 @@ public final class SerializedBackupCoordinator {
             this.lane = lane(request.worldId());
         }
 
-        /**
-         * Interrupts the running work, which then ends the operation. A queued operation has no worker to do
-         * that; it is ended on a worker, because deleting its capture must not run on the render thread.
-         */
+        /** A queued operation has no worker to end it. Deleting its capture must not run on the render thread. */
         private void stopWork() {
             List<InterruptibleFuture<?>> running;
             boolean dequeued;
@@ -466,7 +421,6 @@ public final class SerializedBackupCoordinator {
             return task;
         }
 
-        /** Nothing is reported after a cancel, and a listener never affects the backup. */
         private void report(OperationPhase phase, long completed, long total, String message) {
             if (!cancelRequested) {
                 Observers.safely(() -> listener.onProgress(new OperationProgress(operationId, request.worldId(),
@@ -474,10 +428,6 @@ public final class SerializedBackupCoordinator {
             }
         }
 
-        /**
-         * Several destinations are combined into one stream, so the first to finish cannot make the backup look
-         * complete. A single one passes its own phases on, except its end: recording still follows.
-         */
         private void forward(
                 DestinationProgressAggregator aggregator, DestinationType destination, OperationProgress progress) {
             if (aggregator.aggregates()) {

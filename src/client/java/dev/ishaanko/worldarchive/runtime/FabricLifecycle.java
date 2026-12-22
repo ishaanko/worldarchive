@@ -11,17 +11,13 @@ import net.minecraft.world.level.storage.LevelResource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/**
- * Connects the integrated server's events to {@link LiveWorldBackups}. Every handler catches everything: vanilla runs
- * the stopping event right before the final save, and anything thrown there, a {@link LinkageError} included, would
- * skip that save.
- */
+// Every handler catches everything: vanilla runs the stopping event right before the final save, and anything thrown
+// there, a LinkageError included, would skip that save.
 final class FabricLifecycle {
     private static final Logger LOGGER = LoggerFactory.getLogger("WorldArchive");
     private final LiveWorldBackups live;
     private final Runnable shutdown;
 
-    // Guarded by this; the render and the server thread both use them.
     private IntegratedServer runningServer;
     private boolean quitting;
 

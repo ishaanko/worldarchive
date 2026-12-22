@@ -11,10 +11,6 @@ import dev.ishaanko.worldarchive.model.DestinationType;
 import java.util.List;
 import java.util.Optional;
 
-/**
- * Picks the destinations the settings turn on for a request. Git stays off until Git and Git LFS were checked, so
- * ZIP backups keep working on a computer without Git.
- */
 public final class RuntimeDestinationSelector implements BackupDestinationSelector {
     private final WorldArchiveConfig config;
     private final List<BackupBackend> backends;
@@ -33,9 +29,6 @@ public final class RuntimeDestinationSelector implements BackupDestinationSelect
         TURNED_OFF
     }
 
-    /**
-     * @throws IllegalArgumentException when the settings bind the request's world identity to another folder
-     */
     @Override
     public List<BackupBackend> select(CreateBackupRequest request) {
         return configured(request).stream()
@@ -43,7 +36,6 @@ public final class RuntimeDestinationSelector implements BackupDestinationSelect
                 .toList();
     }
 
-    /** True when the settings turn on a destination for the request, whether or not Git works. */
     boolean hasConfiguredDestination(CreateBackupRequest request) {
         return !configured(request).isEmpty();
     }
@@ -56,7 +48,6 @@ public final class RuntimeDestinationSelector implements BackupDestinationSelect
         return gitTools;
     }
 
-    /** Why Git backups are off although the settings turn them on; empty when they are not off. */
     public Optional<String> warning() {
         return switch (gitTools) {
             case MISSING -> Optional.of(
@@ -67,7 +58,6 @@ public final class RuntimeDestinationSelector implements BackupDestinationSelect
         };
     }
 
-    /** True when the destination is on and takes backups from the trigger, and the trigger is on at all. */
     static boolean takes(WorldArchiveConfig config, DestinationType type, BackupTrigger trigger) {
         DestinationTriggerConfig triggers = switch (type) {
             case GIT -> config.git().triggers();

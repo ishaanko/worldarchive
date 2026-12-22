@@ -8,7 +8,6 @@ import dev.ishaanko.worldarchive.recovery.BackupRecoveryService;
 import dev.ishaanko.worldarchive.storage.git.WorldGitSnapshotStore;
 import dev.ishaanko.worldarchive.storage.management.ManagedStorageService;
 
-/** The services of one version of the settings; work that started on an older state finishes there. */
 public record RuntimeState(
         WorldArchiveConfig config,
         RuntimeStoragePaths storagePaths,
@@ -23,7 +22,6 @@ public record RuntimeState(
         coordinator.whenIdle(worldId).whenComplete((idle, failure) -> permit.close());
     }
 
-    /** Releases the import previews prepared on this state. */
     void close() {
         imports.close();
     }

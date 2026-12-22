@@ -8,7 +8,6 @@ import java.util.concurrent.ConcurrentMap;
 import java.util.function.Function;
 import java.util.function.Predicate;
 
-/** Short-lived confirmations, one per key; each can be claimed only once. */
 public final class ConfirmationLedger<K, V> {
     private final ConcurrentMap<K, V> entries = new ConcurrentHashMap<>();
     private final Function<V, Instant> expiryOf;

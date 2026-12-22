@@ -30,7 +30,6 @@ import net.minecraft.world.level.validation.ContentValidationException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/** Opens WorldArchive's screens, the backup folders, and a restored world. */
 final class RuntimeNavigation {
     private static final Logger LOGGER = LoggerFactory.getLogger("WorldArchive");
     private final Minecraft minecraft;
@@ -45,10 +44,7 @@ final class RuntimeNavigation {
         minecraft.execute(() -> minecraft.setScreenAndShow(new BackupBrowserScreen(returnTo, world, facade)));
     }
 
-    /**
-     * A folder that does not exist yet is never created here; its nearest existing parent opens instead, because an
-     * empty folder in the place of a Git repository would break the world's next Git backup.
-     */
+    // Never create a missing folder here: an empty one in the place of a Git repository breaks the next Git backup.
     CompletionStage<Void> openManagedFolder(
             RuntimeState state, BackupWorldContext world, Optional<BackupId> selected) {
         return AsyncTasks.supplyChecked(graph.executor(), () -> {
@@ -91,10 +87,7 @@ final class RuntimeNavigation {
                 .anyMatch(destination -> destination.destination() == type && destination.isDurable());
     }
 
-    /**
-     * A world open in the game is left first. An Edit World screen on the way back is closed through its own
-     * callback, which releases its lock on the edited world; otherwise that world drops out of the world list.
-     */
+    // Closing an Edit World screen through its callback releases its lock; otherwise that world drops out of the list.
     private void transition(Screen returnTo, RestoreBackupResult result, BiConsumer<Screen, String> then) {
         minecraft.execute(() -> {
             Optional<String> storageName = restoredStorageName(result);
@@ -123,7 +116,6 @@ final class RuntimeNavigation {
     private void play(Screen returnTo, String storageName) {
         try (LevelStorageSource.LevelStorageAccess ignored =
                 minecraft.getLevelSource().validateAndCreateAccess(storageName)) {
-            // Validation and a clean session close happen before vanilla starts the world.
         } catch (IOException | ContentValidationException exception) {
             LOGGER.warn("The restored world could not be opened: {}", SafeText.from(exception, "no reason", 300));
             showInWorldList(returnTo, storageName);

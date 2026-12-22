@@ -17,10 +17,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Collectors;
 
-/**
- * The worlds of the World Backups screen. A world without its folder offers restore and delete only; its context
- * names a folder that does not exist, so it can never be backed up.
- */
 public final class BackupWorldList {
     private BackupWorldList() {
     }

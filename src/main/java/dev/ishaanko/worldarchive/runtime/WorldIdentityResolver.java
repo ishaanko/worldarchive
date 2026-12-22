@@ -17,24 +17,17 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Collectors;
 
-/**
- * Finds the identity of a world and keeps one folder per identity. A world is keyed by its real folder, so a link or
- * junction to the saves or world folder is followed. {@link #resolve} reads the disk, so call it from a worker; the
- * checks the render thread makes read memory only.
- */
 public final class WorldIdentityResolver {
     private static final int MESSAGE_LIMIT = 300;
     private final Path savesDirectory;
     private final WorldIdentityStore identities;
     private final Listener listener;
 
-    // Guarded by this; the two maps are kept in step.
     private final Map<WorldId, Path> pathsByWorld = new HashMap<>();
     private final Map<Path, WorldId> worldsByPath = new HashMap<>();
     private Map<WorldId, Path> configured = Map.of();
     private WorldArchiveConfig settings;
 
-    // Changes with the settings and every claim, so a storage check knows when it is out of date.
     private long version;
     private Optional<String> storageIssue = Optional.empty();
 
@@ -47,7 +40,6 @@ public final class WorldIdentityResolver {
     public interface Listener {
         void found(WorldId worldId, Path worldDirectory);
 
-        /** A settings scan then gives the copy its own identity. */
         void copyFound(Path copy);
     }
 
@@ -55,7 +47,6 @@ public final class WorldIdentityResolver {
         record Resolved(BackupWorldContext world) implements Resolution {
         }
 
-        /** Asking again gives the same answer until the settings change. */
         record Refused(String reason) implements Resolution {
         }
     }
@@ -64,7 +55,6 @@ public final class WorldIdentityResolver {
         return WorldFolderDiscovery.isDirectChild(savesDirectory, selection.worldDirectory());
     }
 
-    /** Creates an identity for a world that has none. */
     public Resolution resolve(BackupWorldSelection selection) throws IOException {
         if (!inSaves(selection)) {
             return new Resolution.Refused("WorldArchive backs up only the worlds in the saves folder.");
@@ -83,10 +73,7 @@ public final class WorldIdentityResolver {
                 worldId, world.get(), selection.worldsDirectory(), selection.storageName(), selection.displayName()));
     }
 
-    /**
-     * Refused while another folder still carries the identity: this folder is then a copy. A claim whose folder is
-     * gone, or carries another identity now, is stale.
-     */
+    /** A claim whose folder is gone, or carries another identity now, is stale. */
     public boolean register(WorldId worldId, Path worldDirectory) {
         Path world = worldDirectory.toAbsolutePath().normalize();
         boolean unlisted;
@@ -110,7 +97,6 @@ public final class WorldIdentityResolver {
         return true;
     }
 
-    /** The settings win over every earlier claim. */
     public void configure(WorldArchiveConfig config) {
         synchronized (this) {
             settings = config;
@@ -127,7 +113,6 @@ public final class WorldIdentityResolver {
         return world.equals(pathsByWorld.get(worldId)) && worldId.equals(worldsByPath.get(world));
     }
 
-    /** Why backups are paused: a backup folder is inside a known world. */
     public synchronized Optional<String> storageIssue() {
         return storageIssue;
     }

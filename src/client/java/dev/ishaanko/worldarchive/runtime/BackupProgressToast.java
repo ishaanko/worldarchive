@@ -13,10 +13,6 @@ import net.minecraft.client.gui.components.toasts.ToastManager;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.FormattedCharSequence;
 
-/**
- * The toast of an unattended backup: progress and a Cancel button while it runs, then its outcome. Toasts get no
- * input, so the monitor forwards clicks; {@link #getToken} is the toast itself, so it can tell whether it still shows.
- */
 final class BackupProgressToast implements Toast {
     private static final Component TITLE =
             Component.literal("WorldArchive").withStyle(ChatFormatting.BOLD);
@@ -64,12 +60,10 @@ final class BackupProgressToast implements Toast {
     private Component renderedMessage;
     private List<FormattedCharSequence> renderedLines = List.of();
 
-    /** A toast that only shows an outcome. */
     BackupProgressToast(Minecraft minecraft, Component message) {
         this(minecraft, message, null);
     }
 
-    /** A toast for a running backup; {@code cancel} asks that backup to stop. */
     BackupProgressToast(Minecraft minecraft, Component message, Runnable cancel) {
         this.minecraft = minecraft;
         this.font = minecraft.font;
@@ -80,7 +74,6 @@ final class BackupProgressToast implements Toast {
         this.buttonLeft = WIDTH - BUTTON_RIGHT_MARGIN - buttonWidth;
     }
 
-    /** Ignored once finished or cancelling. */
     void progress(OperationProgress progress) {
         Component message = Component.literal(progress.message());
         state.updateAndGet(current -> current.phase() == Phase.FINISHED || current.phase() == Phase.CANCELLING
@@ -97,7 +90,6 @@ final class BackupProgressToast implements Toast {
         state.set(new State(message, color, OptionalDouble.of(1), Phase.FINISHED));
     }
 
-    /** A click in GUI coordinates; true when it pressed Cancel. */
     boolean mouseClicked(double mouseX, double mouseY) {
         if (!placed || state.get().phase() != Phase.CANCELLABLE || !overButton(mouseX, mouseY)) {
             return false;
@@ -213,7 +205,6 @@ final class BackupProgressToast implements Toast {
             graphics.fill(TEXT_X, barY, TEXT_X + Math.min(barWidth, filled), barY + 3, BAR_PROGRESS);
             return;
         }
-        // Unknown total: a sliding segment shows the backup is still moving.
         int segment = barWidth / 4;
         int travel = barWidth - segment;
         long period = 1_200;

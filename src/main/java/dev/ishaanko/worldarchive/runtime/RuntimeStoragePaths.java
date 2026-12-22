@@ -17,7 +17,6 @@ public record RuntimeStoragePaths(
         worldZipDirectories = Map.copyOf(worldZipDirectories);
     }
 
-    /** The settings must have their default folders filled in already. */
     static RuntimeStoragePaths from(WorldArchiveConfig config) {
         return new RuntimeStoragePaths(
                 config.git().repository().orElseThrow(),

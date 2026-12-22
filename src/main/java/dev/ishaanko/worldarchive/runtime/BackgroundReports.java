@@ -2,7 +2,6 @@ package dev.ishaanko.worldarchive.runtime;
 
 import dev.ishaanko.worldarchive.model.ProgressListener;
 
-/** Tells the player about backups nobody watches on a screen; called from worker and server threads. */
 public interface BackgroundReports {
     ExitReport exitStarted(Runnable cancel);
 

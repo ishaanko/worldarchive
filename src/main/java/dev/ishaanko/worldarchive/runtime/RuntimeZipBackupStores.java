@@ -12,7 +12,6 @@ import java.util.function.Function;
 final class RuntimeZipBackupStores implements ZipBackupStoreResolver {
     private final RuntimeStoragePaths paths;
 
-    // Decided once, because the stores are asked for often.
     private final Map<Path, FolderOrigin> origins;
 
     RuntimeZipBackupStores(RuntimeStoragePaths paths, Function<Path, FolderOrigin> origin) {
