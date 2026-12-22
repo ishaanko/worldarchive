@@ -613,8 +613,8 @@ public final class LiveWorldBackups {
                 return current.cancel(mayInterruptIfRunning)
                         && (super.cancel(mayInterruptIfRunning) || isCancelled());
             }
-            withdraw();
-            return super.cancel(mayInterruptIfRunning);
+            // While the server saves, only follow() may end this: ending it here would release the settings permit early.
+            return withdraw() ? super.cancel(mayInterruptIfRunning) : !isDone();
         }
 
         private void follow(CompletableFuture<BackupResult> backup, int savedAt) {
@@ -640,11 +640,13 @@ public final class LiveWorldBackups {
             }
         }
 
-        private void withdraw() {
+        private boolean withdraw() {
             synchronized (lock) {
-                if (session.awaiting == this) {
-                    session.awaiting = null;
+                if (session.awaiting != this) {
+                    return false;
                 }
+                session.awaiting = null;
+                return true;
             }
         }
 

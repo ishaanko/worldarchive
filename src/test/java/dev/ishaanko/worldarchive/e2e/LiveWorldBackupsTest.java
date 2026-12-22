@@ -38,6 +38,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Queue;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -263,6 +264,28 @@ class LiveWorldBackupsTest {
         assertNoWorldCopies(engine.storage.resolve("capture-temp"));
     }
 
+    @Test
+    void aCancelWhileTheServerSavesKeepsSettingsWaitingUntilTheBackupStopped() throws Exception {
+        start(Engine.defaultConfig(), SourceCaptureObserver.NONE);
+        FakeServer server = new FakeServer(TestWorld.create(engine, "Saving"));
+        CompletableFuture<BackupResult> backup = backUp(open(server));
+        List<Boolean> idleAfterCancel = new ArrayList<>();
+        server.duringSave = () -> {
+            assertTrue(backup.cancel(true));
+            idleAfterCancel.add(engine.graph.gate().awaitIdle(Duration.ZERO));
+            return null;
+        };
+
+        server.runTasks();
+        awaitIdle();
+        server.runTasks();
+
+        assertEquals(List.of(false), idleAfterCancel);
+        assertTrue(backup.isCancelled());
+        assertEquals(List.of(false, true), server.autoSaveChanges);
+        assertTrue(engine.records(server.world.id()).isEmpty());
+    }
+
     /**
      * A paused game does not tick, so nothing changed: the schedule skips it without saving or a
      * word. Once the server ticked, the next run backs up, although only the save rewrote level.dat.
@@ -400,8 +423,8 @@ class LiveWorldBackupsTest {
         private final List<Boolean> autoSaveChanges = new ArrayList<>();
         private volatile boolean autoSave = true;
         private volatile int ticks;
-
         private volatile Runnable beforeNextWorkerTask;
+        private Callable<Void> duringSave = () -> null;
         private int saves;
 
         private FakeServer(TestWorld world) {
@@ -443,9 +466,10 @@ class LiveWorldBackupsTest {
         public void saveAll() {
             saves++;
             try {
+                duringSave.call();
                 world.write("level.dat", bytes(4_096, 100 + saves));
-            } catch (IOException exception) {
-                throw new UncheckedIOException(exception);
+            } catch (Exception exception) {
+                throw new IllegalStateException(exception);
             }
         }
 

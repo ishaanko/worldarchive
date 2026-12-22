@@ -52,7 +52,7 @@ Finish what you were asked to do. A failing build, a flaky test, a tool error, a
 - **save gate**: for the open world, the save before a capture and the autosave pause during it; autosave then goes back to how the player set it. The world exit backup captures after the final save instead.
 - **destination** / **backend**: where a backup lands: a Git repository or a ZIP archive (`BackupBackend`).
 - **snapshot**: one Git commit of a world. One repository per world; an optional remote per world.
-- **bucket**: one Git LFS object that holds a square of 8x8 chunks of one region file, without the file's unused space. A snapshot stores each region file that parses strictly as up to 16 buckets and an index (`RegionLayout`, `RegionAssembler`); any other file is stored whole.
+- **bucket**: one Git LFS object that holds a square of 8x8 chunks of one region file, without the file's unused space. A snapshot stores each region file that parses strictly as up to 16 buckets and an index (`Region`); any other file is stored whole.
 - **archive**: one ZIP file with a SHA-256 checksum.
 - **manifest**: the metadata recorded with each backup, including the Minecraft version it was made with.
 - **catalog**: the persistent index of backup records for all worlds (`catalog.json`) that the UI reads.
@@ -65,7 +65,7 @@ Finish what you were asked to do. A failing build, a flaky test, a tool error, a
 
 ## How a backup happens
 
-A trigger in the runtime asks `SerializedBackupCoordinator` for a backup. For the open world, `LiveWorldBackups` has the server save, pauses autosave, and calls `prepareCapture`, which copies the world on a worker. When the copy is complete, autosave goes back to how the player set it, and `createPreparedBackup` queues the destination work. A world exit backup captures after the server's final save, and a server that opens the same world again waits at start until that copy is done. A world that is not open goes through `createBackup`, which captures and then queues in the same way.
+A trigger in the runtime asks `SerializedBackupCoordinator` for a backup. For the open world, `LiveWorldBackups` has the server save, pauses autosave, and calls `createBackup`, which copies the world on a worker and then queues the destination work. When the copy is complete, autosave goes back to how the player set it. A world exit backup captures after the server's final save, and a server that opens the same world again waits at start until that copy is done. A world that is not open goes through `createBackup`, which captures and then queues in the same way.
 
 The coordinator lets one capture copy a world at a time and writes the backups of one world in order, while different worlds run in parallel. It never merges triggers: each trigger makes its own backup.
 
