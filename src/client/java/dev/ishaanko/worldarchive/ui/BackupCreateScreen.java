@@ -24,7 +24,7 @@ final class BackupCreateScreen extends ColumnScreen {
     protected void init() {
         int top = ScreenGeometry.anchorMiddle(20, height, -74);
         addTitle(top);
-        addRenderableOnly(centeredText(Component.translatable("screen.worldarchive.create.explanation"), top + 24));
+        addRenderableWidget(centeredText(Component.translatable("screen.worldarchive.create.explanation"), top + 24));
         Component hint = Component.translatable("screen.worldarchive.create.label_hint");
         labelBox = new EditBox(font, left(), top + 52, contentWidth(), 20, hint);
         labelBox.setMaxLength(BackupManifest.MAXIMUM_LABEL_LENGTH);

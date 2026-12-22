@@ -50,7 +50,7 @@ final class BackupRowButton extends AbstractButton {
     }
 
     @Override
-    protected void extractContents(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
+    protected void extractContents(GuiGraphicsExtractor graphics) {
         extractDefaultSprite(graphics);
         graphics.text(font, title, getX() + TEXT_INSET, getY() + 6, PRIMARY_TEXT_COLOR);
         graphics.text(font, details, getX() + TEXT_INSET, getY() + 20, SECONDARY_TEXT_COLOR);

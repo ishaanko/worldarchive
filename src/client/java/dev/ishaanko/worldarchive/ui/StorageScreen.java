@@ -72,7 +72,7 @@ final class StorageScreen extends ColumnScreen {
         StringWidget widget = new StringWidget(left(), CONVERSION_ROW_Y, contentWidth() - buttonWidth - Widgets.GAP,
                 20, line.copy().withStyle(ChatFormatting.GRAY), font);
         widget.setTooltip(Tooltip.create(line));
-        addRenderableOnly(widget);
+        addRenderableWidget(widget);
         Button convert = convertButton();
         convert.setRectangle(buttonWidth, 20, left() + contentWidth() - buttonWidth, CONVERSION_ROW_Y);
         addRenderableWidget(convert);
@@ -123,7 +123,7 @@ final class StorageScreen extends ColumnScreen {
 
     private void addPolicyFields() {
         int labelWidth = Math.min(105, contentWidth() / 3);
-        addRenderableOnly(Widgets.label(font, left(), 106, labelWidth, 20,
+        addRenderableWidget(Widgets.label(font, left(), 106, labelWidth, 20,
                 Component.translatable("screen.worldarchive.storage.limit")));
         field(left() + labelWidth, 106, contentWidth() - labelWidth, limit, value -> limit = value)
                 .setHint(Component.translatable("screen.worldarchive.storage.limit_hint"));
@@ -137,7 +137,7 @@ final class StorageScreen extends ColumnScreen {
     }
 
     private void countField(int x, int fieldWidth, String labelKey, String value, Consumer<String> update) {
-        addRenderableOnly(Widgets.label(font, x, 142, fieldWidth, 16, Component.translatable(labelKey)));
+        addRenderableWidget(Widgets.label(font, x, 142, fieldWidth, 16, Component.translatable(labelKey)));
         field(x, 159, fieldWidth, value, update);
     }
 

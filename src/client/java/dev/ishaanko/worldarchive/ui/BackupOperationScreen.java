@@ -211,7 +211,7 @@ final class BackupOperationScreen<T> extends ColumnScreen {
         addTitle(ScreenGeometry.anchorMiddle(10, height, -88));
         addLine(presentation.headline(), ScreenGeometry.anchorMiddle(34, height, -62), 20);
         if (!presentation.details().isEmpty()) {
-            addRenderableOnly(centeredText(CommonComponents.joinLines(presentation.details()),
+            addRenderableWidget(centeredText(CommonComponents.joinLines(presentation.details()),
                     ScreenGeometry.anchorMiddle(58, height, -36))
                     .setMaxRows(7));
         }
@@ -238,8 +238,8 @@ final class BackupOperationScreen<T> extends ColumnScreen {
     }
 
     @Override
-    public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
-        super.extractRenderState(graphics, mouseX, mouseY, partialTick);
+    public void extractRenderState(GuiGraphicsExtractor graphics) {
+        super.extractRenderState(graphics);
         if (closable()) {
             return;
         }

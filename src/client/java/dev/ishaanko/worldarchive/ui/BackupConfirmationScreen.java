@@ -22,7 +22,7 @@ final class BackupConfirmationScreen extends ColumnScreen {
     @Override
     protected void init() {
         addTitle(ScreenGeometry.anchorMiddle(12, height, -72));
-        MultiLineTextWidget text = addRenderableOnly(
+        MultiLineTextWidget text = addRenderableWidget(
                 centeredText(prompt, ScreenGeometry.anchorMiddle(38, height, -44)));
         addChoice(confirmLabel, this::confirm,
                 Math.min(height - 28, Math.max(height / 2 + 30, text.getBottom() + 16)));

@@ -23,12 +23,12 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 import net.minecraft.client.gui.Font;
+import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.Checkbox;
 import net.minecraft.client.gui.components.CycleButton;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.MultiLineTextWidget;
-import net.minecraft.client.gui.components.Renderable;
 import net.minecraft.client.gui.components.StringWidget;
 import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.Screen;
@@ -114,7 +114,7 @@ public final class WorldArchiveSettingsScreen extends Screen {
         statusWidget = null;
 
         int contentX = ScreenGeometry.centerX(width, contentWidth);
-        addRenderableOnly(Widgets.title(font, contentX, 5, contentWidth, 18, title));
+        addRenderableWidget(Widgets.title(font, contentX, 5, contentWidth, 18, title));
         if (unreadable != null) {
             addUnreadableView(contentX, contentWidth);
             return;
@@ -158,10 +158,10 @@ public final class WorldArchiveSettingsScreen extends Screen {
 
     // Settings that cannot be read are never shown as if they were the player's.
     private void addUnreadableView(int x, int contentWidth) {
-        addRenderableOnly(new MultiLineTextWidget(x, 32, SettingsStatusPresenter.unreadable(unreadable), font)
+        addRenderableWidget(new MultiLineTextWidget(x, 32, SettingsStatusPresenter.unreadable(unreadable), font)
                 .setMaxWidth(contentWidth)
                 .setMaxRows(8));
-        addRenderableOnly(new MultiLineTextWidget(x, statusY, transientStatus, font)
+        addRenderableWidget(new MultiLineTextWidget(x, statusY, transientStatus, font)
                 .setMaxWidth(contentWidth)
                 .setMaxRows(2));
         int buttonWidth = Math.min(120, (contentWidth - 4) / 2);
@@ -330,8 +330,8 @@ public final class WorldArchiveSettingsScreen extends Screen {
         return font;
     }
 
-    <T extends Renderable> void addText(T text) {
-        addRenderableOnly(text);
+    void addText(AbstractWidget text) {
+        addRenderableWidget(text);
     }
 
     void rebuild() {
@@ -343,7 +343,7 @@ public final class WorldArchiveSettingsScreen extends Screen {
                 .setMaxWidth(contentWidth)
                 .setMaxRows(2);
         updateStatusWidget();
-        addRenderableOnly(statusWidget);
+        addRenderableWidget(statusWidget);
 
         int buttonWidth = Math.min(96, (contentWidth - 8) / 3);
         int buttonX = x + (contentWidth - buttonWidth * 3 - 8) / 2;
@@ -414,7 +414,7 @@ public final class WorldArchiveSettingsScreen extends Screen {
             Consumer<String> responder) {
         int labelWidth = Math.min(112, width / 3);
         Component label = Component.translatable(labelKey);
-        addRenderableOnly(new StringWidget(x, y, labelWidth - 4, 20, label, font));
+        addRenderableWidget(new StringWidget(x, y, labelWidth - 4, 20, label, font));
         EditBox box = new EditBox(font, x + labelWidth, y, width - labelWidth, 20, label);
         box.setMaxLength(maximumLength);
         box.setValue(value);

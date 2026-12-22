@@ -4,6 +4,8 @@
 
 ### Changed
 
+- WorldArchive now runs on Minecraft 26.4.1, with Fabric Loader 0.20.0 or newer and Fabric API
+  0.169.3 or newer. It no longer runs on 26.3. Backups made on 26.3 still restore.
 - **Backups, checks, and restores are much faster.** They use several processor cores and read
   each file fewer times. On an 870 MB world, against 0.5.0:
 
