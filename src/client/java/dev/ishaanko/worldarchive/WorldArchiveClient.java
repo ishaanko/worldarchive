@@ -10,7 +10,6 @@ import net.fabricmc.api.ClientModInitializer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/** Fabric's entry point: starts the settings and the runtime, and adds WorldArchive to the game's screens. */
 public final class WorldArchiveClient implements ClientModInitializer {
     private static final Logger LOGGER = LoggerFactory.getLogger("WorldArchive");
 

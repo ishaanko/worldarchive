@@ -14,13 +14,11 @@ import java.util.Random;
 import java.util.TreeMap;
 import java.util.stream.Stream;
 
-/** A small but realistic world folder under the engine's saves folder. */
 record TestWorld(WorldId id, Path path, String name) {
     static TestWorld create(Engine engine, String name) throws IOException {
         return create(engine.saves, name);
     }
 
-    /** Creates region, player, and data-pack files, an empty file, and a session lock. */
     static TestWorld create(Path saves, String name) throws IOException {
         Path path = saves.resolve(name);
         Files.createDirectories(path);
@@ -45,7 +43,6 @@ record TestWorld(WorldId id, Path path, String name) {
         Files.delete(path.resolve(relative));
     }
 
-    /** Every backed-up file by portable path; the session lock and WorldArchive metadata are excluded. */
     Map<String, byte[]> files() throws IOException {
         return filesOf(path);
     }

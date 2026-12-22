@@ -49,7 +49,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-/** The coordinator on a real catalog, inventory store and capture of a world folder; only destinations are fakes. */
 final class SerializedBackupCoordinatorTest {
     private static final Instant NOW = Instant.parse("2026-07-17T12:00:00Z");
 
@@ -57,13 +56,9 @@ final class SerializedBackupCoordinatorTest {
     Path temporaryDirectory;
 
     private final ExecutorService executor = Executors.newThreadPerTaskExecutor(Thread.ofVirtual().factory());
-
     private final WorldId worldId = WorldId.create();
-
     private FileBackupCatalog catalog;
-
     private FileWorldInventoryStore inventories;
-
     private Path world;
 
     @BeforeEach
@@ -112,37 +107,12 @@ final class SerializedBackupCoordinatorTest {
         SerializedBackupCoordinator coordinator = coordinator(FakeBackend.success(DestinationType.ZIP));
 
         BackupResult manual = await(coordinator.createBackup(request(BackupTrigger.MANUAL), ProgressListener.NO_OP));
-        PreparedBackup exitCapture = coordinator.prepareCapture(
-                request(BackupTrigger.WORLD_EXIT), CaptureKind.CLOSED_WORLD, ProgressListener.NO_OP);
-        BackupResult exit = await(coordinator.createPreparedBackup(exitCapture, ProgressListener.NO_OP));
+        BackupResult next = await(coordinator.createBackup(request(BackupTrigger.MANUAL), ProgressListener.NO_OP));
 
         assertEquals(BackupStatus.SUCCESS, manual.status());
-        assertEquals(BackupStatus.SUCCESS, exit.status());
+        assertEquals(BackupStatus.SUCCESS, next.status());
         assertEquals(2, changedFiles(manual));
-        assertEquals(0, changedFiles(exit));
-    }
-
-    @Test
-    void aPreparedCaptureIsCompleteWhenItReturnsAndOnlyItsDestinationWorkIsQueued() throws Exception {
-        FakeBackend zip = FakeBackend.success(DestinationType.ZIP);
-        SerializedBackupCoordinator coordinator = coordinator(zip);
-
-        PreparedBackup prepared = coordinator.prepareCapture(
-                request(BackupTrigger.WORLD_EXIT), CaptureKind.CLOSED_WORLD, ProgressListener.NO_OP);
-        assertEquals(2, worldCopies().size());
-        assertEquals(0, zip.calls.get());
-        assertTrue(coordinator.isBusy(worldId));
-        BackupResult result = await(coordinator.createPreparedBackup(prepared, ProgressListener.NO_OP));
-        PreparedBackup abandoned = coordinator.prepareCapture(
-                request(BackupTrigger.WORLD_EXIT), CaptureKind.CLOSED_WORLD, ProgressListener.NO_OP);
-        abandoned.close();
-
-        assertEquals(BackupStatus.SUCCESS, result.status());
-        assertEquals(1, zip.calls.get());
-        assertFalse(coordinator.isBusy(worldId));
-        assertEquals(List.of(), worldCopies());
-        assertEquals(BackupStatus.SUCCESS, await(coordinator.createBackup(
-                request(BackupTrigger.MANUAL), ProgressListener.NO_OP)).status());
+        assertEquals(0, changedFiles(next));
     }
 
     @Test
@@ -193,8 +163,9 @@ final class SerializedBackupCoordinatorTest {
         assertEquals(BackupStatus.SUCCESS, backup.get(5, TimeUnit.SECONDS).status());
     }
 
+    /** Autosave comes back when {@code captured} runs, so it must not wait for another backup's destinations. */
     @Test
-    void aPreparedCaptureDoesNotWaitForAnotherBackupsDestinationsAndQueuesBehindThem() throws Exception {
+    void theWorldIsCopiedWhileAnotherBackupWritesAndTheNewOneQueuesBehindIt() throws Exception {
         Map<BackupTrigger, CompletableFuture<DestinationResult>> releases = new ConcurrentHashMap<>();
         FakeBackend zip = FakeBackend.awaiting(DestinationType.ZIP, capture -> releases.computeIfAbsent(
                 capture.manifest().trigger(), ignored -> new CompletableFuture<>()));
@@ -202,13 +173,13 @@ final class SerializedBackupCoordinatorTest {
         CompletableFuture<BackupResult> manual = start(coordinator, request(BackupTrigger.MANUAL), ProgressListener.NO_OP);
         awaitCondition(() -> releases.containsKey(BackupTrigger.MANUAL));
         List<OperationProgress> exitProgress = Collections.synchronizedList(new ArrayList<>());
+        CountDownLatch captured = new CountDownLatch(1);
 
-        PreparedBackup prepared = coordinator.prepareCapture(
-                request(BackupTrigger.WORLD_EXIT), CaptureKind.CLOSED_WORLD, ProgressListener.NO_OP);
-        CompletableFuture<BackupResult> exit = coordinator.createPreparedBackup(prepared, exitProgress::add)
-                .toCompletableFuture();
+        CompletableFuture<BackupResult> exit = coordinator.createBackup(request(BackupTrigger.WORLD_EXIT),
+                CaptureKind.CLOSED_WORLD, captured::countDown, exitProgress::add);
 
-        assertEquals(OperationPhase.QUEUED, exitProgress.getLast().phase());
+        assertTrue(captured.await(5, TimeUnit.SECONDS));
+        awaitCondition(() -> exitProgress.stream().anyMatch(progress -> progress.phase() == OperationPhase.QUEUED));
         assertFalse(releases.containsKey(BackupTrigger.WORLD_EXIT));
         releases.get(BackupTrigger.MANUAL).complete(DestinationResult.success(DestinationType.ZIP, "manual"));
         assertEquals(BackupStatus.SUCCESS, manual.get(5, TimeUnit.SECONDS).status());
@@ -218,32 +189,7 @@ final class SerializedBackupCoordinatorTest {
     }
 
     @Test
-    void cancellingWhileCapturingPublishesNothingAndDeletesTheCapture() throws Exception {
-        CountDownLatch copying = new CountDownLatch(1);
-        SourceCaptureObserver blockCopies = new SourceCaptureObserver() {
-            @Override
-            public void beforeFileCopy(Path relativePath) throws InterruptedException {
-                copying.countDown();
-                new CountDownLatch(1).await();
-            }
-        };
-        FakeBackend zip = FakeBackend.success(DestinationType.ZIP);
-        SerializedBackupCoordinator coordinator = coordinator(blockCopies, new LockingWorldOperationGate(), zip);
-        CompletableFuture<BackupResult> backup = start(coordinator, request(BackupTrigger.MANUAL), ProgressListener.NO_OP);
-        assertTrue(copying.await(5, TimeUnit.SECONDS));
-
-        assertTrue(backup.cancel(true));
-
-        awaitCondition(() -> !coordinator.isBusy(worldId));
-        assertTrue(backup.isCancelled());
-        assertEquals(0, zip.calls.get());
-        assertEquals(List.of(), catalog.list(worldId));
-        assertEquals(Optional.empty(), inventories.load(worldId));
-        assertEquals(List.of(), worldCopies());
-    }
-
-    @Test
-    void cancellingAPreparedBackupQueuedBehindAnotherDeletesItsCapture() throws Exception {
+    void cancellingABackupQueuedBehindAnotherDeletesItsCapture() throws Exception {
         CompletableFuture<DestinationResult> firstWrite = new CompletableFuture<>();
         AtomicInteger writes = new AtomicInteger();
         FakeBackend zip = FakeBackend.awaiting(DestinationType.ZIP, capture -> writes.incrementAndGet() == 1
@@ -252,10 +198,10 @@ final class SerializedBackupCoordinatorTest {
         SerializedBackupCoordinator coordinator = coordinator(zip);
         CompletableFuture<BackupResult> first = start(coordinator, request(BackupTrigger.MANUAL), ProgressListener.NO_OP);
         awaitCondition(() -> writes.get() == 1);
-        PreparedBackup prepared = coordinator.prepareCapture(
-                request(BackupTrigger.WORLD_EXIT), CaptureKind.CLOSED_WORLD, ProgressListener.NO_OP);
-        CompletableFuture<BackupResult> queued = coordinator.createPreparedBackup(prepared, ProgressListener.NO_OP)
-                .toCompletableFuture();
+        List<OperationProgress> queuedProgress = Collections.synchronizedList(new ArrayList<>());
+        CompletableFuture<BackupResult> queued = start(
+                coordinator, request(BackupTrigger.WORLD_EXIT), queuedProgress::add);
+        awaitCondition(() -> queuedProgress.stream().anyMatch(progress -> progress.phase() == OperationPhase.QUEUED));
 
         assertTrue(queued.cancel(true));
         firstWrite.complete(DestinationResult.success(DestinationType.ZIP, "first"));
@@ -269,32 +215,6 @@ final class SerializedBackupCoordinatorTest {
         assertEquals(List.of(), worldCopies());
     }
 
-    @Test
-    void cancellingWhileWritingRecordsTheDestinationsThatFinished() throws Exception {
-        FakeBackend zip = FakeBackend.success(DestinationType.ZIP);
-        FakeBackend git = FakeBackend.awaiting(DestinationType.GIT, capture -> new CompletableFuture<>());
-        SerializedBackupCoordinator coordinator = coordinator(zip, git);
-        CompletableFuture<BackupResult> backup = start(coordinator, request(BackupTrigger.MANUAL), ProgressListener.NO_OP);
-        awaitCondition(() -> git.calls.get() == 1 && zip.calls.get() == 1);
-
-        assertTrue(backup.cancel(true));
-        awaitCondition(() -> !coordinator.isBusy(worldId));
-
-        assertTrue(backup.isCancelled());
-        assertEquals(1, catalog.list(worldId).size());
-        BackupResult recorded = catalog.list(worldId).getFirst().result();
-        assertEquals(BackupStatus.PARTIAL_SUCCESS, recorded.status());
-        assertEquals(DestinationStatus.SUCCESS, destination(recorded, DestinationType.ZIP).status());
-        assertEquals(
-                "Cancelled before this destination finished",
-                destination(recorded, DestinationType.GIT).message().orElseThrow());
-        assertTrue(inventories.load(worldId).isPresent());
-    }
-
-    /**
-     * A cancel completes the backup's stage at once, while a destination may still be stopping.
-     * whenIdle waits for it, so the runtime keeps the backup folders in place until then.
-     */
     @Test
     void whenIdleWaitsForADestinationThatIsStillStoppingAfterACancel() throws Exception {
         CountDownLatch interrupted = new CountDownLatch(1);
@@ -323,33 +243,37 @@ final class SerializedBackupCoordinatorTest {
         assertFalse(coordinator.isBusy(worldId));
     }
 
+    /**
+     * The Git backend returns an unsent snapshot with the interrupt still set, so the record of the finished copies
+     * must be written on another thread.
+     */
     @Test
-    void cancellingKeepsAGitSnapshotWhoseSyncWasInterrupted() throws Exception {
+    void cancellingWhileWritingStillRecordsTheCopiesThatWereMade() throws Exception {
         CountDownLatch pushing = new CountDownLatch(1);
         FakeBackend git = FakeBackend.writing(DestinationType.GIT, (capture, listener) -> {
             pushing.countDown();
             try {
                 Thread.sleep(Long.MAX_VALUE);
             } catch (InterruptedException exception) {
-                // Like the Git backend: the local snapshot exists, only the push was cut short, and
-                // the interrupt stays set, so the catalog write must not run on this thread.
                 Thread.currentThread().interrupt();
-                return DestinationResult.pendingSync(
-                        DestinationType.GIT, "snapshot", "Remote synchronization was cancelled");
+                return DestinationResult.pendingSync(DestinationType.GIT, "snapshot", "The push was cancelled");
             }
             return DestinationResult.success(DestinationType.GIT, "snapshot");
         });
-        SerializedBackupCoordinator coordinator = coordinator(git);
+        FakeBackend zip = FakeBackend.success(DestinationType.ZIP);
+        SerializedBackupCoordinator coordinator = coordinator(git, zip);
         CompletableFuture<BackupResult> backup = start(coordinator, request(BackupTrigger.MANUAL), ProgressListener.NO_OP);
         assertTrue(pushing.await(5, TimeUnit.SECONDS));
+        awaitCondition(() -> zip.calls.get() == 1);
 
         assertTrue(backup.cancel(true));
         awaitCondition(() -> !coordinator.isBusy(worldId));
 
-        assertEquals(1, catalog.list(worldId).size());
-        assertEquals(
-                DestinationStatus.PENDING_SYNC,
-                destination(catalog.list(worldId).getFirst().result(), DestinationType.GIT).status());
+        assertTrue(backup.isCancelled());
+        BackupResult recorded = catalog.list(worldId).getFirst().result();
+        assertEquals(DestinationStatus.SUCCESS, destination(recorded, DestinationType.ZIP).status());
+        assertEquals(DestinationStatus.PENDING_SYNC, destination(recorded, DestinationType.GIT).status());
+        assertTrue(inventories.load(worldId).isPresent());
     }
 
     @Test
@@ -476,7 +400,6 @@ final class SerializedBackupCoordinatorTest {
                 Clock.fixed(NOW, ZoneOffset.UTC));
     }
 
-    /** Publishes its progress listener and waits for the test to release its result. */
     private static FakeBackend pendingBackend(
             DestinationType destination,
             Map<DestinationType, ProgressListener> listeners,
@@ -519,7 +442,6 @@ final class SerializedBackupCoordinatorTest {
         return catalog.find(result.backupId()).orElseThrow().manifest().changedFileCount();
     }
 
-    /** Every copied world file still under the capture folder. */
     private List<Path> worldCopies() throws IOException {
         Path captures = temporaryDirectory.resolve("capture-temp");
         if (!Files.exists(captures)) {

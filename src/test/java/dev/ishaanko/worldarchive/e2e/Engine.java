@@ -47,37 +47,19 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
-/**
- * The real backup engine (capture, Git and ZIP destinations, catalog, recovery, import, and
- * cleanup), built through the production {@link ServiceGraph} and rooted in one temporary folder.
- * Closing and rebuilding an engine on the same folder models a game restart; a test that models
- * the start's catalog rebuild calls it itself.
- */
 final class Engine implements AutoCloseable {
     static final Duration TIMEOUT = Duration.ofSeconds(60);
-
     final Path saves;
-
     final Path storage;
-
     final TestClock clock;
-
     final ServiceGraph graph;
-
     final WorldIdentityStore identities;
-
     final FileBackupCatalog catalog;
-
     final WorldGitSnapshotStore git;
-
     final RuntimeStoragePaths paths;
-
     final SerializedBackupCoordinator coordinator;
-
     final BackupRecoveryService recovery;
-
     final FileBackupImportService imports;
-
     final ManagedStorageService cleanup;
 
     private final ExecutorService executor = Executors.newThreadPerTaskExecutor(
@@ -109,7 +91,6 @@ final class Engine implements AutoCloseable {
         this.cleanup = state.storage();
     }
 
-    /** Both destinations on, every trigger allowed, no per-world overrides. */
     static WorldArchiveConfig defaultConfig(WorldConfig... worlds) {
         return new WorldArchiveConfig(
                 new TriggerConfig(true, true, true, TriggerConfig.DEFAULT_SCHEDULE_INTERVAL_MINUTES),
@@ -118,7 +99,6 @@ final class Engine implements AutoCloseable {
                 List.of(worlds));
     }
 
-    /** A config with only one destination enabled. */
     static WorldArchiveConfig onlyDestination(DestinationType destination, WorldConfig... worlds) {
         WorldArchiveConfig defaults = defaultConfig(worlds);
         GitDestinationConfig git = defaults.git();
@@ -156,28 +136,23 @@ final class Engine implements AutoCloseable {
         return catalog.list(worldId);
     }
 
-    /** The delete a player confirms after seeing the backup as the catalog lists it now. */
     DeleteBackupRequest confirmedDelete(BackupId backupId) throws IOException {
         BackupRecord record = catalog.find(backupId).orElseThrow();
         return new DeleteBackupRequest(record.manifest().worldId(), backupId, record.result().destinations());
     }
 
-    /** Deletes one backup the way the browser does, with the copies it lists now. */
     BackupResult delete(BackupId backupId, ProgressListener listener) throws Exception {
         return await(recovery.deleteBackups(List.of(confirmedDelete(backupId)), listener)).getFirst();
     }
 
-    /** The backup list file, which tests damage or delete. */
     Path catalogFile() {
         return storage.resolve("catalog.json");
     }
 
-    /** The folder that holds the world's ZIP folder, as the settings name it. */
     Path zipFolder(WorldId worldId) {
         return paths.zipDirectory(worldId);
     }
 
-    /** Imports every backup the preview lists, as a player does who keeps the whole selection. */
     ImportSummary importAll(ImportPreview preview) throws Exception {
         return await(imports.execute(preview.token(), preview.items().stream()
                 .map(item -> item.manifest().backupId())
@@ -197,7 +172,6 @@ final class Engine implements AutoCloseable {
         }
     }
 
-    /** A clock the test moves forward by hand, so backups land on chosen days. */
     static final class TestClock extends Clock {
         private volatile Instant now;
 

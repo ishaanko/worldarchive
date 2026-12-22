@@ -21,7 +21,6 @@ import org.junit.jupiter.api.io.TempDir;
 
 final class RuntimeDestinationPathGuardTest {
     private final WorldId north = WorldId.create();
-
     private final WorldId south = WorldId.create();
 
     @TempDir
@@ -41,7 +40,6 @@ final class RuntimeDestinationPathGuardTest {
                 current, moved, List.of(record(north, DestinationResult.failed(DestinationType.GIT, "No Git")))));
     }
 
-    /** A world with its own ZIP folder keeps its backups there, so only that folder is held in place for it. */
     @Test
     void eachZipFolderStaysWhileItHoldsAListedCopyOfItsWorlds() {
         RuntimeStoragePaths current = paths("repo.git", "shared", Map.of(south, folder.resolve("south")));
