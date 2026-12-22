@@ -38,6 +38,7 @@ import dev.ishaanko.worldarchive.support.Digests;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -164,6 +165,28 @@ class GitConversionEndToEndTest {
         assertEquals(commit, commit(world, damaged), "the damaged backup's snapshot did not move");
         assertEquals(1, storageFormat(world, damaged));
         assertRestoresChunks(captured.get(backups.get(1)), restore(backups.get(1)));
+    }
+
+    /** The second backup reuses buckets of the first by size alone, so only the check of the whole result sees the rot. */
+    @Test
+    void aBackupWhoseReusedBucketsRottedDuringTheConversionKeepsItsOldForm() throws Exception {
+        engine = start(Engine.onlyDestination(DestinationType.GIT));
+        TestWorld world = regionWorld("Rotted");
+        List<BackupId> backups = oldBackups(world, 2);
+        BackupId second = backups.get(1);
+        String commit = commit(world, second);
+        Set<String> oldObjects = lfsObjects(world);
+        ProgressListener rotAtSecond = update -> {
+            if (update.backupId().equals(Optional.of(second))) {
+                rotObjectsExcept(world, oldObjects);
+            }
+        };
+
+        GitConversion conversion = await(engine.recovery.convertGitBackups(world.id(), rotAtSecond));
+
+        assertEquals(List.of(second), conversion.failures().stream().map(GitConversion.Failure::backupId).toList());
+        assertEquals(commit, commit(world, second));
+        assertRestoresChunks(captured.get(second), restore(second));
     }
 
     @Test
@@ -374,6 +397,18 @@ class GitConversionEndToEndTest {
         byte[] rotten = Files.readAllBytes(object);
         rotten[rotten.length / 2] ^= 0x40;
         Files.move(Files.write(object.resolveSibling("rotten"), rotten), object, StandardCopyOption.REPLACE_EXISTING);
+    }
+
+    private void rotObjectsExcept(TestWorld world, Set<String> kept) {
+        try (Stream<Path> files = Files.walk(engine.git.repositoryFor(world.id()).resolve("lfs").resolve("objects"))) {
+            for (Path object : files.filter(Files::isRegularFile).toList()) {
+                if (!kept.contains(object.getFileName().toString())) {
+                    flipMiddleByte(object);
+                }
+            }
+        } catch (IOException exception) {
+            throw new UncheckedIOException(exception);
+        }
     }
 
     private DestinationResult listed(BackupId backupId) {
