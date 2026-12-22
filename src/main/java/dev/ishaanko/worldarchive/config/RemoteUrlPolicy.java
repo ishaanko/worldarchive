@@ -7,63 +7,36 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.Locale;
-import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/**
- * Accepts the Git remote forms WorldArchive can use without storing a secret: an https, ssh or
- * file URL, the SCP form {@code [user@]host:path}, and an absolute local path. Credentials
- * belong in Git's credential helper, so a URL that carries a password, a query, a fragment or
- * an access token is refused. The checks are structural: text that only looks like a secret,
- * such as a folder named "Basic Training", is fine.
- */
+// Credentials belong in Git's credential helper, so a remote that could carry a secret is refused.
 public final class RemoteUrlPolicy {
     private static final int MAXIMUM_LENGTH = 2_048;
-
-    /** A URL decoded this many times without settling hides something on purpose. */
     private static final int MAXIMUM_DECODE_ROUNDS = 3;
-
     private static final Pattern SCP_REMOTE = Pattern.compile(
             "(?:[A-Za-z0-9._-]{1,64}@)?"
                     + "(?<host>[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?):"
                     + "(?<path>[\\p{L}\\p{N}._~@%+\\-/]{1,1024})");
-
-    /** A drive, UNC, or root prefix followed by anything but the characters no filesystem accepts. */
     private static final Pattern LOCAL_REMOTE = Pattern.compile(
             "(?:[A-Za-z]:[\\\\/]|\\\\\\\\|/)[^<>\"|?*\\p{Cntrl}]{1,2046}");
-
-    /** Access tokens of the common Git hosts, only where no letter or digit comes before them. */
     private static final Pattern ACCESS_TOKEN = Pattern.compile(
             "(?<![A-Za-z0-9])(?:github_pat_|gh[pousr]_|glpat-)[A-Za-z0-9_-]{16,}");
 
     private RemoteUrlPolicy() {
     }
 
-    /**
-     * Checks a world's own remote, which WorldArchive pushes to and fetches from.
-     *
-     * @return the remote, unchanged
-     * @throws IllegalArgumentException saying what is wrong with it
-     */
     public static String validateConfiguredPlain(String remoteUrl) {
         validate(remoteUrl, false);
         return remoteUrl;
     }
 
-    /**
-     * Checks the source of an import, which may also use the read-only {@code git://} protocol.
-     *
-     * @return the remote, unchanged
-     * @throws IllegalArgumentException saying what is wrong with it
-     */
     public static String validatePlain(String remoteUrl) {
         validate(remoteUrl, true);
         return remoteUrl;
     }
 
     private static void validate(String remoteUrl, boolean readOnlyGitProtocolAllowed) {
-        Objects.requireNonNull(remoteUrl, "remoteUrl");
         if (remoteUrl.isBlank()
                 || remoteUrl.length() > MAXIMUM_LENGTH
                 || !remoteUrl.equals(remoteUrl.strip())) {
@@ -123,7 +96,6 @@ public final class RemoteUrlPolicy {
         }
     }
 
-    /** Looks for a token in the URL as written and in each percent-decoded form of it. */
     private static void rejectAccessTokens(String remoteUrl) {
         String current = remoteUrl;
         for (int round = 0; round <= MAXIMUM_DECODE_ROUNDS; round++) {
@@ -158,7 +130,7 @@ public final class RemoteUrlPolicy {
         }
     }
 
-    /** A local path is a folder name, not a URL, so it is not percent-decoded. */
+    // A local path is a folder name, not a URL, so it is not percent-decoded.
     private static void validateLocalPath(String remoteUrl) {
         try {
             if (!Path.of(remoteUrl).isAbsolute()) {

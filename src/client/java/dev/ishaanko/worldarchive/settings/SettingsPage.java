@@ -1,6 +1,5 @@
 package dev.ishaanko.worldarchive.settings;
 
-/** Top-level destinations and world configuration pages. */
 enum SettingsPage {
     GIT("screen.worldarchive.settings.tab.git"),
     ZIP("screen.worldarchive.settings.tab.zip"),

@@ -2,10 +2,8 @@ package dev.ishaanko.worldarchive.config;
 
 import dev.ishaanko.worldarchive.model.WorldId;
 import java.nio.file.Path;
-import java.util.Objects;
 import java.util.Optional;
 
-/** One world's settings: whether it is backed up, where its folder is, and its own remote and ZIP folder. */
 public record WorldConfig(
         WorldId worldId,
         boolean enabled,
@@ -14,16 +12,11 @@ public record WorldConfig(
         Optional<Path> zipDestination,
         StoragePolicy storagePolicy) {
     public WorldConfig {
-        Objects.requireNonNull(worldId, "worldId");
-        path = Objects.requireNonNull(path, "path").toAbsolutePath().normalize();
-        remoteUrl = Objects.requireNonNull(remoteUrl, "remoteUrl")
-                .map(RemoteUrlPolicy::validateConfiguredPlain);
-        zipDestination = Objects.requireNonNull(zipDestination, "zipDestination")
-                .map(destination -> destination.toAbsolutePath().normalize());
-        Objects.requireNonNull(storagePolicy, "storagePolicy");
+        path = path.toAbsolutePath().normalize();
+        remoteUrl = remoteUrl.map(RemoteUrlPolicy::validateConfiguredPlain);
+        zipDestination = zipDestination.map(destination -> destination.toAbsolutePath().normalize());
     }
 
-    /** Settings for a world seen for the first time: backed up, with no remote or own ZIP folder. */
     public static WorldConfig defaults(WorldId worldId, Path path) {
         return new WorldConfig(worldId, true, path, Optional.empty(), Optional.empty(), StoragePolicy.defaults());
     }

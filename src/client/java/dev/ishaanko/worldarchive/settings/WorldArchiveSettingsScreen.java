@@ -6,12 +6,13 @@ import dev.ishaanko.worldarchive.config.WorldArchiveConfig;
 import dev.ishaanko.worldarchive.model.BackupTrigger;
 import dev.ishaanko.worldarchive.model.DestinationType;
 import dev.ishaanko.worldarchive.model.SafeText;
-import dev.ishaanko.worldarchive.model.WorldId;
 import dev.ishaanko.worldarchive.ui.Widgets;
 import dev.ishaanko.worldarchive.ui.model.FolderSelectionResult;
 import dev.ishaanko.worldarchive.ui.model.ScreenGeometry;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.EnumMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
@@ -20,97 +21,61 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.Checkbox;
 import net.minecraft.client.gui.components.CycleButton;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.MultiLineTextWidget;
+import net.minecraft.client.gui.components.Renderable;
 import net.minecraft.client.gui.components.StringWidget;
 import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 
-/**
- * WorldArchive's settings screen: Git, ZIP and per-world settings on three tabs above a status
- * line. An async result is applied on the render thread only while it is still the newest of
- * its kind. When the settings file cannot be read, the screen shows why and offers only a reset,
- * which keeps the old file.
- */
+// An async result is applied only while it is still the newest of its kind.
 public final class WorldArchiveSettingsScreen extends Screen {
     private static final int FIELD_TEXT_COLOR = 0xFFE0E0E0;
-
     private static final int ERROR_TEXT_COLOR = 0xFFFF7777;
-
     private static final int CONTENT_MIN = 180;
-
     private static final int CONTENT_MAX = 640;
-
     private static final int CONTENT_MARGIN = 20;
-
     private static final int MESSAGE_LIMIT = 256;
 
+    SettingsDraft draft;
+    SettingsValidation validation;
+    Component transientStatus = Component.empty();
     private final Screen parent;
-
     private final SettingsService settings;
-
     private final SettingsHealthProbe healthProbe;
-
     private final WorldSettingsPage worldsPage = new WorldSettingsPage(this);
-
     private final Map<SettingsField, EditBox> validatedFields = new EnumMap<>(SettingsField.class);
-
-    private SettingsDraft draft;
-
-    private SettingsValidation validation;
-
+    private final List<Button> browseButtons = new ArrayList<>();
     private SettingsHealthSnapshot healthSnapshot;
-
-    private SettingsLayout layout = SettingsLayout.forScreen(
-            SettingsLayout.COMPACT_HEIGHT_THRESHOLD, SettingsLayout.FULL_CONTENT_WIDTH);
-
+    // A short or narrow screen splits the Git and ZIP tabs into sections.
+    private boolean paged;
+    private int statusY;
+    private int buttonsY;
     private SettingsPage page = SettingsPage.GIT;
-
     private int gitSection;
-
     private int zipSection;
-
     private boolean loading = true;
-
     private boolean closing;
-
-    /** Why the settings file cannot be read; null while it can. */
     private UnreadableConfigurationException unreadable;
-
-    private Component transientStatus = Component.empty();
-
     private CompletionStage<?> pendingLoad;
-
     private CompletionStage<?> pendingWrite;
-
     private CompletableFuture<SettingsValidation> pendingValidation;
-
     private CompletableFuture<SettingsHealthSnapshot> pendingHealth;
-
     private CompletableFuture<FolderSelectionResult> pendingFolder;
-
     private Button saveButton;
-
-    private Button gitBrowseButton;
-
-    private Button zipBrowseButton;
-
-    private Button worldZipBrowseButton;
-
-    private boolean worldZipBrowseEnabled;
-
     private MultiLineTextWidget statusWidget;
 
     public WorldArchiveSettingsScreen(Screen parent, SettingsService settings, SettingsHealthProbe healthProbe) {
         super(Component.translatable("screen.worldarchive.settings.title"));
         this.parent = parent;
-        this.settings = Objects.requireNonNull(settings, "settings");
-        this.healthProbe = Objects.requireNonNull(healthProbe, "healthProbe");
+        this.settings = settings;
+        this.healthProbe = healthProbe;
         startDraft();
     }
 
@@ -135,15 +100,17 @@ public final class WorldArchiveSettingsScreen extends Screen {
     @Override
     protected void init() {
         int contentWidth = ScreenGeometry.contentWidth(width, CONTENT_MIN, CONTENT_MAX, CONTENT_MARGIN);
-        layout = SettingsLayout.forScreen(Math.max(height, 120), contentWidth);
-        gitSection = Math.min(gitSection, layout.gitSectionCount() - 1);
-        zipSection = Math.min(zipSection, layout.zipSectionCount() - 1);
+        int screenHeight = Math.max(height, 120);
+        paged = screenHeight < 240 || contentWidth < 300;
+        statusY = screenHeight - 50;
+        buttonsY = screenHeight - 28;
+        if (!paged) {
+            gitSection = 0;
+            zipSection = 0;
+        }
         validatedFields.clear();
+        browseButtons.clear();
         saveButton = null;
-        gitBrowseButton = null;
-        zipBrowseButton = null;
-        worldZipBrowseButton = null;
-        worldZipBrowseEnabled = false;
         statusWidget = null;
 
         int contentX = ScreenGeometry.centerX(width, contentWidth);
@@ -156,8 +123,7 @@ public final class WorldArchiveSettingsScreen extends Screen {
         switch (page) {
             case GIT -> addGitPage(contentX, contentWidth);
             case ZIP -> addZipPage(contentX, contentWidth);
-            case WORLDS -> addWorldsPage(contentX, contentWidth);
-            default -> throw new IllegalStateException("Unknown settings page: " + page);
+            default -> worldsPage.add(contentX, contentWidth, Math.clamp((screenHeight - 116) / 22, 1, 5));
         }
         addFooter(contentX, contentWidth);
         applyValidationState();
@@ -166,7 +132,7 @@ public final class WorldArchiveSettingsScreen extends Screen {
     private void awaitLoad(CompletionStage<WorldArchiveConfig> load) {
         loading = true;
         pendingLoad = load;
-        load.whenComplete((ignored, failure) -> minecraft.execute(() -> {
+        load.whenComplete((_, _) -> minecraft.execute(() -> {
             if (pendingLoad != load || closing) {
                 return;
             }
@@ -182,44 +148,28 @@ public final class WorldArchiveSettingsScreen extends Screen {
         }));
     }
 
-    /**
-     * Starts a new draft from the settings as the service holds them now. Whether the file can
-     * be read is taken from the service only when a load, save or reset finished, so the reset
-     * button never shows while a load that may succeed is still running.
-     */
+    // unreadable is read from the service only after a load, save or reset finished, so the reset
+    // button never shows while a load that may succeed is still running.
     private void startDraft() {
         draft = SettingsDraft.from(settings.current());
         validation = SettingsValidation.valid(draft.base());
         healthSnapshot = SettingsHealthSnapshot.unchecked(draft.probeRequest());
     }
 
-    /** Settings that cannot be read are never shown as if they were the player's: only the reason and a reset. */
+    // Settings that cannot be read are never shown as if they were the player's.
     private void addUnreadableView(int x, int contentWidth) {
-        statusWidget = new MultiLineTextWidget(x, 32, SettingsStatusPresenter.unreadable(unreadable), font)
+        addRenderableOnly(new MultiLineTextWidget(x, 32, SettingsStatusPresenter.unreadable(unreadable), font)
                 .setMaxWidth(contentWidth)
-                .setMaxRows(8);
-        addRenderableOnly(statusWidget);
-        addRenderableOnly(SettingsWidgets.wrappedText(
-                font,
-                x,
-                layout.statusY(),
-                contentWidth,
-                transientStatus,
-                2));
+                .setMaxRows(8));
+        addRenderableOnly(new MultiLineTextWidget(x, statusY, transientStatus, font)
+                .setMaxWidth(contentWidth)
+                .setMaxRows(2));
         int buttonWidth = Math.min(120, (contentWidth - 4) / 2);
         int buttonX = x + (contentWidth - buttonWidth * 2 - 4) / 2;
-        Button reset = Button.builder(
-                        Component.translatable("screen.worldarchive.settings.reset"),
-                        ignored -> resetSettings())
-                .bounds(buttonX, layout.buttonsY(), buttonWidth, 20)
-                .build();
-        reset.active = pendingWrite == null;
-        addRenderableWidget(reset);
-        Button cancel = Button.builder(Component.translatable("gui.cancel"), ignored -> onClose())
-                .bounds(buttonX + buttonWidth + 4, layout.buttonsY(), buttonWidth, 20)
-                .build();
-        cancel.active = pendingWrite == null;
-        addRenderableWidget(cancel);
+        addButton(Component.translatable("screen.worldarchive.settings.reset"),
+                buttonX, buttonsY, buttonWidth, pendingWrite == null, this::resetSettings);
+        addButton(Component.translatable("gui.cancel"),
+                buttonX + buttonWidth + 4, buttonsY, buttonWidth, pendingWrite == null, this::onClose);
     }
 
     private void resetSettings() {
@@ -253,150 +203,93 @@ public final class WorldArchiveSettingsScreen extends Screen {
         }));
     }
 
+    Button addButton(Component label, int x, int y, int width, boolean active, Runnable press) {
+        Button button = Button.builder(label, _ -> press.run()).bounds(x, y, width, 20).build();
+        button.active = active;
+        return addRenderableWidget(button);
+    }
+
     private void addTabs(int x, int totalWidth) {
         int gap = 2;
-        int tabWidth = (totalWidth - gap * (SettingsPage.values().length - 1))
-                / SettingsPage.values().length;
-        for (int index = 0; index < SettingsPage.values().length; index++) {
-            SettingsPage candidate = SettingsPage.values()[index];
-            Button tab = Button.builder(
-                            Component.translatable(candidate.translationKey()),
-                            button -> {
-                                page = candidate;
-                                transientStatus = Component.empty();
-                                rebuildWidgets();
-                            })
-                    .bounds(x + index * (tabWidth + gap), 26, tabWidth, 20)
-                    .build();
-            tab.active = candidate != page && !controlsLocked();
-            addRenderableWidget(tab);
+        int tabWidth = (totalWidth - gap * (SettingsPage.values().length - 1)) / SettingsPage.values().length;
+        for (SettingsPage candidate : SettingsPage.values()) {
+            addButton(Component.translatable(candidate.translationKey()),
+                    x + candidate.ordinal() * (tabWidth + gap), 26, tabWidth,
+                    candidate != page && !controlsLocked(),
+                    () -> {
+                        page = candidate;
+                        transientStatus = Component.empty();
+                        rebuildWidgets();
+                    });
         }
     }
 
-    private void addGitPage(int x, int contentWidth) {
-        boolean full = !layout.paged();
-        int section = full ? 0 : gitSection;
-        addGitHeader(x, contentWidth, full, section);
+    private void addSectionButton(int x, String key, Runnable showSection) {
+        addButton(Component.translatable("screen.worldarchive.settings." + key), x, 54, 64, !controlsLocked(), () -> {
+            showSection.run();
+            rebuildWidgets();
+        });
+    }
 
+    private void addGitPage(int x, int contentWidth) {
+        boolean full = !paged;
+        int section = gitSection;
+        addGitHeader(x, contentWidth, full, section);
         if (full || section == 0) {
-            addGitRepositoryRow(x, layout.gitRowY(section, full ? 1 : 0), contentWidth);
+            addFolderRow("screen.worldarchive.settings.repository", SettingsField.GIT_REPOSITORY,
+                    x, full ? 76 : 77, contentWidth, 64, true, () -> draft.gitRepository, value -> {
+                        draft.gitRepository = value;
+                        requestHealthProbe();
+                    }).setHint(Component.translatable("screen.worldarchive.settings.path_hint"));
         }
         if (full || section == 1) {
-            int firstIndex = full ? 2 : 0;
-            addGitRemoteNameRow(x, layout.gitRowY(section, firstIndex), contentWidth);
-            addGitRemoteUploadRow(x, layout.gitRowY(section, firstIndex + 1), contentWidth);
-            addGitPatternsRow(x, layout.gitRowY(section, firstIndex + 2), contentWidth);
+            addRemoteRows(x, full ? 98 : 77, contentWidth);
         }
         if (full || section == 2) {
-            addTriggerRow(x, layout.gitRowY(section, full ? 5 : 0), contentWidth, DestinationType.GIT);
+            addTriggerRow(x, full ? 165 : 77, contentWidth, DestinationType.GIT);
         }
     }
 
     private void addGitHeader(int x, int contentWidth, boolean full, int section) {
-        int headerY = full ? layout.gitRowY(0, 0) : layout.pagedHeaderY();
-        if (full) {
-            addGitEnabledCheckbox(x, headerY, contentWidth);
-            return;
+        if (full || section == 0) {
+            addCheckbox("screen.worldarchive.settings.git_enabled", draft.gitEnabled, x, 54,
+                    full ? contentWidth : contentWidth - 68, enabled -> {
+                        draft.gitEnabled = enabled;
+                        requestHealthProbe();
+                    });
         }
-        switch (section) {
-            case 0 -> {
-                addGitEnabledCheckbox(x, headerY, contentWidth - 68);
-                addGitSectionButton(
-                        x + contentWidth - 64, headerY, "screen.worldarchive.settings.more", 1);
+        if (!full) {
+            if (section == 0) {
+                addSectionButton(x + contentWidth - 64, "more", () -> gitSection = 1);
+            } else {
+                addSectionButton(x, "back", () -> gitSection = section - 1);
             }
-            case 1 -> {
-                addGitSectionButton(x, headerY, "screen.worldarchive.settings.back", 0);
-                addGitSectionButton(
-                        x + contentWidth - 64, headerY, "screen.worldarchive.settings.timing", 2);
+            if (section == 1) {
+                addSectionButton(x + contentWidth - 64, "timing", () -> gitSection = 2);
             }
-            case 2 -> addGitSectionButton(x, headerY, "screen.worldarchive.settings.back", 1);
-            default -> throw new IllegalStateException("Unknown Git settings section: " + section);
         }
     }
 
-    private void addGitEnabledCheckbox(int x, int y, int width) {
-        addCheckbox("screen.worldarchive.settings.git_enabled", draft.gitEnabled(), x, y, width, enabled -> {
-            draft.setGitEnabled(enabled);
-            requestHealthProbe();
-        });
+    private void addRemoteRows(int x, int y, int contentWidth) {
+        addTextRow("screen.worldarchive.settings.remote_name", draft.gitRemoteName, SettingsField.GIT_REMOTE_NAME,
+                x, y, contentWidth, 64, value -> draft.gitRemoteName = value)
+                .setHint(Component.translatable("screen.worldarchive.settings.remote_name_hint"));
+        addRemoteUploadRow(x, y + 22, contentWidth);
+        addTextRow("screen.worldarchive.settings.lfs_patterns", draft.gitLfsPatterns,
+                SettingsField.GIT_LFS_PATTERNS, x, y + 44, contentWidth, 2048,
+                value -> draft.gitLfsPatterns = value)
+                .setHint(Component.translatable("screen.worldarchive.settings.lfs_hint"));
     }
 
-    private void addGitSectionButton(int x, int y, String key, int section) {
-        Button button = Button.builder(
-                        Component.translatable(key),
-                        ignored -> {
-                            gitSection = section;
-                            rebuildWidgets();
-                        })
-                .bounds(x, y, 64, 20)
-                .build();
-        button.active = !controlsLocked();
-        addRenderableWidget(button);
-    }
-
-    private void addGitRepositoryRow(int x, int y, int contentWidth) {
-        EditBox repository = addTextRow(
-                "screen.worldarchive.settings.repository",
-                draft.gitRepository(),
-                SettingsField.GIT_REPOSITORY,
-                x,
-                y,
-                contentWidth - 68,
-                2048,
-                value -> {
-                    draft.setGitRepository(value);
-                    requestHealthProbe();
-                });
-        repository.setHint(Component.translatable("screen.worldarchive.settings.path_hint"));
-        gitBrowseButton = Button.builder(
-                        Component.translatable("screen.worldarchive.settings.browse"),
-                        ignored -> chooseFolder(
-                                "screen.worldarchive.settings.git_folder_title",
-                                () -> draft.gitRepository(),
-                                value -> draft.setGitRepository(value)))
-                .bounds(x + contentWidth - 64, y, 64, 20)
-                .build();
-        gitBrowseButton.active = !controlsLocked();
-        addRenderableWidget(gitBrowseButton);
-    }
-
-    private void addGitPatternsRow(int x, int y, int contentWidth) {
-        EditBox patterns = addTextRow(
-                "screen.worldarchive.settings.lfs_patterns",
-                draft.gitLfsPatterns(),
-                SettingsField.GIT_LFS_PATTERNS,
-                x,
-                y,
-                contentWidth,
-                2048,
-                value -> draft.setGitLfsPatterns(value));
-        patterns.setHint(Component.translatable("screen.worldarchive.settings.lfs_hint"));
-    }
-
-    private void addGitRemoteNameRow(int x, int y, int contentWidth) {
-        EditBox remoteName = addTextRow(
-                "screen.worldarchive.settings.remote_name",
-                draft.gitRemoteName(),
-                SettingsField.GIT_REMOTE_NAME,
-                x,
-                y,
-                contentWidth,
-                64,
-                value -> draft.setGitRemoteName(value));
-        remoteName.setHint(Component.translatable(
-                "screen.worldarchive.settings.remote_name_hint"));
-    }
-
-    /** When backups upload to each world's remote: every backup, once a day, or only with Sync. */
-    private void addGitRemoteUploadRow(int x, int y, int contentWidth) {
+    private void addRemoteUploadRow(int x, int y, int contentWidth) {
         CycleButton<RemoteUpload> upload = CycleButton.builder(
                         (RemoteUpload value) -> Component.translatable(
                                 "screen.worldarchive.settings.remote_upload." + value.name().toLowerCase(Locale.ROOT)),
-                        draft.gitRemoteUpload())
+                        draft.gitRemoteUpload)
                 .withValues(RemoteUpload.values())
                 .create(x, y, contentWidth, 20, Component.translatable("screen.worldarchive.settings.remote_upload"),
-                        (ignored, value) -> {
-                            draft.setGitRemoteUpload(value);
+                        (_, value) -> {
+                            draft.gitRemoteUpload = value;
                             refreshValidation();
                         });
         upload.setTooltip(Tooltip.create(Component.translatable("screen.worldarchive.settings.remote_upload_tooltip")));
@@ -405,295 +298,155 @@ public final class WorldArchiveSettingsScreen extends Screen {
     }
 
     private void addZipPage(int x, int contentWidth) {
-        boolean full = !layout.paged();
-        int section = full ? 0 : zipSection;
-        addZipHeader(x, contentWidth, full, section);
-
+        boolean full = !paged;
+        int section = zipSection;
         if (full || section == 0) {
-            addZipDestinationRow(x, layout.zipRowY(section, full ? 1 : 0), contentWidth);
+            addCheckbox("screen.worldarchive.settings.zip_enabled", draft.zipEnabled, x, full ? 53 : 54,
+                    full ? contentWidth : contentWidth - 68, enabled -> {
+                        draft.zipEnabled = enabled;
+                        requestHealthProbe();
+                    });
+        }
+        if (!full) {
+            if (section == 0) {
+                addSectionButton(x + contentWidth - 64, "timing", () -> zipSection = 1);
+            } else {
+                addSectionButton(x, "back", () -> zipSection = 0);
+            }
+        }
+        if (full || section == 0) {
+            addFolderRow("screen.worldarchive.settings.archive_folder", SettingsField.ZIP_DESTINATION,
+                    x, full ? 76 : 77, contentWidth, 64, true, () -> draft.zipDestination, value -> {
+                        draft.zipDestination = value;
+                        requestHealthProbe();
+                    }).setHint(Component.translatable("screen.worldarchive.settings.path_hint"));
         }
         if (full || section == 1) {
-            addTriggerRow(x, layout.zipRowY(section, full ? 2 : 0), contentWidth, DestinationType.ZIP);
+            addTriggerRow(x, full ? 102 : 77, contentWidth, DestinationType.ZIP);
         }
-    }
-
-    private void addZipHeader(int x, int contentWidth, boolean full, int section) {
-        int headerY = full ? layout.zipRowY(0, 0) : layout.pagedHeaderY();
-        if (full) {
-            addZipEnabledCheckbox(x, headerY, contentWidth);
-            return;
-        }
-        switch (section) {
-            case 0 -> {
-                addZipEnabledCheckbox(x, headerY, contentWidth - 68);
-                addZipSectionButton(
-                        x + contentWidth - 64, headerY, "screen.worldarchive.settings.timing", 1);
-            }
-            case 1 -> addZipSectionButton(x, headerY, "screen.worldarchive.settings.back", 0);
-            default -> throw new IllegalStateException("Unknown Zip settings section: " + section);
-        }
-    }
-
-    private void addZipEnabledCheckbox(int x, int y, int width) {
-        addCheckbox("screen.worldarchive.settings.zip_enabled", draft.zipEnabled(), x, y, width, enabled -> {
-            draft.setZipEnabled(enabled);
-            requestHealthProbe();
-        });
-    }
-
-    private void addZipDestinationRow(int x, int y, int contentWidth) {
-        EditBox destination = addTextRow(
-                "screen.worldarchive.settings.archive_folder",
-                draft.zipDestination(),
-                SettingsField.ZIP_DESTINATION,
-                x,
-                y,
-                contentWidth - 68,
-                2048,
-                value -> {
-                    draft.setZipDestination(value);
-                    requestHealthProbe();
-                });
-        destination.setHint(Component.translatable("screen.worldarchive.settings.path_hint"));
-        zipBrowseButton = Button.builder(
-                        Component.translatable("screen.worldarchive.settings.browse"),
-                        ignored -> chooseFolder(
-                                "screen.worldarchive.settings.zip_folder_title",
-                                () -> draft.zipDestination(),
-                                value -> draft.setZipDestination(value)))
-                .bounds(x + contentWidth - 64, y, 64, 20)
-                .build();
-        zipBrowseButton.active = !controlsLocked();
-        addRenderableWidget(zipBrowseButton);
-    }
-
-    private void addZipSectionButton(int x, int y, String key, int section) {
-        Button button = Button.builder(
-                        Component.translatable(key),
-                        ignored -> {
-                            zipSection = section;
-                            rebuildWidgets();
-                        })
-                .bounds(x, y, 64, 20)
-                .build();
-        button.active = !controlsLocked();
-        addRenderableWidget(button);
-    }
-
-    private void addWorldsPage(int x, int contentWidth) {
-        worldsPage.add(x, contentWidth, layout.worldPageSize());
-    }
-
-    SettingsDraft draft() {
-        return draft;
-    }
-
-    SettingsValidation validation() {
-        return validation;
     }
 
     Font settingsFont() {
         return font;
     }
 
-    void addSettingsButton(Button button) {
-        addRenderableWidget(button);
-    }
-
-    void addSettingsText(StringWidget text) {
+    <T extends Renderable> void addText(T text) {
         addRenderableOnly(text);
     }
 
-    void addSettingsText(MultiLineTextWidget text) {
-        addRenderableOnly(text);
-    }
-
-    /** The selected world's own ZIP Browse button, usable only while that world uses its own folder. */
-    void setWorldZipBrowseButton(Button button, boolean overrideEnabled) {
-        worldZipBrowseButton = button;
-        worldZipBrowseEnabled = overrideEnabled;
-        addRenderableWidget(button);
-        refreshControls();
-    }
-
-    void clearWorldStatus() {
-        transientStatus = Component.empty();
-    }
-
-    void rebuildWorldWidgets() {
+    void rebuild() {
         rebuildWidgets();
     }
 
     private void addFooter(int x, int contentWidth) {
-        statusWidget = new MultiLineTextWidget(
-                        x,
-                        layout.statusY(),
-                        SettingsStatusPresenter.status(statusState()).visible(),
-                        font)
+        statusWidget = new MultiLineTextWidget(x, statusY, currentStatus().visible(), font)
                 .setMaxWidth(contentWidth)
                 .setMaxRows(2);
         updateStatusWidget();
         addRenderableOnly(statusWidget);
 
         int buttonWidth = Math.min(96, (contentWidth - 8) / 3);
-        int totalWidth = buttonWidth * 3 + 8;
-        int buttonX = x + (contentWidth - totalWidth) / 2;
-        Button defaults = Button.builder(
-                        Component.translatable("screen.worldarchive.settings.defaults"),
-                        ignored -> restoreDefaults())
-                .bounds(buttonX, layout.buttonsY(), buttonWidth, 20)
-                .build();
-        defaults.active = !controlsLocked();
-        addRenderableWidget(defaults);
-        Button cancel = Button.builder(
-                        Component.translatable("gui.cancel"),
-                        ignored -> onClose())
-                .bounds(buttonX + buttonWidth + 4, layout.buttonsY(), buttonWidth, 20)
-                .build();
-        cancel.active = pendingWrite == null;
-        addRenderableWidget(cancel);
-        saveButton = Button.builder(
-                        Component.translatable("screen.worldarchive.settings.save"),
-                        ignored -> save())
-                .bounds(buttonX + (buttonWidth + 4) * 2, layout.buttonsY(), buttonWidth, 20)
-                .build();
-        saveButton.active = canSave();
-        addRenderableWidget(saveButton);
+        int buttonX = x + (contentWidth - buttonWidth * 3 - 8) / 2;
+        addButton(Component.translatable("screen.worldarchive.settings.defaults"),
+                buttonX, buttonsY, buttonWidth, !controlsLocked(), this::restoreDefaults);
+        addButton(Component.translatable("gui.cancel"),
+                buttonX + buttonWidth + 4, buttonsY, buttonWidth, pendingWrite == null, this::onClose);
+        saveButton = addButton(Component.translatable("screen.worldarchive.settings.save"),
+                buttonX + (buttonWidth + 4) * 2, buttonsY, buttonWidth, canSave(), this::save);
     }
 
-    Checkbox addCheckbox(
-            String translationKey,
-            boolean selected,
-            int x,
-            int y,
-            int width,
-            Consumer<Boolean> responder) {
-        return addCheckbox(
-                Component.translatable(translationKey),
-                selected,
-                x,
-                y,
-                width,
-                responder);
-    }
-
-    Checkbox addCheckbox(
-            Component label,
-            boolean selected,
-            int x,
-            int y,
-            int width,
-            Consumer<Boolean> responder) {
-        Checkbox checkbox = SettingsWidgets.checkbox(
-                font,
-                label,
-                selected,
-                x,
-                y,
-                width,
-                !controlsLocked(),
-                value -> {
+    Checkbox addCheckbox(String key, boolean selected, int x, int y, int width, Consumer<Boolean> responder) {
+        Checkbox checkbox = Checkbox.builder(Component.translatable(key), font)
+                .pos(x, y)
+                .maxWidth(width)
+                .selected(selected)
+                .onValueChange((_, value) -> {
                     responder.accept(value);
                     refreshValidation();
-                });
-        addRenderableWidget(checkbox);
-        return checkbox;
+                })
+                .build();
+        checkbox.active = !controlsLocked();
+        return addRenderableWidget(checkbox);
     }
 
-    /** Manual, World exit and Scheduled for one destination, then the minutes between scheduled backups. */
     private void addTriggerRow(int x, int y, int width, DestinationType destination) {
         boolean stacked = width < 300;
         int itemWidth = width / (stacked ? 2 : 4);
         int secondRowY = stacked ? y + 22 : y;
-        addTriggerCheckbox("screen.worldarchive.settings.manual", destination, BackupTrigger.MANUAL,
-                x, y, itemWidth);
-        addTriggerCheckbox("screen.worldarchive.settings.world_exit", destination, BackupTrigger.WORLD_EXIT,
+        addTriggerCheckbox("manual", destination, BackupTrigger.MANUAL, x, y, itemWidth);
+        addTriggerCheckbox("world_exit", destination, BackupTrigger.WORLD_EXIT,
                 x + itemWidth, y, stacked ? width - itemWidth : itemWidth);
-        Checkbox scheduledCheckbox = addTriggerCheckbox(
-                "screen.worldarchive.settings.scheduled", destination, BackupTrigger.SCHEDULED,
-                stacked ? x : x + itemWidth * 2, secondRowY, itemWidth);
-        scheduledCheckbox.setTooltip(Tooltip.create(Component.translatable(
-                "screen.worldarchive.settings.schedule_interval_tooltip")));
-        Component intervalLabel = Component.translatable("screen.worldarchive.settings.schedule_interval");
+        addTriggerCheckbox("scheduled", destination, BackupTrigger.SCHEDULED,
+                stacked ? x : x + itemWidth * 2, secondRowY, itemWidth)
+                .setTooltip(Tooltip.create(Component.translatable(
+                        "screen.worldarchive.settings.schedule_interval_tooltip")));
         EditBox interval = new EditBox(
                 font,
                 stacked ? x + itemWidth : x + itemWidth * 3,
                 secondRowY,
                 stacked ? width - itemWidth : width - itemWidth * 3,
                 20,
-                intervalLabel);
+                Component.translatable("screen.worldarchive.settings.schedule_interval"));
         interval.setMaxLength(5);
-        interval.setValue(draft.scheduleInterval());
+        interval.setValue(draft.scheduleInterval);
         interval.setHint(Component.translatable("screen.worldarchive.settings.minutes_hint"));
-        interval.setResponder(updated -> {
-            draft.setScheduleInterval(updated);
-            refreshValidation();
-        });
-        interval.active = !controlsLocked();
-        validatedFields.put(SettingsField.SCHEDULE_INTERVAL, interval);
-        addRenderableWidget(interval);
+        addValidatedField(SettingsField.SCHEDULE_INTERVAL, interval, value -> draft.scheduleInterval = value);
     }
 
     private Checkbox addTriggerCheckbox(
-            String translationKey,
-            DestinationType destination,
-            BackupTrigger trigger,
-            int x,
-            int y,
-            int width) {
-        return addCheckbox(translationKey, draft.trigger(destination, trigger), x, y, width,
+            String key, DestinationType destination, BackupTrigger trigger, int x, int y, int width) {
+        return addCheckbox("screen.worldarchive.settings." + key, draft.trigger(destination, trigger), x, y, width,
                 enabled -> draft.setTrigger(destination, trigger, enabled));
     }
 
+    private void addValidatedField(SettingsField field, EditBox box, Consumer<String> responder) {
+        box.setResponder(updated -> {
+            responder.accept(updated);
+            refreshValidation();
+        });
+        box.active = !controlsLocked();
+        validatedFields.put(field, box);
+        addRenderableWidget(box);
+    }
+
     EditBox addTextRow(
-            String labelKey,
-            String value,
-            SettingsField field,
-            int x,
-            int y,
-            int width,
-            int maximumLength,
+            String labelKey, String value, SettingsField field, int x, int y, int width, int maximumLength,
             Consumer<String> responder) {
         int labelWidth = Math.min(112, width / 3);
         Component label = Component.translatable(labelKey);
         addRenderableOnly(new StringWidget(x, y, labelWidth - 4, 20, label, font));
-        EditBox editBox = new EditBox(
-                font,
-                x + labelWidth,
-                y,
-                width - labelWidth,
-                20,
-                label);
-        editBox.setMaxLength(maximumLength);
-        editBox.setValue(value);
-        editBox.setResponder(updated -> {
-            responder.accept(updated);
-            refreshValidation();
-        });
-        editBox.active = !controlsLocked();
-        validatedFields.put(field, editBox);
-        addRenderableWidget(editBox);
-        return editBox;
+        EditBox box = new EditBox(font, x + labelWidth, y, width - labelWidth, 20, label);
+        box.setMaxLength(maximumLength);
+        box.setValue(value);
+        addValidatedField(field, box, responder);
+        return box;
     }
 
-    void chooseWorldZipFolder(WorldId worldId) {
-        chooseFolder(
-                "screen.worldarchive.settings.zip_folder_title",
-                () -> draft.worldZipDestination(worldId),
-                value -> draft.setWorldZipDestination(worldId, value));
+    // A path field with its Browse button; a folder that is not usable is shown greyed out.
+    EditBox addFolderRow(
+            String labelKey, SettingsField field, int x, int y, int width, int browseWidth, boolean usable,
+            Supplier<String> value, Consumer<String> setter) {
+        int maximumLength = field == SettingsField.WORLD_ZIP_DESTINATION ? 1024 : 2048;
+        EditBox box = addTextRow(labelKey, value.get(), field, x, y, width - browseWidth - 4, maximumLength, setter);
+        box.active = usable && !controlsLocked();
+        String title = field == SettingsField.GIT_REPOSITORY ? "git_folder_title" : "zip_folder_title";
+        Button browse = addButton(Component.translatable("screen.worldarchive.settings.browse"),
+                x + width - browseWidth, y, browseWidth, usable && !controlsLocked(),
+                () -> chooseFolder("screen.worldarchive.settings." + title, value, setter));
+        if (usable) {
+            browseButtons.add(browse);
+        }
+        return box;
     }
 
-    /**
-     * Opens the platform folder picker. The fields are locked while it is open, so a typed
-     * change cannot race the choice; the setter reads the draft when the choice arrives.
-     */
+    // The fields are locked while the picker is open, so a typed change cannot race the choice.
     private void chooseFolder(String titleKey, Supplier<String> currentValue, Consumer<String> setter) {
         if (controlsLocked()) {
             return;
         }
         CompletableFuture<FolderSelectionResult> request = ClientSettingsAccess.pickFolder(
                 Component.translatable(titleKey).getString(),
-                SettingsPaths.parseAbsolute(currentValue.get()));
+                SettingsDraft.parseAbsolute(currentValue.get()));
         pendingFolder = request;
         transientStatus = Component.translatable("screen.worldarchive.settings.folder_picker_opening");
         request.whenComplete((result, failure) -> minecraft.execute(() -> {
@@ -717,7 +470,7 @@ public final class WorldArchiveSettingsScreen extends Screen {
                 requestHealthProbe();
                 yield Component.empty();
             }
-            case FolderSelectionResult.Cancelled ignored -> Component.empty();
+            case FolderSelectionResult.Cancelled _ -> Component.empty();
             case FolderSelectionResult.Failed failed -> Component.literal(failed.message());
         };
         refreshValidation();
@@ -727,8 +480,7 @@ public final class WorldArchiveSettingsScreen extends Screen {
     private void restoreDefaults() {
         draft = draft.withDefaults();
         healthSnapshot = SettingsHealthSnapshot.unchecked(draft.probeRequest());
-        transientStatus = Component.translatable(
-                "screen.worldarchive.settings.defaults_restored");
+        transientStatus = Component.translatable("screen.worldarchive.settings.defaults_restored");
         refreshValidation();
         requestHealthProbe();
         rebuildWidgets();
@@ -743,7 +495,7 @@ public final class WorldArchiveSettingsScreen extends Screen {
         pendingWrite = request;
         transientStatus = Component.translatable("screen.worldarchive.settings.saving");
         rebuildWidgets();
-        request.whenComplete((saved, failure) -> minecraft.execute(() -> {
+        request.whenComplete((_, failure) -> minecraft.execute(() -> {
             if (pendingWrite != request || closing) {
                 return;
             }
@@ -782,15 +534,16 @@ public final class WorldArchiveSettingsScreen extends Screen {
         refreshControls();
     }
 
-    /** Shows the unchecked footer at once and probes after a short pause; a newer probe replaces an older one. */
-    void requestHealthProbe() {
+    private void requestHealthProbe() {
         if (loading || closing || unreadable != null) {
             return;
         }
         CompletableFuture<SettingsHealthSnapshot> previous = pendingHealth;
         pendingHealth = null;
-        cancel(previous);
-        SettingsProbeRequest request = draft.probeRequest();
+        if (previous != null) {
+            previous.cancel(true);
+        }
+        SettingsHealthProbe.Request request = draft.probeRequest();
         healthSnapshot = SettingsHealthSnapshot.unchecked(request);
         CompletableFuture<SettingsHealthSnapshot> probe = ClientSettingsAccess.probeHealth(healthProbe, request);
         pendingHealth = probe;
@@ -810,90 +563,76 @@ public final class WorldArchiveSettingsScreen extends Screen {
     }
 
     private void applyValidationState() {
-        WorldId selectedWorld = worldsPage.selectedWorld();
-        for (Map.Entry<SettingsField, EditBox> entry : validatedFields.entrySet()) {
-            Optional<String> issue = isWorldField(entry.getKey())
-                    ? Optional.ofNullable(selectedWorld).flatMap(world -> validation.issue(world, entry.getKey()))
-                    : validation.issue(entry.getKey());
-            entry.getValue().setTextColor(issue.isPresent() ? ERROR_TEXT_COLOR : FIELD_TEXT_COLOR);
-            entry.getValue().setTooltip(issue
+        validatedFields.forEach((field, box) -> {
+            boolean worldField =
+                    field == SettingsField.WORLD_REMOTE_URL || field == SettingsField.WORLD_ZIP_DESTINATION;
+            Optional<String> issue = worldField
+                    ? validation.issue(worldsPage.selectedWorld(), field)
+                    : validation.issue(field);
+            box.setTextColor(issue.isPresent() ? ERROR_TEXT_COLOR : FIELD_TEXT_COLOR);
+            box.setTooltip(issue
                     .map(message -> Tooltip.create(Component.literal(message)))
-                    .orElseGet(() -> SettingsStatusPresenter.defaultTooltip(entry.getKey())));
-        }
+                    .orElseGet(() -> SettingsStatusPresenter.defaultTooltip(field)));
+        });
         worldsPage.refreshWorldMarks();
         refreshControls();
-    }
-
-    private static boolean isWorldField(SettingsField field) {
-        return field == SettingsField.WORLD_REMOTE_URL || field == SettingsField.WORLD_ZIP_DESTINATION;
     }
 
     private void refreshControls() {
         if (saveButton != null) {
             saveButton.active = canSave();
         }
-        if (gitBrowseButton != null) {
-            gitBrowseButton.active = !controlsLocked();
-        }
-        if (zipBrowseButton != null) {
-            zipBrowseButton.active = !controlsLocked();
-        }
-        if (worldZipBrowseButton != null) {
-            worldZipBrowseButton.active = worldZipBrowseEnabled && !controlsLocked();
-        }
+        browseButtons.forEach(button -> button.active = !controlsLocked());
         if (statusWidget != null && unreadable == null) {
             updateStatusWidget();
         }
     }
 
     private void updateStatusWidget() {
-        SettingsStatusPresenter.Status status = SettingsStatusPresenter.status(statusState());
+        SettingsStatusPresenter.Status status = currentStatus();
         statusWidget.setMessage(status.visible());
         statusWidget.setTooltip(status.detail().getString().equals(status.visible().getString())
                 ? null
                 : Tooltip.create(status.detail()));
     }
 
+    private SettingsStatusPresenter.Status currentStatus() {
+        return SettingsStatusPresenter.status(page, busyKey(), transientStatus, validation, healthSnapshot,
+                draft.base().worlds().size(), settings.notices());
+    }
+
+    private Optional<String> busyKey() {
+        if (loading) {
+            return Optional.of("screen.worldarchive.settings.loading");
+        }
+        if (pendingWrite != null) {
+            return Optional.of("screen.worldarchive.settings.saving");
+        }
+        if (pendingValidation != null) {
+            return Optional.of("screen.worldarchive.settings.validating");
+        }
+        return pendingHealth != null
+                ? Optional.of("screen.worldarchive.settings.health_checking")
+                : Optional.empty();
+    }
+
     boolean controlsLocked() {
         return loading || pendingWrite != null || pendingFolder != null || unreadable != null;
     }
 
-    /** Health is only a warning: an offline or unwritable folder does not stop a save. */
+    // Health is only a warning: an offline or unwritable folder does not stop a save.
     private boolean canSave() {
         return validation.isValid() && !controlsLocked() && pendingValidation == null;
     }
 
-    private SettingsStatusPresenter.State statusState() {
-        return new SettingsStatusPresenter.State(
-                page,
-                loading,
-                pendingWrite != null,
-                pendingValidation != null,
-                pendingHealth != null,
-                transientStatus,
-                validation,
-                healthSnapshot,
-                draft.base().worlds().size(),
-                settings.notices());
-    }
-
-    /** Each field is cleared before its request is cancelled, so the request's callback sees itself as stale. */
+    // Each field is cleared before its request is cancelled, so the request's callback sees itself as stale.
     private void cancelAsyncRequests() {
-        CompletableFuture<?> health = pendingHealth;
-        CompletableFuture<?> validationRequest = pendingValidation;
-        CompletableFuture<?> folder = pendingFolder;
+        List<CompletableFuture<?>> requests = Stream.<CompletableFuture<?>>of(
+                pendingHealth, pendingValidation, pendingFolder).filter(Objects::nonNull).toList();
         pendingHealth = null;
         pendingValidation = null;
         pendingFolder = null;
-        cancel(health);
-        cancel(validationRequest);
-        cancel(folder);
-    }
-
-    private static void cancel(CompletableFuture<?> request) {
-        if (request != null) {
-            request.cancel(true);
-        }
+        requests.forEach(request -> request.cancel(true));
     }
 
     private void rebuildIfShown() {
@@ -922,7 +661,7 @@ public final class WorldArchiveSettingsScreen extends Screen {
     public Component getNarrationMessage() {
         Component status = unreadable != null
                 ? SettingsStatusPresenter.unreadable(unreadable)
-                : SettingsStatusPresenter.status(statusState()).visible();
+                : currentStatus().visible();
         return title.copy().append(". ").append(status);
     }
 }

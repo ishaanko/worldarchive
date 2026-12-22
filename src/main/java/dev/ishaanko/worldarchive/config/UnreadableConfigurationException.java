@@ -4,10 +4,7 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Objects;
 
-/**
- * The settings file exists but cannot be read or understood. Nothing is written over such a
- * file; resetting the settings keeps it under a new name. The cause says what is wrong.
- */
+// Nothing writes over such a file; a reset keeps it under a new name.
 public final class UnreadableConfigurationException extends IOException {
     private final Path file;
 

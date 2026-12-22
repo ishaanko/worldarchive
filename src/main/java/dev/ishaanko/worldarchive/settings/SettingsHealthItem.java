@@ -1,23 +1,27 @@
 package dev.ishaanko.worldarchive.settings;
 
-import java.util.Objects;
+public record SettingsHealthItem(Status status, String message) {
+    public static final SettingsHealthItem UNCHECKED = new SettingsHealthItem(Status.UNCHECKED, "not checked");
+    public static final SettingsHealthItem DISABLED = new SettingsHealthItem(Status.DISABLED, "disabled");
+    public static final SettingsHealthItem UNCONFIGURED =
+            new SettingsHealthItem(Status.UNCONFIGURED, "not configured");
 
-/** The state of one tool or folder in the settings footer, with a short message for its tooltip. */
-public record SettingsHealthItem(SettingsHealthStatus status, String message) {
-    public SettingsHealthItem {
-        Objects.requireNonNull(status, "status");
-        Objects.requireNonNull(message, "message");
-    }
+    public enum Status {
+        HEALTHY("Ready"),
+        DISABLED("Disabled"),
+        UNCHECKED("Checking"),
+        UNCONFIGURED("Not Configured"),
+        TOOL_MISSING("Missing"),
+        UNAVAILABLE("Unavailable");
 
-    public static SettingsHealthItem unchecked() {
-        return new SettingsHealthItem(SettingsHealthStatus.UNCHECKED, "not checked");
-    }
+        private final String label;
 
-    public static SettingsHealthItem disabled() {
-        return new SettingsHealthItem(SettingsHealthStatus.DISABLED, "disabled");
-    }
+        Status(String label) {
+            this.label = label;
+        }
 
-    public static SettingsHealthItem unconfigured() {
-        return new SettingsHealthItem(SettingsHealthStatus.UNCONFIGURED, "not configured");
+        String label() {
+            return label;
+        }
     }
 }

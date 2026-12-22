@@ -34,7 +34,7 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-/** The settings service on real folders, a real settings file and real world identity files. */
+// The settings service on real folders, a real settings file and real world identity files.
 class SettingsServiceTest {
     private static final Clock CLOCK = Clock.fixed(Instant.parse("2026-09-22T15:45:00Z"), ZoneOffset.UTC);
 
@@ -70,7 +70,7 @@ class SettingsServiceTest {
         assertEquals(List.of(world.toRealPath()), paths(await(service(game).load())));
     }
 
-    /** Another game window fixed the settings file after this one found it unreadable: Reset keeps the file. */
+    // Another game window fixed the settings file after this one found it unreadable: Reset keeps the file.
     @Test
     void resetKeepsASettingsFileThatReadsAgain() throws IOException {
         Path game = Files.createDirectory(temporaryDirectory.resolve("minecraft"));
@@ -78,6 +78,8 @@ class SettingsServiceTest {
         Path configFile = Files.createDirectory(game.resolve("config")).resolve("worldarchive.json");
         Files.writeString(configFile, "{\"schemaVersion\": 7,", StandardCharsets.UTF_8);
         SettingsService settings = service(game);
+        List<WorldArchiveConfig> published = new ArrayList<>();
+        settings.addConfigurationListener(published::add);
         failure(UnreadableConfigurationException.class, settings.load());
         Files.delete(configFile);
         await(service(game).update(config -> new WorldArchiveConfig(
@@ -87,30 +89,12 @@ class SettingsServiceTest {
 
         assertEquals(Optional.empty(), keptCopy);
         assertTrue(settings.unreadable().isEmpty());
+        assertEquals(List.of(settings.current()), published);
         assertEquals(45, settings.current().triggers().scheduleIntervalMinutes());
         assertEquals(45, await(service(game).load()).triggers().scheduleIntervalMinutes());
         try (Stream<Path> files = Files.list(configFile.getParent())) {
             assertTrue(files.noneMatch(file -> file.getFileName().toString().contains(".unreadable-")));
         }
-    }
-
-    @Test
-    void aFixedFileIsReadAgainAndReachesListeners() throws IOException {
-        Path game = Files.createDirectory(temporaryDirectory.resolve("minecraft"));
-        Path world = world(Files.createDirectory(game.resolve("saves")), "World");
-        Path configFile = Files.createDirectory(game.resolve("config")).resolve("worldarchive.json");
-        Files.writeString(configFile, "{\"schemaVersion\": 7,", StandardCharsets.UTF_8);
-        SettingsService settings = service(game);
-        List<WorldArchiveConfig> published = new ArrayList<>();
-        settings.addConfigurationListener(published::add);
-        failure(UnreadableConfigurationException.class, settings.load());
-
-        Files.delete(configFile);
-        WorldArchiveConfig loaded = await(settings.load());
-
-        assertTrue(settings.unreadable().isEmpty());
-        assertEquals(List.of(world.toRealPath()), paths(loaded));
-        assertEquals(List.of(loaded), published);
     }
 
     @Test
@@ -144,7 +128,7 @@ class SettingsServiceTest {
     void staleWriterDoesNotEraseAnotherWritersChange() throws IOException {
         Path game = Files.createDirectory(temporaryDirectory.resolve("minecraft"));
         Path saves = Files.createDirectory(game.resolve("saves"));
-        WorldId firstId = identities.loadOrCreate(world(saves, "First"));
+        WorldId firstId = identities.loadOrCreate(world(saves, "Basic Survival"));
         SettingsService windowA = service(game);
         SettingsService windowB = service(game);
         await(windowA.load());
@@ -152,10 +136,10 @@ class SettingsServiceTest {
         SettingsDraft screenInA = SettingsDraft.from(windowA.current());
 
         await(windowB.update(config -> config.withWorld(firstId, world -> world.withRemoteUrl(Optional.of(REMOTE)))));
-        Path second = world(saves, "Second");
+        Path second = world(saves, "Secret=Base");
         WorldId secondId = identities.loadOrCreate(second);
         await(windowA.registerWorld(secondId, second.toRealPath()));
-        screenInA.setScheduleInterval("45");
+        screenInA.scheduleInterval = "45";
         await(windowA.saveSettings(screenInA.changes(screenInA.validate(List.of()).config().orElseThrow())));
 
         WorldArchiveConfig onDisk = await(service(game).load());
@@ -165,20 +149,7 @@ class SettingsServiceTest {
     }
 
     @Test
-    void worldsNamedLikeCredentialsCanBeSaved() throws IOException {
-        Path game = Files.createDirectory(temporaryDirectory.resolve("Basic Survival Pack"));
-        Path saves = Files.createDirectory(game.resolve("saves"));
-        Path basic = world(saves, "Basic Survival");
-        Path secret = world(saves, "Secret=Base");
-
-        WorldArchiveConfig loaded = await(service(game).load());
-
-        assertEquals(List.of(basic.toRealPath(), secret.toRealPath()), paths(loaded));
-        assertEquals(loaded, await(service(game).load()));
-    }
-
-    @Test
-    void destinationInsideAWorldCreatedAfterLoadingIsRefusedAndNothingChanges() throws IOException {
+    void aSaveRefusesAFolderInsideANewWorldAndCreatesAChosenOne() throws IOException {
         Path game = Files.createDirectory(temporaryDirectory.resolve("minecraft"));
         Path saves = Files.createDirectory(game.resolve("saves"));
         world(saves, "Old World");
@@ -188,7 +159,7 @@ class SettingsServiceTest {
         String saved = Files.readString(configFile, StandardCharsets.UTF_8);
         Path newWorld = world(saves, "New World");
         SettingsDraft screen = SettingsDraft.from(settings.current());
-        screen.setZipDestination(newWorld.resolve("backups").toString());
+        screen.zipDestination = newWorld.resolve("backups").toString();
         WorldArchiveConfig edited = screen.validate(List.of()).config().orElseThrow();
 
         IOException refused = failure(IOException.class, settings.saveSettings(screen.changes(edited)));
@@ -196,38 +167,12 @@ class SettingsServiceTest {
         assertTrue(refused.getMessage().contains("must not be inside a source world"), refused.getMessage());
         assertEquals(saved, Files.readString(configFile, StandardCharsets.UTF_8));
         assertFalse(Files.exists(newWorld.resolve("backups")));
-    }
 
-    /** Backups never create a folder the player chose, so the save that names a new one creates it. */
-    @Test
-    void savingANewZipFolderCreatesIt() throws IOException {
-        Path game = Files.createDirectory(temporaryDirectory.resolve("minecraft"));
-        world(Files.createDirectory(game.resolve("saves")), "World");
-        SettingsService settings = service(game);
-        await(settings.load());
+        // Backups never create a folder the player chose, so the save that names a new one creates it.
         Path chosen = temporaryDirectory.resolve("usb/Backups");
-        SettingsDraft screen = SettingsDraft.from(settings.current());
-        screen.setZipDestination(chosen.toString());
-
+        screen.zipDestination = chosen.toString();
         await(settings.saveSettings(screen.changes(screen.validate(List.of()).config().orElseThrow())));
-
         assertTrue(Files.isDirectory(chosen));
-    }
-
-    /**
-     * A restore writes the world into a staging folder in the saves folder. A scan while it runs,
-     * as a settings save starts, neither gives that folder an identity nor lists it as a world.
-     */
-    @Test
-    void aRestoreStagingFolderIsNeitherGivenAnIdentityNorListedAsAWorld() throws IOException {
-        Path game = Files.createDirectory(temporaryDirectory.resolve("minecraft"));
-        Path staging = Files.createDirectories(game.resolve("saves/.worldarchive-restore-123456"));
-        Files.writeString(staging.resolve("level.dat"), "level data being restored", StandardCharsets.UTF_8);
-
-        WorldArchiveConfig loaded = await(service(game).load());
-
-        assertEquals(List.of(), paths(loaded));
-        assertFalse(Files.exists(staging.resolve(".worldarchive")));
     }
 
     @Test

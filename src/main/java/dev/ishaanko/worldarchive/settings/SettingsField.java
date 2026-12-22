@@ -1,6 +1,5 @@
 package dev.ishaanko.worldarchive.settings;
 
-/** Stable identifiers for settings validation and user-interface feedback. */
 public enum SettingsField {
     DESTINATIONS,
     SCHEDULE_INTERVAL,
