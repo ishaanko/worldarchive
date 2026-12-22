@@ -10,33 +10,14 @@ import dev.ishaanko.worldarchive.model.SafeText;
 import dev.ishaanko.worldarchive.model.SyncStatus;
 import dev.ishaanko.worldarchive.model.VerificationStatus;
 import java.util.List;
-import java.util.Objects;
 import java.util.function.Function;
 
-/**
- * What a create, sync or verify of one backup did, for the operation screen: the overall status,
- * a headline, and one line per copy that the operation touched. Restores and deletes have their
- * own summaries: the restore screen names the new world, and {@link DeleteBatchSummary} counts
- * deleted backups.
- */
 public record BackupOutcomeSummary(
         BackupStatus status,
         String headline,
         List<String> lines) {
-    /** Keeps one long destination message from pushing the other lines off the screen. */
     private static final int MAXIMUM_DETAIL_LENGTH = 160;
 
-    public BackupOutcomeSummary {
-        Objects.requireNonNull(status, "status");
-        Objects.requireNonNull(headline, "headline");
-        lines = List.copyOf(lines);
-    }
-
-    /**
-     * Summarizes the result of a create, sync or verify.
-     *
-     * @throws IllegalArgumentException for a restore, a delete or a conversion
-     */
     public static BackupOutcomeSummary from(BackupOperation operation, BackupResult result) {
         return switch (operation) {
             case CREATE -> creation(result);
@@ -88,7 +69,6 @@ public record BackupOutcomeSummary(
                 lines(copies, destination -> verificationPhrase(destination.verificationStatus())));
     }
 
-    /** One line per destination, such as {@code GIT: sync failed · The remote refused}. */
     private static List<String> lines(
             List<DestinationResult> destinations, Function<DestinationResult, String> phrase) {
         return destinations.stream()

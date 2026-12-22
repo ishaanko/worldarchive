@@ -33,50 +33,28 @@ import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.UnaryOperator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/**
- * The catalog in one JSON file. Reads take no lock: every change publishes a whole new file with
- * an atomic rename, so a reader sees the catalog as it was before or after a change. A change
- * holds the file's lock across threads and processes from its read to its write.
- *
- * <p>A file that cannot be decoded is moved aside to {@code catalog.json.corrupt-<UTC time>} and
- * the catalog starts over with every record that still reads in it; the start-up rebuild then
- * lists the backups on disk again. A file from a newer version of WorldArchive is refused
- * instead, so this version never drops what it cannot read.</p>
- */
+// Reads take no lock: every change publishes a whole new file by atomic rename.
 public final class FileBackupCatalog implements BackupCatalog {
     public static final int CURRENT_SCHEMA_VERSION = 3;
-
-    /** 0.1.0 wrote schema 2; schema 3 added imported artifacts. */
+    // 0.1.0 wrote schema 2; schema 3 added imported artifacts.
     private static final int OLDEST_SCHEMA_VERSION = 2;
-
-    private static final Gson GSON = new GsonBuilder()
-            .setPrettyPrinting()
-            .disableHtmlEscaping()
-            .create();
-
+    private static final Gson GSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
     private static final Comparator<BackupRecord> NEWEST_FIRST = Comparator
             .comparing((BackupRecord record) -> record.manifest().createdAt())
             .reversed()
             .thenComparing(record -> record.manifest().backupId(), Comparator.reverseOrder());
-
-    /** The catalog grows with every backup, so it gets a ceiling well above generic metadata. */
     private static final int MAXIMUM_CATALOG_BYTES = 256 * 1_024 * 1_024;
-
-    private static final JsonFields<DamagedFileException> FIELDS = new JsonFields<>(DamagedFileException::new);
-
+    private static final JsonFields<DamagedFiles.Damaged> FIELDS = new JsonFields<>(DamagedFiles.Damaged::new);
     private static final Logger LOGGER = LoggerFactory.getLogger("WorldArchive");
 
     private final Path file;
-
     private final LockedFile lock;
-
     private final AtomicBoolean lostRecords = new AtomicBoolean();
 
     public FileBackupCatalog(Path file) {
@@ -86,7 +64,6 @@ public final class FileBackupCatalog implements BackupCatalog {
 
     @Override
     public void add(BackupRecord record) throws IOException {
-        Objects.requireNonNull(record, "record");
         lock.withLock(() -> {
             Map<BackupId, BackupRecord> records = readForChange();
             BackupId backupId = record.manifest().backupId();
@@ -105,7 +82,6 @@ public final class FileBackupCatalog implements BackupCatalog {
 
     @Override
     public Optional<BackupRecord> find(BackupId backupId) throws IOException {
-        Objects.requireNonNull(backupId, "backupId");
         return Optional.ofNullable(read().get(backupId));
     }
 
@@ -116,7 +92,6 @@ public final class FileBackupCatalog implements BackupCatalog {
 
     @Override
     public List<BackupRecord> list(WorldId worldId) throws IOException {
-        Objects.requireNonNull(worldId, "worldId");
         return sorted(read().values().stream()
                 .filter(record -> record.manifest().worldId().equals(worldId))
                 .toList());
@@ -130,17 +105,15 @@ public final class FileBackupCatalog implements BackupCatalog {
     @Override
     public Map<BackupId, Optional<BackupRecord>> updateAll(
             Map<BackupId, UnaryOperator<Optional<BackupRecord>>> changes) throws IOException {
-        Map<BackupId, UnaryOperator<Optional<BackupRecord>>> requested =
-                new LinkedHashMap<>(Objects.requireNonNull(changes, "changes"));
+        Map<BackupId, UnaryOperator<Optional<BackupRecord>>> requested = new LinkedHashMap<>(changes);
         return lock.withLock(() -> {
             Map<BackupId, BackupRecord> records = readForChange();
             Map<BackupId, Optional<BackupRecord>> results = new LinkedHashMap<>();
             boolean changed = false;
-            for (Map.Entry<BackupId, UnaryOperator<Optional<BackupRecord>>> change : requested.entrySet()) {
+            for (var change : requested.entrySet()) {
                 BackupId backupId = change.getKey();
                 Optional<BackupRecord> current = Optional.ofNullable(records.get(backupId));
-                Optional<BackupRecord> replacement = Objects.requireNonNull(
-                        change.getValue().apply(current), "A catalog change returned null");
+                Optional<BackupRecord> replacement = change.getValue().apply(current);
                 if (replacement.isPresent()) {
                     requireSameIdentity(backupId, current, replacement.get());
                     records.put(backupId, replacement.get());
@@ -157,21 +130,15 @@ public final class FileBackupCatalog implements BackupCatalog {
         });
     }
 
-    /**
-     * The record a finished backup adds over one already listed for it, such as when another game
-     * instance's rebuild listed a copy first. A copy listed only before is kept. For a copy both
-     * have, the backup's own outcome wins, except for what a sync or a verify of the listed copy
-     * found since.
-     */
+    // Another game instance's rebuild can list a copy before the backup that made it records itself.
     private static BackupRecord overlay(BackupRecord existing, BackupRecord added) {
         Map<DestinationType, DestinationResult> destinations = new EnumMap<>(DestinationType.class);
-        existing.result().destinations().forEach(destination -> destinations.put(destination.destination(), destination));
-        added.result().destinations().forEach(own -> destinations.merge(own.destination(), own, FileBackupCatalog::finished));
-        return new BackupRecord(added.manifest(), new BackupResult(added.manifest().backupId(),
-                added.manifest().worldId(), List.copyOf(destinations.values()), added.result().completedAt()));
+        existing.result().destinations().forEach(copy -> destinations.put(copy.destination(), copy));
+        added.result().destinations()
+                .forEach(own -> destinations.merge(own.destination(), own, FileBackupCatalog::finished));
+        return added.withDestinations(destinations.values(), added.result().completedAt());
     }
 
-    /** The backup's own outcome of a copy, with the upload and the check that the listed copy already has. */
     private static DestinationResult finished(DestinationResult listed, DestinationResult own) {
         if (!listed.isDurable() || !own.isDurable()) {
             return own;
@@ -185,43 +152,38 @@ public final class FileBackupCatalog implements BackupCatalog {
     }
 
     private static void requireSameIdentity(
-            BackupId backupId,
-            Optional<BackupRecord> current,
-            BackupRecord replacement) throws IOException {
-        boolean sameBackup = replacement.manifest().backupId().equals(backupId);
+            BackupId backupId, Optional<BackupRecord> current, BackupRecord replacement) throws IOException {
         boolean sameWorld = current.isEmpty()
                 || current.get().manifest().worldId().equals(replacement.manifest().worldId());
-        if (!sameBackup || !sameWorld) {
+        if (!replacement.manifest().backupId().equals(backupId) || !sameWorld) {
             throw new IOException("A catalog change must keep the backup and world IDs of " + backupId);
         }
     }
 
-    /** The records by ID, read without the lock; a damaged file is first moved aside under the lock. */
     private Map<BackupId, BackupRecord> read() throws IOException {
         try {
             return decode(DamagedFiles.read(file, MAXIMUM_CATALOG_BYTES));
-        } catch (DamagedFileException damaged) {
+        } catch (DamagedFiles.Damaged damaged) {
             return lock.withLock(this::readForChange);
         }
     }
 
-    /** The records by ID for a change, whose caller holds the lock; a damaged file is moved aside. */
+    // The caller holds the lock.
     private Map<BackupId, BackupRecord> readForChange() throws IOException {
         Optional<String> json;
         try {
             json = DamagedFiles.read(file, MAXIMUM_CATALOG_BYTES);
-        } catch (DamagedFileException notText) {
+        } catch (DamagedFiles.Damaged notText) {
             return startOver(new LinkedHashMap<>(), notText);
         }
         try {
             return decode(json);
-        } catch (DamagedFileException damaged) {
+        } catch (DamagedFiles.Damaged damaged) {
             return startOver(json.map(FileBackupCatalog::salvage).orElseGet(LinkedHashMap::new), damaged);
         }
     }
 
-    /** Moves the damaged file aside and starts over with the records that still read in it; the caller holds the lock. */
-    private Map<BackupId, BackupRecord> startOver(Map<BackupId, BackupRecord> salvaged, DamagedFileException damage)
+    private Map<BackupId, BackupRecord> startOver(Map<BackupId, BackupRecord> salvaged, DamagedFiles.Damaged damage)
             throws IOException {
         DamagedFiles.moveAside(file, damage);
         lostRecords.set(true);
@@ -232,11 +194,6 @@ public final class FileBackupCatalog implements BackupCatalog {
         return salvaged;
     }
 
-    /**
-     * The records of a damaged file that still decode. A record that does not decode is left out
-     * and the next one is read; damage to the JSON itself ends the reading, and the records before
-     * it are kept. A file of a schema this version does not read gives none.
-     */
     private static Map<BackupId, BackupRecord> salvage(String json) {
         Map<BackupId, BackupRecord> records = new LinkedHashMap<>();
         try (JsonReader reader = new JsonReader(new StringReader(json))) {
@@ -254,7 +211,6 @@ public final class FileBackupCatalog implements BackupCatalog {
                 }
             }
         } catch (IOException | RuntimeException damaged) {
-            // The rest of the file cannot be read; what was read before the damage is kept.
         }
         return records;
     }
@@ -269,8 +225,7 @@ public final class FileBackupCatalog implements BackupCatalog {
                     BackupRecord record = decodeRecord(encoded.getAsJsonObject(), schemaVersion);
                     records.putIfAbsent(record.manifest().backupId(), record);
                 }
-            } catch (DamagedFileException | RuntimeException unreadable) {
-                // This record is lost; the next one may still read.
+            } catch (DamagedFiles.Damaged | RuntimeException unreadable) {
             }
         }
         reader.endArray();
@@ -289,18 +244,18 @@ public final class FileBackupCatalog implements BackupCatalog {
                         + " WorldArchive (schema " + schemaVersion + "). Update WorldArchive to use it.");
             }
             if (schemaVersion < OLDEST_SCHEMA_VERSION) {
-                throw new DamagedFileException("The backup list has an unknown schema " + schemaVersion, null);
+                throw new DamagedFiles.Damaged("The backup list has an unknown schema " + schemaVersion, null);
             }
             for (JsonObject encoded : FIELDS.requiredObjects(root, "records")) {
                 BackupRecord record = decodeRecord(encoded, schemaVersion);
                 if (records.putIfAbsent(record.manifest().backupId(), record) != null) {
-                    throw new DamagedFileException(
+                    throw new DamagedFiles.Damaged(
                             "The backup list names backup " + record.manifest().backupId() + " twice", null);
                 }
             }
             return records;
         } catch (IllegalArgumentException invalid) {
-            throw new DamagedFileException("The backup list holds an invalid record", invalid);
+            throw new DamagedFiles.Damaged("The backup list holds an invalid record", invalid);
         }
     }
 
@@ -326,11 +281,11 @@ public final class FileBackupCatalog implements BackupCatalog {
         return encoded;
     }
 
-    /** Writes the derived status too, so the file stays readable by older versions. */
     private static JsonObject encodeResult(BackupResult result) {
         JsonObject encoded = new JsonObject();
         encoded.addProperty("backupId", result.backupId().toString());
         encoded.addProperty("worldId", result.worldId().toString());
+        // Derived and never read back, but older versions expect it.
         encoded.addProperty("status", result.status().name());
         encoded.addProperty("completedAt", result.completedAt().toString());
         JsonArray destinations = new JsonArray();
@@ -352,14 +307,13 @@ public final class FileBackupCatalog implements BackupCatalog {
         return encoded;
     }
 
-    private static BackupRecord decodeRecord(JsonObject encoded, int schemaVersion) throws DamagedFileException {
+    private static BackupRecord decodeRecord(JsonObject encoded, int schemaVersion) throws DamagedFiles.Damaged {
         BackupManifest manifest = BackupManifestJson.read(FIELDS.requiredObject(encoded, "manifest"), FIELDS);
         BackupResult result = decodeResult(FIELDS.requiredObject(encoded, "result"), schemaVersion);
         return new BackupRecord(manifest, result);
     }
 
-    /** The stored status is derived from the destinations, so it is written but never read. */
-    private static BackupResult decodeResult(JsonObject encoded, int schemaVersion) throws DamagedFileException {
+    private static BackupResult decodeResult(JsonObject encoded, int schemaVersion) throws DamagedFiles.Damaged {
         List<DestinationResult> destinations = new ArrayList<>();
         for (JsonObject destination : FIELDS.requiredObjects(encoded, "destinations")) {
             destinations.add(decodeDestination(destination, schemaVersion));
@@ -371,9 +325,8 @@ public final class FileBackupCatalog implements BackupCatalog {
                 FIELDS.requiredInstant(encoded, "completedAt"));
     }
 
-    /** Schema 2 predates imports, so every artifact it lists is WorldArchive's own. */
     private static DestinationResult decodeDestination(JsonObject encoded, int schemaVersion)
-            throws DamagedFileException {
+            throws DamagedFiles.Damaged {
         boolean imports = schemaVersion >= 3;
         return new DestinationResult(
                 FIELDS.requiredEnum(encoded, "destination", DestinationType.class),

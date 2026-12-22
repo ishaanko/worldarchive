@@ -1,9 +1,8 @@
 package dev.ishaanko.worldarchive.model;
 
-/** Byte progress emitted while the live world is copied into private staging. */
 @FunctionalInterface
 public interface CaptureProgressListener {
-    CaptureProgressListener NO_OP = (completedBytes, totalBytes) -> {
+    CaptureProgressListener NO_OP = (_, _) -> {
     };
 
     void onProgress(long completedBytes, long totalBytes);

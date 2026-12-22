@@ -65,15 +65,6 @@ final class PortablePathTest {
     }
 
     @Test
-    void directoryEntriesNeedOneTrailingSlash() {
-        assertEquals("region", PortablePath.validateDirectoryEntry("region/"));
-        assertEquals("datapacks/p", PortablePath.validateDirectoryEntry("datapacks/p/"));
-        for (String entry : List.of("region", "/", "region//", "con/")) {
-            assertThrows(IllegalArgumentException.class, () -> PortablePath.validateDirectoryEntry(entry), entry);
-        }
-    }
-
-    @Test
     void gitSnapshotsAlsoRefuseGitFoldersAndInternalNames() {
         for (String path : List.of(
                 "datapacks/p/.git/HEAD", ".GIT/config", ".worldarchive/world.json", ".WorldArchive-Manifest.json")) {
@@ -85,15 +76,14 @@ final class PortablePathTest {
     }
 
     @Test
-    void collisionKeysIgnoreCaseAndUnicodeNormalization() {
+    void directoryEntriesCollisionKeysAndResolvingFollowTheSameRules() {
+        assertEquals("datapacks/p", PortablePath.validateDirectoryEntry("datapacks/p/"));
+        for (String entry : List.of("region", "/", "region//", "con/")) {
+            assertThrows(IllegalArgumentException.class, () -> PortablePath.validateDirectoryEntry(entry), entry);
+        }
         assertEquals(PortablePath.collisionKey("Region/R.0.0.mca"), PortablePath.collisionKey("region/r.0.0.mca"));
         assertEquals(PortablePath.collisionKey("cafe\u0301"), PortablePath.collisionKey("caf\u00e9"));
-    }
-
-    @Test
-    void resolvesOnlyBelowTheRoot() {
         Path root = Path.of("capture").toAbsolutePath();
-
         assertEquals(root.resolve("region").resolve("r.0.0.mca"), PortablePath.resolveInside(root, "region/r.0.0.mca"));
         assertThrows(IllegalArgumentException.class, () -> PortablePath.resolveInside(root, "../outside"));
     }

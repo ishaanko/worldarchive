@@ -1,52 +1,35 @@
 package dev.ishaanko.worldarchive.ui.model;
 
 import dev.ishaanko.worldarchive.model.GameVersionStamp;
-import java.util.Objects;
 import java.util.Optional;
 
-/** What the restore screen says about the Minecraft version a backup was made with. */
-public record GameVersionNotice(GameVersionNoticeLevel level, String message) {
-    public GameVersionNotice {
-        Objects.requireNonNull(level, "level");
-        Objects.requireNonNull(message, "message");
-        if (message.isBlank()) {
-            throw new IllegalArgumentException("message must not be blank");
-        }
+public record GameVersionNotice(Level level, String message) {
+    public enum Level {
+        UNKNOWN,
+        MATCHED,
+        UPGRADE,
+        DOWNGRADE
     }
 
-    public static GameVersionNotice of(
-            Optional<GameVersionStamp> backup,
-            Optional<GameVersionStamp> running) {
-        Objects.requireNonNull(backup, "backup");
-        Objects.requireNonNull(running, "running");
+    public static GameVersionNotice of(Optional<GameVersionStamp> backup, Optional<GameVersionStamp> running) {
         if (backup.isEmpty()) {
             return new GameVersionNotice(
-                    GameVersionNoticeLevel.UNKNOWN,
-                    "Recorded before version tracking; its Minecraft version is unknown.");
+                    Level.UNKNOWN, "Recorded before version tracking; its Minecraft version is unknown.");
         }
         GameVersionStamp stamp = backup.get();
+        String made = "Made with Minecraft " + stamp.displayName();
         if (running.isEmpty()) {
-            return new GameVersionNotice(
-                    GameVersionNoticeLevel.UNKNOWN,
-                    "Made with Minecraft " + stamp.displayName() + ".");
+            return new GameVersionNotice(Level.UNKNOWN, made + ".");
         }
         GameVersionStamp current = running.get();
         if (stamp.isSameDataVersionAs(current)) {
-            return new GameVersionNotice(
-                    GameVersionNoticeLevel.MATCHED,
-                    "Made with Minecraft " + stamp.displayName() + ".");
+            return new GameVersionNotice(Level.MATCHED, made + ".");
         }
         if (stamp.isOlderThan(current)) {
-            return new GameVersionNotice(
-                    GameVersionNoticeLevel.UPGRADE,
-                    "Made with Minecraft " + stamp.displayName()
-                            + ". Minecraft will upgrade the restored copy to "
-                            + current.displayName() + " when you open it.");
+            return new GameVersionNotice(Level.UPGRADE, made + ". Minecraft will upgrade the restored copy to "
+                    + current.displayName() + " when you open it.");
         }
-        return new GameVersionNotice(
-                GameVersionNoticeLevel.DOWNGRADE,
-                "Made with Minecraft " + stamp.displayName()
-                        + ", which is newer than " + current.displayName()
-                        + ". The restored copy may not open in this version.");
+        return new GameVersionNotice(Level.DOWNGRADE, made + ", which is newer than " + current.displayName()
+                + ". The restored copy may not open in this version.");
     }
 }
