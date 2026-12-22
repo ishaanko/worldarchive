@@ -1,9 +1,10 @@
 package dev.ishaanko.worldarchive.storage.git;
 
-import dev.ishaanko.worldarchive.config.FolderOrigin;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import dev.ishaanko.worldarchive.config.FolderOrigin;
+import dev.ishaanko.worldarchive.config.GitDestinationConfig;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Optional;
@@ -45,7 +46,7 @@ final class GitToolProbeTest {
                 "git",
                 "origin",
                 Optional.empty(),
-                GitBackendSettings.DEFAULT_LFS_PATTERNS,
+                GitDestinationConfig.DEFAULT_LFS_PATTERNS,
                 Duration.ofSeconds(5),
                 1_024 * 1_024);
         return new GitToolProbe(settings, runner).probe();

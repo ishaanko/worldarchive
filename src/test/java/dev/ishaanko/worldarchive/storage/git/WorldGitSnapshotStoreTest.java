@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import dev.ishaanko.worldarchive.config.FolderOrigin;
+import dev.ishaanko.worldarchive.config.GitDestinationConfig;
 import dev.ishaanko.worldarchive.core.BackupCapture;
 import dev.ishaanko.worldarchive.core.TestCaptures;
 import dev.ishaanko.worldarchive.core.WorldInventory;
@@ -26,9 +27,11 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -59,7 +62,7 @@ class WorldGitSnapshotStoreTest {
 
     @BeforeEach
     void requireGitAndLfs() throws Exception {
-        GitToolHealth tools = new GitToolProbe(settings("storage", GitBackendSettings.DEFAULT_LFS_PATTERNS),
+        GitToolHealth tools = new GitToolProbe(settings("storage", GitDestinationConfig.DEFAULT_LFS_PATTERNS),
                 new SystemGitCommandRunner()).probe();
         Assumptions.assumeTrue(tools.available(), tools.summary());
     }
@@ -73,7 +76,7 @@ class WorldGitSnapshotStoreTest {
     void gitThatCannotStartFailsTheBackupAndCreatesNothing() throws Exception {
         GitBackendSettings missing = new GitBackendSettings(true, temporaryDirectory.resolve("missing"),
                 FolderOrigin.DEFAULT, "worldarchive-missing-git", "origin", Optional.empty(),
-                GitBackendSettings.DEFAULT_LFS_PATTERNS, Duration.ofSeconds(10), 1_024 * 1_024);
+                GitDestinationConfig.DEFAULT_LFS_PATTERNS, Duration.ofSeconds(10), 1_024 * 1_024);
         WorldGitSnapshotStore store =
                 new WorldGitSnapshotStore(missing, Map.of(), new SystemGitCommandRunner(), executor);
 
@@ -82,6 +85,20 @@ class WorldGitSnapshotStoreTest {
         assertEquals(DestinationStatus.FAILED, result.status());
         assertTrue(result.message().orElseThrow().contains("Install Git"), result.message().orElseThrow());
         assertFalse(Files.exists(temporaryDirectory.resolve("missing")));
+    }
+
+    @Test
+    void aBackupOfAnUnchangedWorldWritesNoObjectAgain() throws Exception {
+        Path world = world("Unchanged");
+        WorldId worldId = WorldId.create();
+        WorldGitSnapshotStore store = store(Map.of());
+        backup(store, world, worldId, START);
+        Map<Path, Object> objects = lfsFileKeys(store.repositoryFor(worldId));
+
+        backup(store, world, worldId, START.plusSeconds(60));
+
+        assertFalse(objects.isEmpty());
+        assertEquals(objects, lfsFileKeys(store.repositoryFor(worldId)));
     }
 
     @Test
@@ -196,7 +213,7 @@ class WorldGitSnapshotStoreTest {
         assertTrue(hook.toFile().setExecutable(true));
         WorldId worldId = WorldId.create();
         GitBackendSettings impatient = new GitBackendSettings(true, temporaryDirectory.resolve("impatient"),
-                FolderOrigin.DEFAULT, "git", "origin", Optional.empty(), GitBackendSettings.DEFAULT_LFS_PATTERNS,
+                FolderOrigin.DEFAULT, "git", "origin", Optional.empty(), GitDestinationConfig.DEFAULT_LFS_PATTERNS,
                 Duration.ofSeconds(2), 1_024 * 1_024);
         WorldGitSnapshotStore store = new WorldGitSnapshotStore(
                 impatient, Map.of(worldId, remote.toString()), new SystemGitCommandRunner(), executor);
@@ -257,7 +274,7 @@ class WorldGitSnapshotStoreTest {
         assertTrue(git.toFile().setExecutable(true));
         Path remote = bareRepository("signed.git");
         WorldId worldId = WorldId.create();
-        GitBackendSettings defaults = settings("signed", GitBackendSettings.DEFAULT_LFS_PATTERNS);
+        GitBackendSettings defaults = settings("signed", GitDestinationConfig.DEFAULT_LFS_PATTERNS);
         WorldGitSnapshotStore store = new WorldGitSnapshotStore(new GitBackendSettings(true, defaults.repository(),
                         FolderOrigin.DEFAULT, git.toString(), "origin", Optional.empty(), defaults.lfsPatterns(),
                         defaults.commandTimeout(), defaults.maximumOutputBytes()),
@@ -308,14 +325,14 @@ class WorldGitSnapshotStoreTest {
     void anImportedBackupWithoutItsLfsObjectsFailsAloneAndHydrationDownloadsMissingObjects() throws Exception {
         Path remote = bareRepository("source.git");
         WorldId worldId = WorldId.create();
-        WorldGitSnapshotStore source = store("source", GitBackendSettings.DEFAULT_LFS_PATTERNS, Map.of(worldId, remote.toString()));
+        WorldGitSnapshotStore source = store("source", GitDestinationConfig.DEFAULT_LFS_PATTERNS, Map.of(worldId, remote.toString()));
         Path world = world("Imported");
         BackupId broken = backup(source, world, worldId, START);
         Files.delete(lfsObject(remote, Files.readAllBytes(world.resolve("level.dat"))));
         write(world.resolve("level.dat"), bytes(4_096, 15));
         BackupId intact = backup(source, world, worldId, START.plusSeconds(60));
 
-        WorldGitSnapshotStore target = store("target", GitBackendSettings.DEFAULT_LFS_PATTERNS, Map.of());
+        WorldGitSnapshotStore target = store("target", GitDestinationConfig.DEFAULT_LFS_PATTERNS, Map.of());
         try (GitPreparedImport preview = await(target.prepareImport(remote.toString()))) {
             assertEquals(Map.of(broken, GitImportInstallStatus.FAILED, intact, GitImportInstallStatus.ADDED),
                     await(target.installImport(preview, preview.candidates())));
@@ -344,10 +361,10 @@ class WorldGitSnapshotStoreTest {
         WorldId refused = WorldId.create();
 
         DestinationResult applied = new WorldGitSnapshotStore(
-                        settings("lost", GitBackendSettings.DEFAULT_LFS_PATTERNS), Map.of(), lostAnswer, executor)
+                        settings("lost", GitDestinationConfig.DEFAULT_LFS_PATTERNS), Map.of(), lostAnswer, executor)
                 .createBackup(capture(world("Lost"), published, START), ProgressListener.NO_OP);
         DestinationResult failed = new WorldGitSnapshotStore(
-                        settings("never", GitBackendSettings.DEFAULT_LFS_PATTERNS), Map.of(), neverApplied, executor)
+                        settings("never", GitDestinationConfig.DEFAULT_LFS_PATTERNS), Map.of(), neverApplied, executor)
                 .createBackup(capture(world("Never"), refused, START), ProgressListener.NO_OP);
 
         assertEquals(DestinationStatus.SUCCESS, applied.status(), applied.message().orElse(""));
@@ -369,7 +386,7 @@ class WorldGitSnapshotStoreTest {
             return result;
         });
         WorldGitSnapshotStore store = new WorldGitSnapshotStore(
-                settings("cancel", GitBackendSettings.DEFAULT_LFS_PATTERNS),
+                settings("cancel", GitDestinationConfig.DEFAULT_LFS_PATTERNS),
                 Map.of(worldId, remote.toString()),
                 cancelAfterPublish,
                 executor);
@@ -388,7 +405,7 @@ class WorldGitSnapshotStoreTest {
      */
     @Test
     void theLfsObjectsADownloadWroteAreFlushed() throws Exception {
-        GitBackendSettings settings = settings("flush", GitBackendSettings.DEFAULT_LFS_PATTERNS)
+        GitBackendSettings settings = settings("flush", GitDestinationConfig.DEFAULT_LFS_PATTERNS)
                 .withRepository(temporaryDirectory.resolve("flush/world.git"), Optional.empty());
         GitLfsObjects lfs = new GitLfsObjects(new GitRepository(settings, new SystemGitCommandRunner()));
         lfsObject(lfs, bytes(1_024, 3));
@@ -454,8 +471,20 @@ class WorldGitSnapshotStoreTest {
         return world;
     }
 
+    /** A rewritten object is a new file, so its inode changes; Windows has no inode and gives the time. */
+    private static Map<Path, Object> lfsFileKeys(Path repository) throws IOException {
+        Map<Path, Object> keys = new HashMap<>();
+        try (Stream<Path> files = Files.walk(repository.resolve("lfs/objects"))) {
+            for (Path file : files.filter(Files::isRegularFile).toList()) {
+                BasicFileAttributes attributes = Files.readAttributes(file, BasicFileAttributes.class);
+                keys.put(file, List.of(String.valueOf(attributes.fileKey()), attributes.lastModifiedTime()));
+            }
+        }
+        return keys;
+    }
+
     private WorldGitSnapshotStore store(Map<WorldId, String> remotes) {
-        return store("storage", GitBackendSettings.DEFAULT_LFS_PATTERNS, remotes);
+        return store("storage", GitDestinationConfig.DEFAULT_LFS_PATTERNS, remotes);
     }
 
     private WorldGitSnapshotStore store(String folder, List<String> lfsPatterns, Map<WorldId, String> remotes) {

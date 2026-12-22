@@ -5,7 +5,6 @@ import dev.ishaanko.worldarchive.core.WorldOperationGate;
 import dev.ishaanko.worldarchive.model.BackupId;
 import dev.ishaanko.worldarchive.model.BackupOperation;
 import dev.ishaanko.worldarchive.model.BackupRecord;
-import dev.ishaanko.worldarchive.model.BackupResult;
 import dev.ishaanko.worldarchive.model.DestinationResult;
 import dev.ishaanko.worldarchive.model.DestinationType;
 import dev.ishaanko.worldarchive.model.OperationId;
@@ -63,12 +62,7 @@ final class RecoverySupport {
     }
 
     static Optional<DestinationResult> copy(BackupRecord record, DestinationType type) {
-        return copies(record).stream().filter(copy -> copy.destination() == type).findFirst();
-    }
-
-    static BackupRecord withDestinations(BackupRecord record, List<DestinationResult> destinations) {
-        return new BackupRecord(record.manifest(), new BackupResult(record.manifest().backupId(),
-                record.manifest().worldId(), destinations, record.result().completedAt()));
+        return record.result().destination(type).filter(DestinationResult::isDurable);
     }
 
     // Waits out an interrupt after asking the operation to stop, so nothing it writes outlives the wait.

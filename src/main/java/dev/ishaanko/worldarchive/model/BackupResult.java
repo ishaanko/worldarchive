@@ -2,6 +2,7 @@ package dev.ishaanko.worldarchive.model;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 
 /** The status is derived and never trusted from disk, so a change of rules cannot invalidate an old record. */
 public record BackupResult(
@@ -26,6 +27,14 @@ public record BackupResult(
             return BackupStatus.SUCCESS;
         }
         return failed ? BackupStatus.FAILED : BackupStatus.SKIPPED;
+    }
+
+    public Optional<DestinationResult> destination(DestinationType type) {
+        return destinations.stream().filter(result -> result.destination() == type).findFirst();
+    }
+
+    public boolean hasCopy() {
+        return destinations.stream().anyMatch(DestinationResult::isDurable);
     }
 
     private boolean any(DestinationStatus status) {

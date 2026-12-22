@@ -317,7 +317,8 @@ final class GitRepository {
         deleteStale(directory, 1, staleBefore, name -> name.endsWith(".lock") || name.startsWith("fast_import_crash_"));
         deleteStale(directory.resolve("refs"), Integer.MAX_VALUE, staleBefore, name -> name.endsWith(".lock"));
         deleteStale(directory.resolve("objects").resolve("pack"), 1, staleBefore, name -> name.startsWith("tmp_"));
-        GitTemporaryFiles.deleteContents(temporaryFolder());
+        Files.createDirectories(temporaryFolder());
+        FileSystemSafety.deleteContents(temporaryFolder());
     }
 
     private static void deleteStale(Path folder, int depth, Instant staleBefore, Predicate<String> leftover)

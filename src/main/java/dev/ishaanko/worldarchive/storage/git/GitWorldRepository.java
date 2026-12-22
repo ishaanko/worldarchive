@@ -14,6 +14,7 @@ import dev.ishaanko.worldarchive.model.ProgressListener;
 import dev.ishaanko.worldarchive.model.SafeText;
 import dev.ishaanko.worldarchive.model.SyncStatus;
 import dev.ishaanko.worldarchive.model.WorldId;
+import dev.ishaanko.worldarchive.support.FileSystemSafety;
 import dev.ishaanko.worldarchive.support.Observers;
 import dev.ishaanko.worldarchive.support.PortablePath;
 import java.io.IOException;
@@ -227,7 +228,7 @@ final class GitWorldRepository {
                         throw exception;
                     }
                     localProblem = Optional.of(exception);
-                    GitTemporaryFiles.deleteContents(staging);
+                    FileSystemSafety.deleteContents(staging);
                 }
             }
             fromRemote(backupId, expected, local, Optional.of(staging), localProblem);

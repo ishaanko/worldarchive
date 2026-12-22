@@ -57,9 +57,7 @@ public record SyncBatch(List<BackupRow> rows) {
         int uploaded = 0;
         List<Failure> failures = new ArrayList<>();
         for (BackupResult result : results) {
-            Optional<DestinationResult> git = result.destinations().stream()
-                    .filter(destination -> destination.destination() == DestinationType.GIT)
-                    .findFirst();
+            Optional<DestinationResult> git = result.destination(DestinationType.GIT);
             if (git.filter(SyncBatch::onRemote).isPresent()) {
                 uploaded++;
                 continue;

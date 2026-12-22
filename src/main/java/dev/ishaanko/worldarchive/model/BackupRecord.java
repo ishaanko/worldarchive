@@ -17,6 +17,10 @@ public record BackupRecord(BackupManifest manifest, BackupResult result) {
         }
     }
 
+    public BackupRecord withDestinations(Collection<DestinationResult> destinations) {
+        return withDestinations(destinations, result.completedAt());
+    }
+
     public BackupRecord withDestinations(Collection<DestinationResult> destinations, Instant completedAt) {
         return new BackupRecord(manifest, new BackupResult(
                 manifest.backupId(), manifest.worldId(), List.copyOf(destinations), completedAt));

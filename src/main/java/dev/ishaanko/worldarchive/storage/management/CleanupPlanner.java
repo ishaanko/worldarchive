@@ -122,7 +122,7 @@ final class CleanupPlanner {
                 snapshot.record(backupId).filter(Snapshot::ownGitSnapshot).isEmpty());
         boolean floorHasZip = snapshot.zipArchives().containsKey(safetyFloor)
                 && snapshot.record(safetyFloor)
-                        .flatMap(record -> Snapshot.destination(record, DestinationType.ZIP))
+                        .flatMap(record -> record.result().destination(DestinationType.ZIP))
                         .filter(zip -> zip.verificationStatus() == VerificationStatus.VERIFIED)
                         .isPresent();
         if (foreignSnapshot || !floorHasZip) {
@@ -168,7 +168,7 @@ final class CleanupPlanner {
     }
 
     private static boolean keepsIntactZip(Snapshot snapshot, BackupRecord record) {
-        return ownZipOnDisk(snapshot, record) && Snapshot.destination(record, DestinationType.ZIP)
+        return ownZipOnDisk(snapshot, record) && record.result().destination(DestinationType.ZIP)
                 .map(DestinationResult::verificationStatus)
                 .filter(status -> status != VerificationStatus.FAILED && status != VerificationStatus.UNAVAILABLE)
                 .isPresent();

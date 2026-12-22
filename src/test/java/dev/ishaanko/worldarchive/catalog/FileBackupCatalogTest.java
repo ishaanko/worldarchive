@@ -254,9 +254,9 @@ final class FileBackupCatalogTest {
         String ref = "refs/heads/worldarchive/" + finished.manifest().worldId() + "/" + finished.manifest().backupId();
         DestinationResult git = DestinationResult.success(DestinationType.GIT, ref);
         DestinationResult zip = finished.result().destinations().getFirst();
-        catalog.mergeAll(List.of(withDestinations(finished, List.of(git))));
+        catalog.mergeAll(List.of(finished.withDestinations(List.of(git))));
 
-        catalog.add(withDestinations(finished, List.of(git.withVerification(VerificationStatus.VERIFIED), zip)));
+        catalog.add(finished.withDestinations(List.of(git.withVerification(VerificationStatus.VERIFIED), zip)));
 
         assertEquals(List.of(git.withVerification(VerificationStatus.VERIFIED), zip),
                 catalog.find(finished.manifest().backupId()).orElseThrow().result().destinations());
@@ -274,12 +274,12 @@ final class FileBackupCatalogTest {
         DestinationResult pending = DestinationResult.pendingSync(
                 DestinationType.GIT, "refs/heads/worldarchive/a", "The remote was not reached");
         catalog.mergeAll(List.of(
-                withDestinations(synced, List.of(
+                synced.withDestinations(List.of(
                         git.withSync(SyncStatus.SYNCED).withVerification(VerificationStatus.VERIFIED), zip)),
-                withDestinations(verified, List.of(git.withVerification(VerificationStatus.VERIFIED)))));
+                verified.withDestinations(List.of(git.withVerification(VerificationStatus.VERIFIED)))));
 
-        catalog.add(withDestinations(synced, List.of(pending)));
-        catalog.add(withDestinations(verified, List.of(pending)));
+        catalog.add(synced.withDestinations(List.of(pending)));
+        catalog.add(verified.withDestinations(List.of(pending)));
 
         FileBackupCatalog reloaded = new FileBackupCatalog(file);
         assertEquals(List.of(git.withSync(SyncStatus.SYNCED).withVerification(VerificationStatus.VERIFIED), zip),
@@ -299,11 +299,11 @@ final class FileBackupCatalogTest {
         DestinationResult git = DestinationResult.success(DestinationType.GIT, "refs/heads/worldarchive/a/b");
 
         Map<BackupId, CatalogMergeResult> results = catalog.mergeAll(List.of(
-                withDestinations(listed, List.of(git)),
-                withDestinations(conflicting, List.of(DestinationResult.success(DestinationType.ZIP, "other.zip"))),
+                listed.withDestinations(List.of(git)),
+                conflicting.withDestinations(List.of(DestinationResult.success(DestinationType.ZIP, "other.zip"))),
                 unlisted));
         Map<BackupId, CatalogMergeResult> again = catalog.mergeAll(List.of(
-                withDestinations(listed, List.of(git.withVerification(VerificationStatus.VERIFIED)))));
+                listed.withDestinations(List.of(git.withVerification(VerificationStatus.VERIFIED)))));
 
         assertEquals(CatalogMergeStatus.MERGED, results.get(listed.manifest().backupId()).status());
         assertEquals(CatalogMergeStatus.CONFLICT, results.get(conflicting.manifest().backupId()).status());
@@ -379,10 +379,6 @@ final class FileBackupCatalogTest {
                 createdAt, BackupTrigger.MANUAL, 12, 4_096, 12, SOURCE_HASH, SOURCE_HASH, Optional.empty());
     }
 
-    private static BackupRecord withDestinations(BackupRecord record, List<DestinationResult> destinations) {
-        return new BackupRecord(record.manifest(), new BackupResult(record.manifest().backupId(),
-                record.manifest().worldId(), destinations, record.result().completedAt()));
-    }
 
     /** A catalog as an older release wrote it, whose one destination ends with the given fields. */
     private static String legacyCatalog(int schemaVersion, String lastFields) {

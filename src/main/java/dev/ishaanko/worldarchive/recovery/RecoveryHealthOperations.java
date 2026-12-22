@@ -71,7 +71,7 @@ final class RecoveryHealthOperations {
                             : existing));
             report(listener, operationId, updated, BackupOperation.VERIFY, OperationPhase.COMPLETE, copies.size(),
                     copies.size(), "Backup verification complete");
-            return RecoverySupport.withDestinations(updated, updated.result().destinations().stream()
+            return updated.withDestinations(updated.result().destinations().stream()
                     .map(copy -> withWarning(copy, outcomes.get(copy.destination())))
                     .toList()).result();
         });
@@ -134,7 +134,7 @@ final class RecoveryHealthOperations {
             GitConversion conversion = git.convert(worldId, listener);
             task.mandatoryCommit(() -> {
                 for (BackupId backupId : conversion.converted()) {
-                    catalog.update(backupId, existing -> RecoverySupport.withDestinations(existing,
+                    catalog.update(backupId, existing -> existing.withDestinations(
                             existing.result().destinations().stream().map(RecoveryHealthOperations::needsUpload).toList()));
                 }
                 return null;
@@ -198,8 +198,8 @@ final class RecoveryHealthOperations {
     }
 
     private BackupRecord update(BackupId backupId, UnaryOperator<DestinationResult> change) throws IOException {
-        return catalog.update(backupId, existing -> RecoverySupport.withDestinations(
-                        existing, existing.result().destinations().stream().map(change).toList()))
+        return catalog.update(backupId, existing -> existing.withDestinations(
+                        existing.result().destinations().stream().map(change).toList()))
                 .orElseThrow(() -> new BackupRecoveryException("This backup left the backup list while it was checked"));
     }
 

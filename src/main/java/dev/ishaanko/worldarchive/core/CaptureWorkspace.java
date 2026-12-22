@@ -1,21 +1,14 @@
 package dev.ishaanko.worldarchive.core;
 
+import dev.ishaanko.worldarchive.support.FileSystemSafety;
 import java.io.IOException;
 import java.nio.channels.FileChannel;
 import java.nio.channels.OverlappingFileLockException;
-import java.nio.file.AccessDeniedException;
-import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
-import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardOpenOption;
-import java.nio.file.attribute.BasicFileAttributes;
-import java.nio.file.attribute.DosFileAttributeView;
-import java.nio.file.attribute.PosixFileAttributeView;
-import java.nio.file.attribute.PosixFilePermission;
-import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -83,7 +76,7 @@ final class CaptureWorkspace {
     private void removeIfAbandoned(Path entry) throws IOException {
         String name = entry.getFileName().toString();
         if (LEGACY_CAPTURE.matcher(name).matches()) {
-            deleteTree(entry);
+            FileSystemSafety.deleteTree(entry);
             return;
         }
         String entryOwner = name.endsWith(LOCK_SUFFIX)
@@ -102,7 +95,7 @@ final class CaptureWorkspace {
             if (!tryLock(channel)) {
                 return;
             }
-            deleteTree(root.resolve(entryOwner));
+            FileSystemSafety.deleteTree(root.resolve(entryOwner));
             // Delete the lock file while holding it, so no instance sees a half-removed owner.
             Files.deleteIfExists(entry);
         }
@@ -154,76 +147,10 @@ final class CaptureWorkspace {
                 + "cannot be copied safely. Keep the WorldArchive folder outside the saves folder.");
     }
 
-    /** Removes a link or junction itself, never its target. */
-    static void deleteTree(Path tree) throws IOException {
-        Files.walkFileTree(tree, new SimpleFileVisitor<>() {
-            @Override
-            public FileVisitResult preVisitDirectory(Path directory, BasicFileAttributes attributes)
-                    throws IOException {
-                if (attributes.isOther()) {
-                    delete(directory);
-                    return FileVisitResult.SKIP_SUBTREE;
-                }
-                return FileVisitResult.CONTINUE;
-            }
-
-            @Override
-            public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) throws IOException {
-                delete(file);
-                return FileVisitResult.CONTINUE;
-            }
-
-            @Override
-            public FileVisitResult visitFileFailed(Path file, IOException failure) throws IOException {
-                if (failure instanceof NoSuchFileException) {
-                    return FileVisitResult.CONTINUE;
-                }
-                throw failure;
-            }
-
-            @Override
-            public FileVisitResult postVisitDirectory(Path directory, IOException failure) throws IOException {
-                if (failure != null) {
-                    throw failure;
-                }
-                delete(directory);
-                return FileVisitResult.CONTINUE;
-            }
-        });
-    }
-
-    /** Deletes one entry. A capture left by WorldArchive 0.3.9 is read-only, so it is made writable first. */
-    private static void delete(Path path) throws IOException {
-        try {
-            Files.deleteIfExists(path);
-        } catch (AccessDeniedException exception) {
-            makeWritable(path.getParent());
-            makeWritable(path);
-            Files.deleteIfExists(path);
-        }
-    }
-
-    private static void makeWritable(Path path) throws IOException {
-        PosixFileAttributeView posix = Files.getFileAttributeView(
-                path, PosixFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
-        if (posix != null) {
-            posix.setPermissions(EnumSet.of(
-                    PosixFilePermission.OWNER_READ,
-                    PosixFilePermission.OWNER_WRITE,
-                    PosixFilePermission.OWNER_EXECUTE));
-            return;
-        }
-        DosFileAttributeView dos = Files.getFileAttributeView(
-                path, DosFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
-        if (dos != null) {
-            dos.setReadOnly(false);
-        }
-    }
-
     record Lease(Path path) implements AutoCloseable {
         @Override
         public void close() throws IOException {
-            deleteTree(path);
+            FileSystemSafety.deleteTree(path);
         }
 
         void closeAfterFailure(Throwable failure) {

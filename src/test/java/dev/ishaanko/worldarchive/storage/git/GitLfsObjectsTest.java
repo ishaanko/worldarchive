@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import dev.ishaanko.worldarchive.config.FolderOrigin;
+import dev.ishaanko.worldarchive.config.GitDestinationConfig;
 import dev.ishaanko.worldarchive.support.Digests;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
@@ -37,7 +38,7 @@ class GitLfsObjectsTest {
     void theSecondWriterOfAnObjectLeavesTheFirstCopyInPlace() throws Exception {
         GitRepository repository = new GitRepository(new GitBackendSettings(true,
                 temporaryDirectory.resolve("world.git"), FolderOrigin.DEFAULT, "git", "origin", Optional.empty(),
-                GitBackendSettings.DEFAULT_LFS_PATTERNS, Duration.ofSeconds(30), 4 * 1_024 * 1_024),
+                GitDestinationConfig.DEFAULT_LFS_PATTERNS, Duration.ofSeconds(30), 4 * 1_024 * 1_024),
                 new SystemGitCommandRunner());
         GitLfsObjects lfs = new GitLfsObjects(repository);
         byte[] bytes = RegionFileBuilder.payload(100_000, 1);

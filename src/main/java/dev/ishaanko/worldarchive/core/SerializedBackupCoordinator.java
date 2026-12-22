@@ -223,7 +223,7 @@ public final class SerializedBackupCoordinator {
             Instant completedAt = now.isBefore(manifest.createdAt()) ? manifest.createdAt() : now;
             BackupResult result = new BackupResult(
                     manifest.backupId(), operation.request.worldId(), destinations, completedAt);
-            if (destinations.stream().anyMatch(DestinationResult::isDurable)) {
+            if (result.hasCopy()) {
                 record(operation, capture, result);
             }
             if (cancelled) {

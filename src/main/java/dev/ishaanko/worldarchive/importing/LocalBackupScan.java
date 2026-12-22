@@ -95,7 +95,7 @@ final class LocalBackupScan {
 
     // Run inside the world's gate, so a copy that a delete or cleanup removed after the scan is not listed again.
     List<BackupRecord> stillStored(WorldId worldId, List<BackupRecord> records) throws Exception {
-        boolean anyGit = records.stream().anyMatch(record -> destination(record, DestinationType.GIT).isPresent());
+        boolean anyGit = records.stream().anyMatch(record -> record.result().destination(DestinationType.GIT).isPresent());
         Set<String> refs = anyGit
                 ? AsyncTasks.await(git.listSnapshots(Optional.of(worldId))).stream()
                         .map(GitSnapshot::refName)
@@ -112,7 +112,7 @@ final class LocalBackupScan {
                     })
                     .toList();
             if (!copies.isEmpty()) {
-                kept.add(withCopies(record, copies));
+                kept.add(record.withDestinations(copies));
             }
         }
         return kept;
@@ -317,15 +317,6 @@ final class LocalBackupScan {
         }
     }
 
-    private static Optional<DestinationResult> destination(BackupRecord record, DestinationType type) {
-        return record.result().destinations().stream().filter(copy -> copy.destination() == type).findFirst();
-    }
-
-    private static BackupRecord withCopies(BackupRecord record, List<DestinationResult> copies) {
-        return new BackupRecord(record.manifest(), new BackupResult(
-                record.manifest().backupId(), record.manifest().worldId(), copies, record.result().completedAt()));
-    }
-
     static BackupRecord record(BackupManifest manifest, DestinationResult copy) {
         return new BackupRecord(manifest, new BackupResult(
                 manifest.backupId(), manifest.worldId(), List.of(copy), manifest.createdAt()));
@@ -381,7 +372,7 @@ final class LocalBackupScan {
                 return false;
             }
             boolean listed = Optional.ofNullable(catalog.get(backupId))
-                    .flatMap(record -> destination(record, type))
+                    .flatMap(record -> record.result().destination(type))
                     .flatMap(DestinationResult::artifactId)
                     .filter(artifactId::equals)
                     .isPresent();

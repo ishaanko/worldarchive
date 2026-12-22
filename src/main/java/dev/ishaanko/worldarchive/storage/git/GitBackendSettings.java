@@ -22,7 +22,6 @@ public record GitBackendSettings(
         int maximumOutputBytes,
         RemoteUpload remoteUpload,
         Clock clock) {
-    public static final List<String> DEFAULT_LFS_PATTERNS = GitDestinationConfig.DEFAULT_LFS_PATTERNS;
     public static final Duration DEFAULT_COMMAND_TIMEOUT = Duration.ofMinutes(5);
     public static final int DEFAULT_MAXIMUM_OUTPUT_BYTES = 8 * 1_024 * 1_024;
 

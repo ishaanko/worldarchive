@@ -8,6 +8,7 @@ import dev.ishaanko.worldarchive.model.BackupManifest;
 import dev.ishaanko.worldarchive.model.CaptureProgressListener;
 import dev.ishaanko.worldarchive.model.GameVersionStamp;
 import dev.ishaanko.worldarchive.support.Digests;
+import dev.ishaanko.worldarchive.support.FileSystemSafety;
 import dev.ishaanko.worldarchive.support.Observers;
 import dev.ishaanko.worldarchive.support.ParallelWork;
 import dev.ishaanko.worldarchive.support.PortablePath;
@@ -209,7 +210,7 @@ public final class FileSystemBackupCaptureFactory {
                     .sorted(Comparator.reverseOrder())
                     .toList();
             for (String folder : removed) {
-                CaptureWorkspace.deleteTree(PortablePath.resolveInside(staging, folder));
+                FileSystemSafety.deleteTree(PortablePath.resolveInside(staging, folder));
                 stagedFolders.remove(folder);
             }
             for (Folder folder : tree.folders()) {

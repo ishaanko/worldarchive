@@ -5,7 +5,6 @@ import dev.ishaanko.worldarchive.core.CreateBackupRequest;
 import dev.ishaanko.worldarchive.core.WorldOperationGate;
 import dev.ishaanko.worldarchive.model.BackupResult;
 import dev.ishaanko.worldarchive.model.BackupTrigger;
-import dev.ishaanko.worldarchive.model.DestinationResult;
 import dev.ishaanko.worldarchive.model.ProgressListener;
 import dev.ishaanko.worldarchive.model.SafeText;
 import dev.ishaanko.worldarchive.model.WorldId;
@@ -628,7 +627,7 @@ public final class LiveWorldBackups {
                     completeExceptionally(failure);
                     return;
                 }
-                if (result.destinations().stream().anyMatch(DestinationResult::isDurable)) {
+                if (result.hasCopy()) {
                     synchronized (lock) {
                         session.lastBackupTick = savedAt;
                     }

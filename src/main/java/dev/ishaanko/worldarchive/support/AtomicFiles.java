@@ -32,7 +32,7 @@ public final class AtomicFiles {
     public static String readUtf8(Path source, int maximumBytes) throws IOException {
         Path file = source.toAbsolutePath().normalize();
         var attributes = Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-        if (!FileSystemSafety.isOrdinaryRegularFile(attributes)) {
+        if (!attributes.isRegularFile()) {
             throw new IOException("Metadata source is not a safe regular file: " + file);
         }
         String tooLarge = "Metadata file exceeds the safety limit: " + file;

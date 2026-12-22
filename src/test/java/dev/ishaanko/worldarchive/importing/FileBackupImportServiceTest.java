@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import dev.ishaanko.worldarchive.catalog.FileBackupCatalog;
 import dev.ishaanko.worldarchive.catalog.FileBackupDeletionRegistry;
 import dev.ishaanko.worldarchive.config.FolderOrigin;
+import dev.ishaanko.worldarchive.config.GitDestinationConfig;
 import dev.ishaanko.worldarchive.core.LockingWorldOperationGate;
 import dev.ishaanko.worldarchive.core.TestCaptures;
 import dev.ishaanko.worldarchive.core.WorldInventory;
@@ -161,7 +162,7 @@ final class FileBackupImportServiceTest {
         ZipBackupStore managed = new ZipBackupStore(storage.resolve("archives"), FolderOrigin.DEFAULT);
         WorldGitSnapshotStore git = new WorldGitSnapshotStore(
                 new GitBackendSettings(true, storage.resolve("git"), FolderOrigin.DEFAULT, "git", "origin",
-                        Optional.empty(), GitBackendSettings.DEFAULT_LFS_PATTERNS,
+                        Optional.empty(), GitDestinationConfig.DEFAULT_LFS_PATTERNS,
                         GitBackendSettings.DEFAULT_COMMAND_TIMEOUT, GitBackendSettings.DEFAULT_MAXIMUM_OUTPUT_BYTES),
                 Map.of(),
                 new SystemGitCommandRunner(),

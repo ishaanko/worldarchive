@@ -4,7 +4,6 @@ import dev.ishaanko.worldarchive.config.WorldConfig;
 import dev.ishaanko.worldarchive.model.ArtifactOwnership;
 import dev.ishaanko.worldarchive.model.BackupId;
 import dev.ishaanko.worldarchive.model.BackupRecord;
-import dev.ishaanko.worldarchive.model.DestinationResult;
 import dev.ishaanko.worldarchive.model.DestinationType;
 import dev.ishaanko.worldarchive.model.SyncStatus;
 import dev.ishaanko.worldarchive.storage.git.GitSnapshot;
@@ -37,26 +36,20 @@ record Snapshot(
                 .map(archive -> world.worldId() + "/" + archive.archivePath().getFileName());
     }
 
-    static Optional<DestinationResult> destination(BackupRecord record, DestinationType type) {
-        return record.result().destinations().stream()
-                .filter(result -> result.destination() == type)
-                .findFirst();
-    }
-
     static boolean listsOwnZip(BackupRecord record) {
-        return destination(record, DestinationType.ZIP)
+        return record.result().destination(DestinationType.ZIP)
                 .filter(result -> result.ownership() != ArtifactOwnership.EXTERNAL && result.isDurable())
                 .isPresent();
     }
 
     static boolean ownGitSnapshot(BackupRecord record) {
-        return destination(record, DestinationType.GIT)
+        return record.result().destination(DestinationType.GIT)
                 .filter(result -> result.ownership() == ArtifactOwnership.MANAGED && result.isDurable())
                 .isPresent();
     }
 
     static boolean synchronizedRemoteCopy(BackupRecord record) {
-        return ownGitSnapshot(record) && destination(record, DestinationType.GIT)
+        return ownGitSnapshot(record) && record.result().destination(DestinationType.GIT)
                 .filter(result -> result.syncStatus() == SyncStatus.SYNCED)
                 .isPresent();
     }

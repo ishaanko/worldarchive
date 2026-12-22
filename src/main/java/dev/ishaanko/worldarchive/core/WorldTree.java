@@ -83,7 +83,7 @@ record WorldTree(List<Folder> folders, List<SourceFile> files, long byteCount, F
             } catch (NoSuchFileException exception) {
                 throw changed("\"" + file.portablePath() + "\" disappeared");
             }
-            if (!FileSystemSafety.isOrdinaryRegularFile(attributes)) {
+            if (!attributes.isRegularFile()) {
                 throw changed("\"" + file.portablePath() + "\" was replaced");
             }
             return of(attributes);
@@ -142,7 +142,7 @@ record WorldTree(List<Folder> folders, List<SourceFile> files, long byteCount, F
             if (isSkipped(relative, false)) {
                 return FileVisitResult.CONTINUE;
             }
-            if (!FileSystemSafety.isOrdinaryRegularFile(attributes)) {
+            if (!attributes.isRegularFile()) {
                 throw unsupported("\"" + relative + "\" is a link or a special file."
                         + " Move it out of the world folder, then try again.");
             }

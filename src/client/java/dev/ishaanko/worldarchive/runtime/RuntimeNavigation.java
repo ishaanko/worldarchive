@@ -5,6 +5,7 @@ import dev.ishaanko.worldarchive.config.PathSafety;
 import dev.ishaanko.worldarchive.core.RestoreBackupResult;
 import dev.ishaanko.worldarchive.model.BackupId;
 import dev.ishaanko.worldarchive.model.BackupRecord;
+import dev.ishaanko.worldarchive.model.DestinationResult;
 import dev.ishaanko.worldarchive.model.DestinationType;
 import dev.ishaanko.worldarchive.model.SafeText;
 import dev.ishaanko.worldarchive.settings.ClientSettingsAccess;
@@ -83,8 +84,7 @@ final class RuntimeNavigation {
     }
 
     private static boolean holds(BackupRecord record, DestinationType type) {
-        return record.result().destinations().stream()
-                .anyMatch(destination -> destination.destination() == type && destination.isDurable());
+        return record.result().destination(type).filter(DestinationResult::isDurable).isPresent();
     }
 
     // Closing an Edit World screen through its callback releases its lock; otherwise that world drops out of the list.

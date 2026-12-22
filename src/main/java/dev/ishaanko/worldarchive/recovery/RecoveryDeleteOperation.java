@@ -164,7 +164,7 @@ final class RecoveryDeleteOperation {
         for (BackupRecord record : records) {
             changes.put(record.manifest().backupId(), current -> current
                     .map(existing -> withoutDeletedCopies(existing, outcomes))
-                    .filter(existing -> existing.result().destinations().stream().anyMatch(DestinationResult::isDurable)));
+                    .filter(existing -> existing.result().hasCopy()));
         }
         try {
             return catalog.updateAll(changes).entrySet().stream()
@@ -188,7 +188,7 @@ final class RecoveryDeleteOperation {
             BackupRecord record,
             Map<DestinationType, Map<BackupId, DestinationResult>> outcomes) {
         BackupId backupId = record.manifest().backupId();
-        return RecoverySupport.withDestinations(record, record.result().destinations().stream()
+        return record.withDestinations(record.result().destinations().stream()
                 .filter(destination -> !Optional.ofNullable(outcomes.get(destination.destination()))
                         .map(deleted -> deleted.get(backupId))
                         .filter(outcome -> outcome.status() == DestinationStatus.SUCCESS

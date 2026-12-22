@@ -5,7 +5,6 @@ import dev.ishaanko.worldarchive.catalog.FileBackupDeletionRegistry;
 import dev.ishaanko.worldarchive.core.WorldOperationGate;
 import dev.ishaanko.worldarchive.model.BackupId;
 import dev.ishaanko.worldarchive.model.BackupRecord;
-import dev.ishaanko.worldarchive.model.BackupResult;
 import dev.ishaanko.worldarchive.model.DestinationResult;
 import dev.ishaanko.worldarchive.model.DestinationType;
 import dev.ishaanko.worldarchive.model.SafeText;
@@ -158,7 +157,7 @@ final class CleanupExecutor {
         Map<BackupId, UnaryOperator<Optional<BackupRecord>>> changes = new LinkedHashMap<>();
         items.forEach(item -> changes.put(item.backupId(), current -> current
                 .map(record -> withoutCopies(snapshot, record, item))
-                .filter(record -> record.result().destinations().stream().anyMatch(DestinationResult::isDurable))));
+                .filter(record -> record.result().hasCopy())));
         Map<BackupId, Optional<BackupRecord>> after = catalog.updateAll(changes);
         deletions.mark(after.entrySet().stream()
                 .filter(entry -> entry.getValue().isEmpty())
@@ -177,8 +176,7 @@ final class CleanupExecutor {
                     case ZIP -> zipOnDisk;
                 })
                 .toList();
-        return new BackupRecord(record.manifest(), new BackupResult(
-                backupId, record.manifest().worldId(), kept, record.result().completedAt()));
+        return record.withDestinations(kept);
     }
 
     // A failed delete keeps its copy even when the file seems gone: a drive that is away cannot show that it is.
@@ -263,8 +261,7 @@ final class CleanupExecutor {
         previous.result().destinations().stream()
                 .filter(destination -> types.contains(destination.destination()))
                 .forEach(destination -> destinations.put(destination.destination(), destination));
-        return new BackupRecord(previous.manifest(), new BackupResult(previous.manifest().backupId(),
-                previous.manifest().worldId(), List.copyOf(destinations.values()), previous.result().completedAt()));
+        return previous.withDestinations(destinations.values());
     }
 
     private void compact(WorldId worldId, List<String> warnings) {
@@ -302,7 +299,7 @@ final class CleanupExecutor {
     }
 
     private static boolean verified(BackupRecord record, DestinationType type) {
-        return Snapshot.destination(record, type)
+        return record.result().destination(type)
                 .filter(destination -> destination.verificationStatus() == VerificationStatus.VERIFIED)
                 .isPresent();
     }
