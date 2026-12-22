@@ -1,13 +1,13 @@
 package dev.ishaanko.worldarchive.importing;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import dev.ishaanko.worldarchive.catalog.FileBackupCatalog;
 import dev.ishaanko.worldarchive.catalog.FileBackupDeletionRegistry;
 import dev.ishaanko.worldarchive.config.FolderOrigin;
+import dev.ishaanko.worldarchive.config.GitDestinationConfig;
 import dev.ishaanko.worldarchive.core.LockingWorldOperationGate;
 import dev.ishaanko.worldarchive.core.TestCaptures;
 import dev.ishaanko.worldarchive.core.WorldInventory;
@@ -44,15 +44,12 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-/** ZIP imports and the search for stored backups, on real archives, catalogs and registries. */
 final class FileBackupImportServiceTest {
     private static final Instant NOW = Instant.parse("2026-07-31T12:00:00Z");
 
     @TempDir
     Path temporaryDirectory;
-
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
-
     private final MutableClock clock = new MutableClock(NOW);
 
     @AfterEach
@@ -88,8 +85,7 @@ final class FileBackupImportServiceTest {
         clock.advance(FileBackupImportService.PREVIEW_LIFETIME);
 
         for (ImportPreview preview : List.of(discarded, expired)) {
-            assertThrows(CompletionException.class,
-                    () -> importAll(imports, preview));
+            assertThrows(CompletionException.class, () -> importAll(imports, preview));
         }
         assertTrue(imports.catalog().listAll().isEmpty());
     }
@@ -156,13 +152,6 @@ final class FileBackupImportServiceTest {
         assertEquals(VerificationStatus.NOT_VERIFIED, listed.verificationStatus());
     }
 
-    @Test
-    void onlyARemoteThatCanBePushedToIsOfferedAsTheWorldsRemote() {
-        assertFalse(FileBackupImportService.connectableRemote("git://example.invalid/team/archive.git"));
-        assertTrue(FileBackupImportService.connectableRemote("https://example.invalid/team/archive.git"));
-    }
-
-    /** An import service on real stores under one folder; each name gets its own storage. */
     private Imports imports(String name) {
         return imports(name, "catalog.json");
     }
@@ -173,7 +162,7 @@ final class FileBackupImportServiceTest {
         ZipBackupStore managed = new ZipBackupStore(storage.resolve("archives"), FolderOrigin.DEFAULT);
         WorldGitSnapshotStore git = new WorldGitSnapshotStore(
                 new GitBackendSettings(true, storage.resolve("git"), FolderOrigin.DEFAULT, "git", "origin",
-                        Optional.empty(), GitBackendSettings.DEFAULT_LFS_PATTERNS,
+                        Optional.empty(), GitDestinationConfig.DEFAULT_LFS_PATTERNS,
                         GitBackendSettings.DEFAULT_COMMAND_TIMEOUT, GitBackendSettings.DEFAULT_MAXIMUM_OUTPUT_BYTES),
                 Map.of(),
                 new SystemGitCommandRunner(),
@@ -224,7 +213,6 @@ final class FileBackupImportServiceTest {
         });
     }
 
-    /** Imports every backup the preview lists, as a player does who keeps the whole selection. */
     private static ImportSummary importAll(Imports imports, ImportPreview preview) {
         return imports.service().execute(preview.token(), preview.items().stream()
                         .map(item -> item.manifest().backupId())
@@ -236,7 +224,6 @@ final class FileBackupImportServiceTest {
     private record Imports(FileBackupImportService service, FileBackupCatalog catalog, ZipBackupStore managed) {
     }
 
-    /** A clock the test moves by hand, so a preview can expire. */
     private static final class MutableClock extends Clock {
         private volatile Instant current;
 

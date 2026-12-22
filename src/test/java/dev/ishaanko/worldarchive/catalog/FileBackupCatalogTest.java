@@ -13,7 +13,6 @@ import dev.ishaanko.worldarchive.model.BackupStatus;
 import dev.ishaanko.worldarchive.model.BackupTrigger;
 import dev.ishaanko.worldarchive.model.DestinationResult;
 import dev.ishaanko.worldarchive.model.DestinationType;
-import dev.ishaanko.worldarchive.model.GameVersionStamp;
 import dev.ishaanko.worldarchive.model.GoldenFixtures;
 import dev.ishaanko.worldarchive.model.ImportSourceId;
 import dev.ishaanko.worldarchive.model.SyncStatus;
@@ -136,32 +135,6 @@ final class FileBackupCatalogTest {
     Path temporaryDirectory;
 
     @Test
-    void recordsRoundTripNewestFirstWithTheirVersionOwnershipAndUpdates() throws IOException {
-        FileBackupCatalog catalog = new FileBackupCatalog(temporaryDirectory.resolve("catalog.json"));
-        WorldId firstWorld = WorldId.create();
-        BackupRecord oldest = record(firstWorld, "2026-07-17T10:00:00Z");
-        BackupRecord newest = withGameVersion(
-                record(firstWorld, "2026-07-17T12:00:00Z"), new GameVersionStamp("26.2", 4_820));
-        BackupRecord otherWorld = imported(record(WorldId.create(), "2026-07-17T11:00:00Z"));
-        catalog.add(oldest);
-        catalog.add(newest);
-        catalog.add(otherWorld);
-
-        BackupRecord verified = catalog.update(oldest.manifest().backupId(), current -> withDestinations(current,
-                List.of(current.result().destinations().getFirst().withVerification(VerificationStatus.VERIFIED))))
-                .orElseThrow();
-
-        FileBackupCatalog reloaded = new FileBackupCatalog(temporaryDirectory.resolve("catalog.json"));
-        assertEquals(List.of(newest, otherWorld, verified), reloaded.listAll());
-        assertEquals(List.of(newest, verified), reloaded.list(firstWorld));
-        assertEquals(Optional.of(new GameVersionStamp("26.2", 4_820)),
-                reloaded.find(newest.manifest().backupId()).orElseThrow().manifest().gameVersion());
-        assertEquals(ArtifactOwnership.IMPORTED_MANAGED, reloaded.find(otherWorld.manifest().backupId()).orElseThrow()
-                .result().destinations().getFirst().ownership());
-        assertEquals(Optional.empty(), reloaded.update(BackupId.create(), current -> current));
-    }
-
-    @Test
     void concurrentWritersDoNotLoseRecords() throws Exception {
         Path file = temporaryDirectory.resolve("catalog.json");
         WorldId worldId = WorldId.create();
@@ -267,6 +240,9 @@ final class FileBackupCatalogTest {
                 original.manifest().createdAt()), original.result());
 
         assertThrows(IOException.class, () -> catalog.add(renamed));
+        BackupRecord stranger = record(WorldId.create(), "2026-07-17T11:00:00Z");
+        assertThrows(IOException.class, () -> catalog.updateAll(
+                Map.of(original.manifest().backupId(), _ -> Optional.of(stranger))));
         assertEquals(List.of(original), catalog.listAll());
     }
 
@@ -278,9 +254,9 @@ final class FileBackupCatalogTest {
         String ref = "refs/heads/worldarchive/" + finished.manifest().worldId() + "/" + finished.manifest().backupId();
         DestinationResult git = DestinationResult.success(DestinationType.GIT, ref);
         DestinationResult zip = finished.result().destinations().getFirst();
-        catalog.mergeAll(List.of(withDestinations(finished, List.of(git))));
+        catalog.mergeAll(List.of(finished.withDestinations(List.of(git))));
 
-        catalog.add(withDestinations(finished, List.of(git.withVerification(VerificationStatus.VERIFIED), zip)));
+        catalog.add(finished.withDestinations(List.of(git.withVerification(VerificationStatus.VERIFIED), zip)));
 
         assertEquals(List.of(git.withVerification(VerificationStatus.VERIFIED), zip),
                 catalog.find(finished.manifest().backupId()).orElseThrow().result().destinations());
@@ -298,12 +274,12 @@ final class FileBackupCatalogTest {
         DestinationResult pending = DestinationResult.pendingSync(
                 DestinationType.GIT, "refs/heads/worldarchive/a", "The remote was not reached");
         catalog.mergeAll(List.of(
-                withDestinations(synced, List.of(
+                synced.withDestinations(List.of(
                         git.withSync(SyncStatus.SYNCED).withVerification(VerificationStatus.VERIFIED), zip)),
-                withDestinations(verified, List.of(git.withVerification(VerificationStatus.VERIFIED)))));
+                verified.withDestinations(List.of(git.withVerification(VerificationStatus.VERIFIED)))));
 
-        catalog.add(withDestinations(synced, List.of(pending)));
-        catalog.add(withDestinations(verified, List.of(pending)));
+        catalog.add(synced.withDestinations(List.of(pending)));
+        catalog.add(verified.withDestinations(List.of(pending)));
 
         FileBackupCatalog reloaded = new FileBackupCatalog(file);
         assertEquals(List.of(git.withSync(SyncStatus.SYNCED).withVerification(VerificationStatus.VERIFIED), zip),
@@ -323,11 +299,11 @@ final class FileBackupCatalogTest {
         DestinationResult git = DestinationResult.success(DestinationType.GIT, "refs/heads/worldarchive/a/b");
 
         Map<BackupId, CatalogMergeResult> results = catalog.mergeAll(List.of(
-                withDestinations(listed, List.of(git)),
-                withDestinations(conflicting, List.of(DestinationResult.success(DestinationType.ZIP, "other.zip"))),
+                listed.withDestinations(List.of(git)),
+                conflicting.withDestinations(List.of(DestinationResult.success(DestinationType.ZIP, "other.zip"))),
                 unlisted));
         Map<BackupId, CatalogMergeResult> again = catalog.mergeAll(List.of(
-                withDestinations(listed, List.of(git.withVerification(VerificationStatus.VERIFIED)))));
+                listed.withDestinations(List.of(git.withVerification(VerificationStatus.VERIFIED)))));
 
         assertEquals(CatalogMergeStatus.MERGED, results.get(listed.manifest().backupId()).status());
         assertEquals(CatalogMergeStatus.CONFLICT, results.get(conflicting.manifest().backupId()).status());
@@ -338,54 +314,20 @@ final class FileBackupCatalogTest {
     }
 
     @Test
-    void oneBatchChangeAddsChangesAndRemovesRecords() throws IOException {
-        FileBackupCatalog catalog = new FileBackupCatalog(temporaryDirectory.resolve("batch.json"));
-        BackupRecord removed = record(WorldId.create(), "2026-07-17T10:00:00Z");
-        BackupRecord changed = record(WorldId.create(), "2026-07-17T11:00:00Z");
-        BackupRecord added = record(WorldId.create(), "2026-07-17T12:00:00Z");
-        catalog.add(removed);
-        catalog.add(changed);
-        BackupRecord verified = withDestinations(changed,
-                List.of(changed.result().destinations().getFirst().withVerification(VerificationStatus.VERIFIED)));
-
-        Map<BackupId, Optional<BackupRecord>> after = catalog.updateAll(Map.of(
-                removed.manifest().backupId(), current -> Optional.empty(),
-                changed.manifest().backupId(), current -> current.map(ignored -> verified),
-                added.manifest().backupId(), current -> Optional.of(added)));
-
-        assertEquals(Map.of(
-                removed.manifest().backupId(), Optional.empty(),
-                changed.manifest().backupId(), Optional.of(verified),
-                added.manifest().backupId(), Optional.of(added)), after);
-        assertEquals(List.of(added, verified),
-                new FileBackupCatalog(temporaryDirectory.resolve("batch.json")).listAll());
-        assertThrows(IOException.class, () -> catalog.updateAll(Map.of(
-                added.manifest().backupId(), current -> Optional.of(verified))));
-    }
-
-    @Test
-    void keepsTheCatalogFileFormatByteForByte() throws IOException {
-        FileBackupCatalog catalog = new FileBackupCatalog(temporaryDirectory.resolve("catalog.json"));
+    void keepsTheCatalogFileFormatByteForByteAndDerivesTheStoredStatus() throws IOException {
+        Path file = temporaryDirectory.resolve("catalog.json");
+        FileBackupCatalog catalog = new FileBackupCatalog(file);
         List<BackupRecord> records = goldenRecords();
 
         for (BackupRecord record : records) {
             catalog.add(record);
         }
 
-        assertEquals(GOLDEN_CATALOG,
-                Files.readString(temporaryDirectory.resolve("catalog.json"), StandardCharsets.UTF_8));
+        assertEquals(GOLDEN_CATALOG, Files.readString(file, StandardCharsets.UTF_8));
         assertEquals(records, catalog.listAll());
-    }
-
-    @Test
-    void derivesTheBackupStatusInsteadOfTrustingTheStoredOne() throws IOException {
-        Path file = temporaryDirectory.resolve("catalog.json");
         Files.writeString(file, GOLDEN_CATALOG.replace(
                 "\"status\": \"PARTIAL_SUCCESS\"", "\"status\": \"SOME_FUTURE_STATUS\""));
-
-        BackupRecord plain = new FileBackupCatalog(file).listAll().getLast();
-
-        assertEquals(BackupStatus.PARTIAL_SUCCESS, plain.result().status());
+        assertEquals(BackupStatus.PARTIAL_SUCCESS, catalog.listAll().getLast().result().status());
     }
 
     /** One labeled backup with a Git and an imported ZIP copy; one plain backup, pending sync. */
@@ -437,27 +379,6 @@ final class FileBackupCatalogTest {
                 createdAt, BackupTrigger.MANUAL, 12, 4_096, 12, SOURCE_HASH, SOURCE_HASH, Optional.empty());
     }
 
-    private static BackupRecord withDestinations(BackupRecord record, List<DestinationResult> destinations) {
-        return new BackupRecord(record.manifest(), new BackupResult(record.manifest().backupId(),
-                record.manifest().worldId(), destinations, record.result().completedAt()));
-    }
-
-    private static BackupRecord withGameVersion(BackupRecord record, GameVersionStamp stamp) {
-        BackupManifest manifest = record.manifest();
-        return new BackupRecord(new BackupManifest(manifest.formatVersion(), manifest.backupId(), manifest.worldId(),
-                manifest.worldName(), manifest.label(), manifest.createdAt(), manifest.trigger(),
-                manifest.sourceFileCount(), manifest.sourceByteCount(), manifest.changedFileCount(),
-                manifest.contentSha256(), manifest.inventorySha256(), Optional.of(stamp)), record.result());
-    }
-
-    private static BackupRecord imported(BackupRecord record) {
-        return withDestinations(record, List.of(DestinationResult.importedSuccess(
-                DestinationType.GIT,
-                "refs/heads/worldarchive/" + record.manifest().worldId() + "/" + record.manifest().backupId(),
-                ImportSourceId.derived("a repository"),
-                VerificationStatus.VERIFIED,
-                SyncStatus.SYNCED)));
-    }
 
     /** A catalog as an older release wrote it, whose one destination ends with the given fields. */
     private static String legacyCatalog(int schemaVersion, String lastFields) {

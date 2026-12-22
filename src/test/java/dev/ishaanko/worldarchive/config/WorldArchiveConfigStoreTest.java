@@ -2,7 +2,6 @@ package dev.ishaanko.worldarchive.config;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -17,7 +16,6 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import org.junit.jupiter.api.Assumptions;
@@ -108,38 +106,13 @@ final class WorldArchiveConfigStoreTest {
     void upgradesAVersion031FileAndKeepsTheOriginal() throws IOException {
         Path gameFolder = temporaryDirectory.toRealPath();
         Path world = Files.createDirectories(gameFolder.resolve("saves/World"));
-        String original = """
-                {
-                  "schemaVersion": 6,
-                  "triggers": {"manualEnabled": true, "worldExitEnabled": true, "scheduledEnabled": false,
-                    "scheduleIntervalMinutes": 30},
-                  "destinations": {
-                    "git": {
-                      "enabled": true,
-                      "repositoryRoot": "%s",
-                      "remoteName": "origin",
-                      "triggers": {"manualEnabled": true, "worldExitEnabled": true, "scheduledEnabled": true},
-                      "lfsPatterns": ["*.mca", "*.mcr", "*.dat", "*.dat_old", "*.nbt", "*.zip"],
-                      "health": {"status": "HEALTHY", "message": "Git git version 2.45.1 | LFS git-lfs/3.5.1",
-                        "checkedAt": "2026-08-01T10:00:00Z"}
-                    },
-                    "zip": {
-                      "enabled": true,
-                      "destination": "%s",
-                      "triggers": {"manualEnabled": true, "worldExitEnabled": true, "scheduledEnabled": true},
-                      "health": {"status": "HEALTHY", "message": "ZIP archive folder is ready",
-                        "checkedAt": "2026-08-01T10:00:00Z"}
-                    }
-                  },
-                  "worlds": [
-                    {"worldId": "%s", "enabled": true, "path": "%s", "remoteUrl": "git@github.com:player/world.git"}
-                  ]
-                }
-                """.formatted(
-                        json(gameFolder.resolve("worldarchive/git")),
-                        json(gameFolder.resolve("worldarchive/archives")),
-                        WORLD_ID,
-                        json(world));
+        String original = settings(6, """
+                "repositoryRoot": "%s", "health": {"status": "HEALTHY", "message": "Git 2.45.1"},
+                """.formatted(json(gameFolder.resolve("worldarchive/git"))), """
+                "destination": "%s",
+                """.formatted(json(gameFolder.resolve("worldarchive/archives"))), """
+                {"worldId": "%s", "enabled": true, "path": "%s", "remoteUrl": "git@github.com:player/world.git"}
+                """.formatted(WORLD_ID, json(world)));
         Files.createDirectories(configFile().getParent());
         Files.writeString(configFile(), original, StandardCharsets.UTF_8);
 
@@ -160,29 +133,12 @@ final class WorldArchiveConfigStoreTest {
     void upgradesAVersion013RemoteTemplateToEachWorld() throws IOException {
         Path world = Files.createDirectories(temporaryDirectory.resolve("saves/World"));
         Files.createDirectories(configFile().getParent());
-        Files.writeString(configFile(), """
-                {
-                  "schemaVersion": 4,
-                  "triggers": {"manualEnabled": true, "worldExitEnabled": true, "scheduledEnabled": false,
-                    "scheduleIntervalMinutes": 30},
-                  "destinations": {
-                    "git": {
-                      "enabled": true,
-                      "remoteName": "origin",
-                      "remoteUrlTemplate": "https://example.invalid/world-{worldId}.git",
-                      "triggers": {"manualEnabled": true, "worldExitEnabled": true, "scheduledEnabled": true},
-                      "lfsPatterns": ["*.mca"],
-                      "health": {"status": "UNCONFIGURED", "message": "Not checked", "checkedAt": "1970-01-01T00:00:00Z"}
-                    },
-                    "zip": {
-                      "enabled": true,
-                      "triggers": {"manualEnabled": true, "worldExitEnabled": true, "scheduledEnabled": true},
-                      "health": {"status": "UNCONFIGURED", "message": "Not checked", "checkedAt": "1970-01-01T00:00:00Z"}
-                    }
-                  },
-                  "worlds": [{"worldId": "%s", "enabled": true, "path": "%s"}]
-                }
-                """.formatted(WORLD_ID, json(world)), StandardCharsets.UTF_8);
+        String original = settings(4, """
+                "remoteUrlTemplate": "https://example.invalid/world-{worldId}.git",
+                """, "", """
+                {"worldId": "%s", "enabled": true, "path": "%s"}
+                """.formatted(WORLD_ID, json(world)));
+        Files.writeString(configFile(), original, StandardCharsets.UTF_8);
 
         WorldArchiveConfig upgraded = store().load();
 
@@ -199,6 +155,8 @@ final class WorldArchiveConfigStoreTest {
                 "{not-json",
                 "{}",
                 "{\"schemaVersion\":1.5}",
+                "{\"schemaVersion\":3}",
+                "{\"schemaVersion\":99}",
                 "{\"schemaVersion\":7,\"triggers\":{},\"destinations\":{},\"worlds\":[]}",
                 "{\"schemaVersion\":7,\"accessToken\":\"never\"}",
                 validFileWithoutStoragePolicy(),
@@ -206,35 +164,21 @@ final class WorldArchiveConfigStoreTest {
         for (String text : unreadable) {
             Files.writeString(configFile(), text, StandardCharsets.UTF_8);
 
-            assertThrows(UnreadableConfigurationException.class, () -> store().load(), text);
+            UnreadableConfigurationException failure =
+                    assertThrows(UnreadableConfigurationException.class, () -> store().load(), text);
             assertThrows(UnreadableConfigurationException.class, () -> store().update(config -> config, List.of()), text);
             assertEquals(text, Files.readString(configFile(), StandardCharsets.UTF_8));
+            if (failure.getCause() instanceof UnsupportedSchemaVersionException schema) {
+                assertEquals(text.contains("99"), schema.newer());
+            }
         }
-    }
-
-    @Test
-    void refusesNewerAndPreReleaseSchemasWithoutChangingThem() throws IOException {
-        Files.createDirectories(configFile().getParent());
-        for (int schemaVersion : new int[] {3, 99}) {
-            String text = "{\"schemaVersion\": " + schemaVersion + "}";
-            Files.writeString(configFile(), text, StandardCharsets.UTF_8);
-
-            UnreadableConfigurationException failure = assertThrows(UnreadableConfigurationException.class,
-                    () -> store().load());
-
-            UnsupportedSchemaVersionException schema = assertInstanceOf(
-                    UnsupportedSchemaVersionException.class, failure.getCause());
-            assertEquals(schemaVersion > WorldArchiveConfig.CURRENT_SCHEMA_VERSION, schema.newer());
-            assertEquals(text, Files.readString(configFile(), StandardCharsets.UTF_8));
-            assertFalse(Files.exists(backup(schemaVersion)));
-        }
+        assertFalse(Files.exists(backup(3)));
     }
 
     @Test
     void concurrentStoresPublishOnlyCompleteFilesAndKeepEachChange() throws Exception {
-        ExecutorService executor = Executors.newFixedThreadPool(8);
-        try {
-            List<Future<?>> writes = new ArrayList<>();
+        List<Future<?>> writes = new ArrayList<>();
+        try (var executor = Executors.newFixedThreadPool(8)) {
             for (int index = 1; index <= 32; index++) {
                 int minutes = index;
                 writes.add(executor.submit(() -> store().update(
@@ -246,11 +190,9 @@ final class WorldArchiveConfigStoreTest {
                                 config.worlds()),
                         List.of())));
             }
-            for (Future<?> write : writes) {
-                write.get();
-            }
-        } finally {
-            executor.shutdownNow();
+        }
+        for (Future<?> write : writes) {
+            write.get();
         }
 
         assertEquals(32, store().load().triggers().scheduleIntervalMinutes());
@@ -281,18 +223,22 @@ final class WorldArchiveConfigStoreTest {
     }
 
     private String validFileWithoutStoragePolicy() {
+        return settings(7, "", "", """
+                {"worldId": "%s", "enabled": true, "path": "%s"}
+                """.formatted(WORLD_ID, json(temporaryDirectory.resolve("saves/World"))));
+    }
+
+    private static String settings(int schema, String git, String zip, String world) {
+        String triggers = "{\"manualEnabled\": true, \"worldExitEnabled\": true, \"scheduledEnabled\": true}";
         return """
-                {"schemaVersion": 7,
+                {"schemaVersion": %d,
                  "triggers": {"manualEnabled": true, "worldExitEnabled": true, "scheduledEnabled": false,
                    "scheduleIntervalMinutes": 30},
                  "destinations": {
-                   "git": {"enabled": true, "remoteName": "origin",
-                     "triggers": {"manualEnabled": true, "worldExitEnabled": true, "scheduledEnabled": true},
-                     "lfsPatterns": ["*.mca"]},
-                   "zip": {"enabled": true,
-                     "triggers": {"manualEnabled": true, "worldExitEnabled": true, "scheduledEnabled": true}}},
-                 "worlds": [{"worldId": "%s", "enabled": true, "path": "%s"}]}
-                """.formatted(WORLD_ID, json(temporaryDirectory.resolve("saves/World")));
+                   "git": {%s "enabled": true, "remoteName": "origin", "lfsPatterns": ["*.mca"], "triggers": %s},
+                   "zip": {%s "enabled": true, "triggers": %s}},
+                 "worlds": [%s]}
+                """.formatted(schema, git.strip(), triggers, zip.strip(), triggers, world.strip());
     }
 
     private static String json(Path path) {

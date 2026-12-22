@@ -43,9 +43,10 @@ final class ConfigurationGateTest {
         first.close();
         assertEquals(0, idle.get());
         assertFalse(gate.awaitIdle(Duration.ofMillis(50)));
-        Thread.startVirtualThread(second::close);
+        Thread closing = Thread.startVirtualThread(second::close);
 
         assertTrue(gate.awaitIdle(Duration.ofSeconds(5)));
+        closing.join();
         assertEquals(1, idle.get());
     }
 }

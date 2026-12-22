@@ -1,5 +1,13 @@
 package dev.ishaanko.worldarchive.e2e;
 
+import static dev.ishaanko.worldarchive.e2e.GitCli.bareRepository;
+import static dev.ishaanko.worldarchive.e2e.GitCli.git;
+import static dev.ishaanko.worldarchive.e2e.GitCli.gitCopy;
+import static dev.ishaanko.worldarchive.e2e.GitCli.lfsObject;
+import static dev.ishaanko.worldarchive.e2e.GitCli.remoteBranch;
+import static dev.ishaanko.worldarchive.e2e.GitCli.remoteBranches;
+import static dev.ishaanko.worldarchive.e2e.GitCli.remoteConfig;
+
 import static dev.ishaanko.worldarchive.e2e.Engine.await;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -8,9 +16,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import dev.ishaanko.worldarchive.config.GitDestinationConfig;
 import dev.ishaanko.worldarchive.config.RemoteUpload;
-import dev.ishaanko.worldarchive.config.StoragePolicy;
 import dev.ishaanko.worldarchive.config.WorldArchiveConfig;
 import dev.ishaanko.worldarchive.core.RestoreBackupRequest;
 import dev.ishaanko.worldarchive.core.SourceCaptureObserver;
@@ -32,6 +38,7 @@ import dev.ishaanko.worldarchive.support.Digests;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -148,7 +155,7 @@ class GitConversionEndToEndTest {
         List<BackupId> backups = oldBackups(world, 2);
         BackupId damaged = backups.getFirst();
         String commit = commit(world, damaged);
-        flipMiddleByte(lfsObject(world, sha256(captured.get(damaged).get(CHANGING))));
+        flipMiddleByte(lfsObject(engine.git.repositoryFor(world.id()), captured.get(damaged).get(CHANGING)));
 
         GitConversion conversion = await(engine.recovery.convertGitBackups(world.id(), ProgressListener.NO_OP));
 
@@ -158,6 +165,28 @@ class GitConversionEndToEndTest {
         assertEquals(commit, commit(world, damaged), "the damaged backup's snapshot did not move");
         assertEquals(1, storageFormat(world, damaged));
         assertRestoresChunks(captured.get(backups.get(1)), restore(backups.get(1)));
+    }
+
+    /** The second backup reuses buckets of the first by size alone, so only the check of the whole result sees the rot. */
+    @Test
+    void aBackupWhoseReusedBucketsRottedDuringTheConversionKeepsItsOldForm() throws Exception {
+        engine = start(Engine.onlyDestination(DestinationType.GIT));
+        TestWorld world = regionWorld("Rotted");
+        List<BackupId> backups = oldBackups(world, 2);
+        BackupId second = backups.get(1);
+        String commit = commit(world, second);
+        Set<String> oldObjects = lfsObjects(world);
+        ProgressListener rotAtSecond = update -> {
+            if (update.backupId().equals(Optional.of(second))) {
+                rotObjectsExcept(world, oldObjects);
+            }
+        };
+
+        GitConversion conversion = await(engine.recovery.convertGitBackups(world.id(), rotAtSecond));
+
+        assertEquals(List.of(second), conversion.failures().stream().map(GitConversion.Failure::backupId).toList());
+        assertEquals(commit, commit(world, second));
+        assertRestoresChunks(captured.get(second), restore(second));
     }
 
     @Test
@@ -184,27 +213,31 @@ class GitConversionEndToEndTest {
      */
     @Test
     void syncReplacesOnlyTheOldFormOfTheSameBackupOnTheRemote() throws Exception {
-        Path remote = Files.createDirectories(root.resolve("remote.git"));
-        git(remote, "init", "--bare", "--quiet");
+        Path remote = bareRepository(root.resolve("remote.git"));
         TestWorld world = regionWorld("Mirrored");
-        engine = start(remoteConfig(world, remote));
+        engine = start(remoteConfig(world, remote, RemoteUpload.ONLY_WITH_SYNC));
         List<BackupId> backups = oldBackups(world, 3);
         await(engine.recovery.syncBackups(world.id(), backups, ProgressListener.NO_OP));
         Map<BackupId, String> oldOnRemote = remoteBranches(remote);
-        backups.forEach(backupId -> assertEquals(SyncStatus.SYNCED, gitCopy(backupId).syncStatus()));
+        // Versions 0.1.0 to 0.1.3 named a branch worldarchive/<world>/<backup>.
+        git(remote, "update-ref", "refs/heads/worldarchive/" + world.id() + "/" + backups.getFirst(),
+                oldOnRemote.get(backups.getFirst()));
+        backups.forEach(backupId -> assertEquals(SyncStatus.SYNCED, listed(backupId).syncStatus()));
 
         GitConversion conversion = await(engine.recovery.convertGitBackups(world.id(), ProgressListener.NO_OP));
 
         assertEquals(backups, conversion.converted());
-        backups.forEach(backupId -> assertEquals(SyncStatus.NOT_SYNCED, gitCopy(backupId).syncStatus()));
+        backups.forEach(backupId -> assertEquals(SyncStatus.NOT_SYNCED, listed(backupId).syncStatus()));
         BackupId synced = backups.get(0);
         BackupId deleted = backups.get(1);
         BackupId taken = backups.get(2);
 
         BackupResult uploaded = await(engine.recovery.syncBackup(synced, ProgressListener.NO_OP));
 
-        assertEquals(SyncStatus.SYNCED, git(uploaded).syncStatus(), uploaded.destinations().toString());
+        assertEquals(SyncStatus.SYNCED, gitCopy(uploaded).syncStatus(), uploaded.destinations().toString());
         assertEquals(commit(world, synced), remoteBranches(remote).get(synced));
+        assertEquals("", git(remote, "for-each-ref", "refs/heads/worldarchive/").strip(),
+                "the old name would keep the old form beside the new one");
 
         BackupResult removed = engine.delete(deleted, ProgressListener.NO_OP);
 
@@ -215,7 +248,7 @@ class GitConversionEndToEndTest {
         git(remote, "update-ref", takenBranch, oldOnRemote.get(synced));
         BackupResult refused = await(engine.recovery.syncBackup(taken, ProgressListener.NO_OP));
 
-        assertNotEquals(SyncStatus.SYNCED, git(refused).syncStatus(), refused.destinations().toString());
+        assertNotEquals(SyncStatus.SYNCED, gitCopy(refused).syncStatus(), refused.destinations().toString());
         assertEquals(oldOnRemote.get(synced), remoteBranches(remote).get(taken), "the other backup's branch was kept");
     }
 
@@ -226,7 +259,7 @@ class GitConversionEndToEndTest {
         TestWorld world = regionWorld("Imported");
         BackupId backup = oldBackups(world, 1).getFirst();
         DestinationResult imported = DestinationResult.importedSuccess(DestinationType.GIT,
-                gitCopy(backup).artifactId().orElseThrow(), ImportSourceId.derived("a-repository-elsewhere"),
+                listed(backup).artifactId().orElseThrow(), ImportSourceId.derived("a-repository-elsewhere"),
                 VerificationStatus.VERIFIED, SyncStatus.SYNCED);
         engine.catalog.update(backup, record -> new BackupRecord(record.manifest(), new BackupResult(
                 backup, world.id(), List.of(imported), record.result().completedAt())));
@@ -234,30 +267,7 @@ class GitConversionEndToEndTest {
         GitConversion conversion = await(engine.recovery.convertGitBackups(world.id(), ProgressListener.NO_OP));
 
         assertEquals(List.of(backup), conversion.converted());
-        assertEquals(imported, gitCopy(backup));
-    }
-
-    /**
-     * Versions 0.1.0 to 0.1.3 named a backup's branch {@code worldarchive/<world>/<backup>}. Left
-     * behind after a Sync, such a branch would keep the old form on the remote beside the new one.
-     */
-    @Test
-    void syncRemovesABranchWithAnOldNameThatHoldsTheSameBackup() throws Exception {
-        Path remote = Files.createDirectories(root.resolve("old-names.git"));
-        git(remote, "init", "--bare", "--quiet");
-        TestWorld world = regionWorld("OldNames");
-        engine = start(remoteConfig(world, remote));
-        BackupId backup = oldBackups(world, 1).getFirst();
-        await(engine.recovery.syncBackups(world.id(), List.of(backup), ProgressListener.NO_OP));
-        git(remote, "update-ref", "refs/heads/worldarchive/" + world.id() + "/" + backup,
-                remoteBranches(remote).get(backup));
-        await(engine.recovery.convertGitBackups(world.id(), ProgressListener.NO_OP));
-
-        BackupResult uploaded = await(engine.recovery.syncBackup(backup, ProgressListener.NO_OP));
-
-        assertEquals(SyncStatus.SYNCED, git(uploaded).syncStatus(), uploaded.destinations().toString());
-        assertEquals(commit(world, backup), remoteBranches(remote).get(backup));
-        assertEquals("", git(remote, "for-each-ref", "refs/heads/worldarchive/").strip());
+        assertEquals(imported, listed(backup));
     }
 
     /**
@@ -303,7 +313,7 @@ class GitConversionEndToEndTest {
         text(stream, "M 040000 " + git(repository, "rev-parse", ref + "^{tree}").strip() + " \"\"\nD .worldarchive\n");
         for (String region : regions) {
             byte[] bytes = captured.get(backupId).get(region);
-            Path lfsObject = lfsObject(world, sha256(bytes));
+            Path lfsObject = lfsObject(engine.git.repositoryFor(world.id()), bytes);
             Files.createDirectories(lfsObject.getParent());
             Files.write(lfsObject, bytes);
             text(stream, "M 100644 inline " + region + "\n");
@@ -312,7 +322,7 @@ class GitConversionEndToEndTest {
         }
         text(stream, "M 100644 inline .worldarchive-manifest.json\n");
         data(stream, manifest.getBytes(StandardCharsets.UTF_8));
-        git(repository, Optional.of(stream.toByteArray()), "fast-import", "--quiet", "--force");
+        git(repository, stream.toByteArray(), Map.of(), "fast-import", "--quiet", "--force");
     }
 
     /** The test world plus real region files. */
@@ -379,11 +389,6 @@ class GitConversionEndToEndTest {
         }
     }
 
-    private Path lfsObject(TestWorld world, String sha256) {
-        return engine.git.repositoryFor(world.id()).resolve("lfs").resolve("objects")
-                .resolve(sha256.substring(0, 2)).resolve(sha256.substring(2, 4)).resolve(sha256);
-    }
-
     private static String sha256(byte[] bytes) {
         return Digests.hex(Digests.sha256().digest(bytes));
     }
@@ -394,44 +399,24 @@ class GitConversionEndToEndTest {
         Files.move(Files.write(object.resolveSibling("rotten"), rotten), object, StandardCopyOption.REPLACE_EXISTING);
     }
 
-    private DestinationResult gitCopy(BackupId backupId) {
-        try {
-            return git(engine.catalog.find(backupId).orElseThrow().result());
+    private void rotObjectsExcept(TestWorld world, Set<String> kept) {
+        try (Stream<Path> files = Files.walk(engine.git.repositoryFor(world.id()).resolve("lfs").resolve("objects"))) {
+            for (Path object : files.filter(Files::isRegularFile).toList()) {
+                if (!kept.contains(object.getFileName().toString())) {
+                    flipMiddleByte(object);
+                }
+            }
         } catch (IOException exception) {
-            throw new IllegalStateException(exception);
+            throw new UncheckedIOException(exception);
         }
     }
 
-    private static DestinationResult git(BackupResult result) {
-        return result.destinations().stream()
-                .filter(destination -> destination.destination() == DestinationType.GIT)
-                .findFirst()
-                .orElseThrow();
-    }
-
-    /** Each backup's branch commit on the remote. */
-    private static Map<BackupId, String> remoteBranches(Path remote) throws Exception {
-        Map<BackupId, String> branches = new LinkedHashMap<>();
-        git(remote, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads/backups/").lines()
-                .filter(line -> !line.isBlank())
-                .forEach(line -> branches.put(BackupId.parse(line.substring(line.length() - 36)),
-                        line.substring(0, line.indexOf(' '))));
-        return branches;
-    }
-
-    private static String remoteBranch(Path remote, BackupId backupId) throws Exception {
-        return git(remote, "for-each-ref", "--format=%(refname)", "refs/heads/backups/").lines()
-                .filter(line -> line.endsWith(backupId.toString()))
-                .findFirst()
-                .orElseThrow();
-    }
-
-    private static WorldArchiveConfig remoteConfig(TestWorld world, Path remote) {
-        WorldArchiveConfig gitOnly = Engine.onlyDestination(DestinationType.GIT,
-                Engine.world(world.id(), world.path(), Optional.of(remote.toString()), StoragePolicy.defaults()));
-        GitDestinationConfig git = gitOnly.git();
-        return gitOnly.withGit(new GitDestinationConfig(git.enabled(), git.repository(), git.remoteName(),
-                git.triggers(), git.lfsPatterns(), RemoteUpload.ONLY_WITH_SYNC));
+    private DestinationResult listed(BackupId backupId) {
+        try {
+            return gitCopy(engine.catalog.find(backupId).orElseThrow().result());
+        } catch (IOException exception) {
+            throw new IllegalStateException(exception);
+        }
     }
 
     private Engine start(WorldArchiveConfig config) {
@@ -463,25 +448,5 @@ class GitConversionEndToEndTest {
 
     private static void text(OutputStream stream, String text) throws IOException {
         stream.write(text.getBytes(StandardCharsets.UTF_8));
-    }
-
-    private static String git(Path repository, String... arguments) throws Exception {
-        return git(repository, Optional.empty(), arguments);
-    }
-
-    private static String git(Path repository, Optional<byte[]> input, String... arguments) throws Exception {
-        List<String> command = new ArrayList<>(List.of("git", "--git-dir", repository.toString()));
-        command.addAll(List.of(arguments));
-        Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
-        try (OutputStream stdin = process.getOutputStream()) {
-            if (input.isPresent()) {
-                stdin.write(input.get());
-            }
-        }
-        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        if (!process.waitFor(30, TimeUnit.SECONDS) || process.exitValue() != 0) {
-            throw new IllegalStateException("git " + String.join(" ", arguments) + " failed: " + output);
-        }
-        return output;
     }
 }

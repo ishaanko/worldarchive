@@ -12,33 +12,20 @@ import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
 import java.util.Optional;
 
-/**
- * One JSON file per world holding the inventory of its last recorded capture. The next capture
- * compares against it to count changed files. The coordinator writes one world's file at a time
- * and replaces it atomically, so readers always see a whole file and no lock is needed.
- */
+/** The inventory of each world's last capture. The coordinator writes one world at a time, so no lock is needed. */
 public final class FileWorldInventoryStore {
     private static final int SCHEMA_VERSION = 1;
-
     private static final Gson GSON = new GsonBuilder().disableHtmlEscaping().create();
-
-    /** A 500,000-file inventory encodes to well over the generic metadata ceiling. */
     private static final int MAXIMUM_INVENTORY_BYTES = 256 * 1_024 * 1_024;
-
     private static final JsonFields<IOException> FIELDS = new JsonFields<>(IOException::new);
-
     private final Path directory;
 
     public FileWorldInventoryStore(Path directory) {
-        this.directory = Objects.requireNonNull(directory, "directory")
-                .toAbsolutePath()
-                .normalize();
+        this.directory = directory.toAbsolutePath().normalize();
     }
 
-    /** The world's last inventory, or empty when none was saved yet. A damaged file is an IOException. */
     public Optional<WorldInventory> load(WorldId worldId) throws IOException {
         String json;
         try {
@@ -54,13 +41,12 @@ public final class FileWorldInventoryStore {
     }
 
     public void save(WorldId worldId, WorldInventory inventory) throws IOException {
-        Objects.requireNonNull(inventory, "inventory");
         String json = GSON.toJson(encode(worldId, inventory)) + "\n";
         AtomicFiles.writeUtf8(file(worldId), json, MAXIMUM_INVENTORY_BYTES);
     }
 
     private Path file(WorldId worldId) {
-        return directory.resolve(Objects.requireNonNull(worldId, "worldId") + ".json");
+        return directory.resolve(worldId + ".json");
     }
 
     private static JsonObject encode(WorldId worldId, WorldInventory inventory) {

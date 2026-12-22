@@ -4,13 +4,16 @@ import dev.ishaanko.worldarchive.core.WorldInventory;
 import dev.ishaanko.worldarchive.model.BackupId;
 import dev.ishaanko.worldarchive.model.BackupManifest;
 import dev.ishaanko.worldarchive.support.Digests;
+import dev.ishaanko.worldarchive.support.ParallelWork;
 import dev.ishaanko.worldarchive.support.PortablePath;
-import java.io.BufferedOutputStream;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.lang.foreign.Arena;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -24,7 +27,6 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.SortedMap;
@@ -32,80 +34,52 @@ import java.util.TreeMap;
 import java.util.stream.Stream;
 
 /**
- * Reads snapshots back with two Git processes: {@code ls-tree} lists the files and one
- * {@code cat-file --batch} returns the commit, the manifest, every file, and the index and bucket
- * pointers of every bucketed region. Each file is hashed on the way, a bucketed region counts as
- * the file its index describes, and the result must match the manifest before a snapshot counts
- * as good. A content check and a restore also rebuild each bucketed region from its bucket
- * objects and require the size and SHA-256 its index records for the rebuilt file. Nothing else
- * in the repository is read, so a damaged object that no snapshot uses never fails a backup.
+ * Reads snapshots back and proves them against their manifest. Only what a snapshot names is read, so a damaged object
+ * that no snapshot uses never fails a backup.
  */
 final class GitSnapshotReader {
     private static final int MAXIMUM_MANIFEST_BYTES = 1_024 * 1_024;
-
     private static final int MAXIMUM_COMMIT_BYTES = 64 * 1_024;
-
-    private static final int BUFFER_BYTES = 64 * 1_024;
-
     private final GitRepository repository;
-
     private final GitLfsObjects lfs;
 
     GitSnapshotReader(GitRepository repository, GitLfsObjects lfs) {
-        this.repository = Objects.requireNonNull(repository, "repository");
-        this.lfs = Objects.requireNonNull(lfs, "lfs");
+        this.repository = repository;
+        this.lfs = lfs;
     }
 
-    /** How much of each Git LFS object a read checks. */
+    /** Whether each Git LFS object must exist with its size, or must also hold the bytes its name promises. */
     enum LfsCheck {
-        /** Each object must exist with its size. */
-        SIZE,
-        /** Each object's bytes must hash to its pointer. */
-        CONTENT
+        SIZE, CONTENT
     }
 
-    /**
-     * What a read proved: the manifest, every file, the LFS object behind each LFS file, and the
-     * buckets of each bucketed region.
-     */
     record Contents(
             GitSnapshotManifest manifest,
             WorldInventory inventory,
             Map<String, GitLfsPointer> lfsFiles,
             List<GitRegionFile> regions) {
-        Contents {
-            Objects.requireNonNull(manifest, "manifest");
-            Objects.requireNonNull(inventory, "inventory");
-            lfsFiles = Map.copyOf(lfsFiles);
-            regions = List.copyOf(regions);
-        }
     }
 
-    /** Reads and checks a snapshot without writing anything. */
     Contents verify(GitSnapshot snapshot, LfsCheck check)
             throws IOException, InterruptedException, GitStorageException {
         Contents contents = read(snapshot, Optional.empty());
-        for (GitLfsPointer pointer : contents.lfsFiles().values()) {
-            if (check == LfsCheck.SIZE) {
+        if (check == LfsCheck.SIZE) {
+            for (GitLfsPointer pointer : contents.lfsFiles().values()) {
                 lfs.requireSize(pointer);
-            } else {
-                lfs.requireContent(pointer);
             }
-        }
-        for (GitRegionFile region : contents.regions()) {
-            if (check == LfsCheck.SIZE) {
+            for (GitRegionFile region : contents.regions()) {
                 requireBucketSizes(region);
-            } else {
-                rebuild(region, OutputStream.nullOutputStream());
             }
+            return contents;
         }
+        ParallelWork.<GitLfsPointer, GitStorageException>forEach(contents.lfsFiles().values(), ParallelWork.CPU_WORKERS,
+                pointer -> lfs.copyTo(pointer, OutputStream.nullOutputStream()));
+        ParallelWork.<GitRegionFile, GitStorageException>forEach(contents.regions(), ParallelWork.CPU_WORKERS,
+                region -> rebuild(region, file -> { }));
         return contents;
     }
 
-    /**
-     * Checks a snapshot that was just written from a capture: every file must equal the captured
-     * one, and a difference names the file. LFS objects are left to the writer, which made them.
-     */
+    /** Requires every file to equal the captured one. The writer has already proven the LFS objects it made. */
     Contents verifyWritten(GitSnapshot snapshot, WorldInventory captured)
             throws IOException, InterruptedException, GitStorageException {
         Contents contents = read(snapshot, Optional.empty());
@@ -122,34 +96,29 @@ final class GitSnapshotReader {
         return contents;
     }
 
-    /**
-     * Reads and checks a snapshot while writing its files into an empty staging folder. The
-     * commit and manifest are checked against the expected manifest before any file is written,
-     * and every LFS object is hashed as it is copied into place. A bucketed region is written as
-     * its rebuilt file, the compacted region file its index describes.
-     */
+    /** Writes into an empty staging folder, and nothing before the snapshot matches the expected manifest. */
     Contents restore(GitSnapshot snapshot, BackupManifest expected, Path staging)
             throws IOException, InterruptedException, GitStorageException {
         Contents contents = read(snapshot, Optional.of(new Restore(expected, staging)));
-        for (Map.Entry<String, GitLfsPointer> file : contents.lfsFiles().entrySet()) {
-            try (OutputStream target = create(staging, file.getKey())) {
-                lfs.copyTo(file.getValue(), target);
-            }
-        }
-        for (GitRegionFile region : contents.regions()) {
-            try (OutputStream target = new BufferedOutputStream(create(staging, region.path()), BUFFER_BYTES)) {
-                rebuild(region, target);
-            }
-        }
+        ParallelWork.<Map.Entry<String, GitLfsPointer>, GitStorageException>forEach(
+                contents.lfsFiles().entrySet(), ParallelWork.CPU_WORKERS, file -> {
+                    try (OutputStream target = create(staging, file.getKey())) {
+                        lfs.copyTo(file.getValue(), target);
+                    }
+                });
+        ParallelWork.<GitRegionFile, GitStorageException>forEach(contents.regions(), ParallelWork.CPU_WORKERS,
+                region -> rebuild(region, file -> {
+                    try (FileChannel target = FileChannel.open(createParents(staging, region.path()),
+                            StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
+                        while (file.hasRemaining()) {
+                            target.write(file);
+                        }
+                    }
+                }));
         return contents;
     }
 
-    /**
-     * The bucketed regions of a snapshot by world path, read with one {@code ls-tree} and one
-     * {@code cat-file --batch}, for the next backup to reuse. Nothing here is checked against the
-     * LFS store: the writer checks each bucket object it reuses. A snapshot whose regions cannot
-     * be read offers none, and the next backup writes every region again.
-     */
+    /** What the next backup may reuse; nothing when the regions cannot be read, and then it writes them all again. */
     Map<String, GitRegionFile> reusableRegions(GitSnapshot snapshot) throws IOException, InterruptedException {
         try {
             List<GitTreeValidator.Listing> listing = new ArrayList<>(1);
@@ -174,10 +143,7 @@ final class GitSnapshotReader {
         }
     }
 
-    /**
-     * The manifests of several snapshots, read with one Git process. A snapshot whose commit or
-     * manifest is missing or does not match is left out; the caller counts it as a problem.
-     */
+    /** Leaves out a snapshot whose commit or manifest is missing or does not match; the caller counts it as a problem. */
     Map<BackupId, BackupManifest> manifests(Collection<GitSnapshot> snapshots)
             throws IOException, InterruptedException, GitStorageException {
         Map<String, BackupManifest> byCommit = manifestsByCommit(snapshots.stream().map(GitSnapshot::commitId).toList());
@@ -191,10 +157,7 @@ final class GitSnapshotReader {
         return manifests;
     }
 
-    /**
-     * The manifest of each commit whose commit object repeats the manifest's identity and time,
-     * read with one Git process; other commits, such as ones WorldArchive did not write, are left out.
-     */
+    /** Leaves out commits that WorldArchive did not write. */
     Map<String, BackupManifest> manifestsByCommit(List<String> commits)
             throws IOException, InterruptedException, GitStorageException {
         Map<String, BackupManifest> manifests = new LinkedHashMap<>();
@@ -219,10 +182,7 @@ final class GitSnapshotReader {
         return manifests;
     }
 
-    /**
-     * The LFS objects that any object in the repository points at. Compaction runs this after
-     * Git dropped every unreachable object, so the answer is what the remaining snapshots use.
-     */
+    /** The LFS objects that any object in the repository points at, reachable or not. */
     Set<String> referencedLfsObjects() throws IOException, InterruptedException, GitStorageException {
         List<String> smallBlobs = new ArrayList<>();
         repository.stream(GitCommand.Input.NONE, output -> {
@@ -252,11 +212,6 @@ final class GitSnapshotReader {
         return referenced;
     }
 
-    /**
-     * Lists the tree, then reads the commit, the manifest and every file with one
-     * {@code cat-file --batch}, and requires the files to match the manifest. A restore also
-     * writes each ordinary file into its staging folder.
-     */
     private Contents read(GitSnapshot snapshot, Optional<Restore> restore)
             throws IOException, InterruptedException, GitStorageException {
         List<GitTreeValidator.Listing> listing = new ArrayList<>(1);
@@ -286,7 +241,6 @@ final class GitSnapshotReader {
         return new Contents(files.manifest(), inventory, files.lfsFiles, files.regions);
     }
 
-    /** Requires each bucket object of a region to exist with its size. */
     private void requireBucketSizes(GitRegionFile region) throws IOException, GitStorageException {
         try {
             for (GitLfsPointer bucket : region.buckets().values()) {
@@ -297,27 +251,29 @@ final class GitSnapshotReader {
         }
     }
 
-    /**
-     * Writes the rebuilt file of a bucketed region to {@code target}. Each bucket object's bytes
-     * must hash to its pointer first, so a damaged object is set aside and the next backup or
-     * download writes it again; then the file rebuilt from the objects must have the size and
-     * SHA-256 of its index. Memory stays a few buffers per bucket.
-     */
-    private void rebuild(GitRegionFile region, OutputStream target)
+    @FunctionalInterface
+    private interface RegionTarget {
+        void write(ByteBuffer file) throws IOException;
+    }
+
+    private void rebuild(GitRegionFile region, RegionTarget target)
             throws IOException, InterruptedException, GitStorageException {
-        if (Thread.interrupted()) {
-            throw new InterruptedException("Reading a Git snapshot was cancelled");
-        }
-        try {
-            for (GitLfsPointer bucket : region.buckets().values()) {
-                lfs.requireContent(bucket);
+        long buckets = region.buckets().values().stream().mapToLong(GitLfsPointer::size).sum();
+        try (var _ = Region.reserve(buckets + region.index().storedSize()); Arena arena = Arena.ofConfined()) {
+            List<Region.Chunk> chunks = new ArrayList<>();
+            for (Map.Entry<Integer, GitLfsPointer> bucket : region.buckets().entrySet()) {
+                if (bucket.getValue().size() > Region.MAXIMUM_BUCKET_BYTES) {
+                    throw new GitStorageException("One of its buckets is larger than it can be; the snapshot is damaged");
+                }
+                chunks.addAll(Region.decode(bucket.getKey(), lfs.read(bucket.getValue(), arena)));
             }
-            RegionAssembler.StoredRegion rebuilt = RegionAssembler.fromBuckets(List.copyOf(region.buckets().keySet()),
-                    number -> lfs.open(region.buckets().get(number)), target);
-            if (rebuilt.size() != region.index().storedSize() || !rebuilt.sha256().equals(region.index().storedSha256())) {
-                throw new GitStorageException("Its buckets do not rebuild the file the snapshot recorded; the snapshot is"
-                        + " damaged");
+            ByteBuffer file = Region.ofBuckets(chunks).compacted(arena);
+            if (file.remaining() != region.index().storedSize()
+                    || !Digests.sha256(file).equals(region.index().storedSha256())) {
+                throw new GitStorageException(
+                        "Its buckets do not rebuild the file the snapshot recorded; the snapshot is damaged");
             }
+            target.write(file);
         } catch (GitStorageException exception) {
             throw damaged(region.path(), exception);
         }
@@ -328,13 +284,11 @@ final class GitSnapshotReader {
                 + exception.getMessage(), exception);
     }
 
-    /** Asks {@code cat-file --batch} for a region's index and then its buckets in ascending number. */
     private static void appendRequest(StringBuilder request, GitTreeValidator.RegionParts region) {
         request.append(region.index().objectId()).append('\n');
         region.buckets().values().forEach(bucket -> request.append(bucket.objectId()).append('\n'));
     }
 
-    /** Reads what {@link #appendRequest} asked for: the index, which must be valid, and a pointer per bucket. */
     private static GitRegionFile readRegion(GitTreeValidator.RegionParts region, GitObjectStream objects)
             throws IOException, GitStorageException {
         try {
@@ -352,7 +306,6 @@ final class GitSnapshotReader {
         }
     }
 
-    /** One blob smaller than a Git LFS pointer can be. */
     private static byte[] smallBlob(GitObjectStream objects, String path) throws IOException, GitStorageException {
         GitObjectStream.Header header = objects.next(path);
         if (header.missing() || !header.type().equals("blob")) {
@@ -365,11 +318,9 @@ final class GitSnapshotReader {
         return objects.bytes(header, GitLfsPointer.MAXIMUM_BYTES);
     }
 
-    /** What a restore must find and where it writes. */
     private record Restore(BackupManifest expected, Path staging) {
     }
 
-    /** The snapshot's manifest names this backup, and its commit repeats the manifest's identity and time. */
     private static boolean matches(GitSnapshot snapshot, Commit commit, GitSnapshotManifest manifest) {
         return names(snapshot, manifest.manifest()) && binds(commit, manifest);
     }
@@ -378,7 +329,7 @@ final class GitSnapshotReader {
         return manifest.worldId().equals(snapshot.worldId()) && manifest.backupId().equals(snapshot.backupId());
     }
 
-    /** The commit's message repeats the manifest's source identity and the commit has the manifest's time. */
+    /** A commit repeats its manifest's identity and time, so neither can be swapped alone. */
     private static boolean binds(Commit commit, GitSnapshotManifest manifest) {
         return commit.message().stripTrailing().equals(manifest.commitMessage().stripTrailing())
                 && commit.committedAt().getEpochSecond() == manifest.manifest().createdAt().getEpochSecond();
@@ -423,12 +374,16 @@ final class GitSnapshotReader {
     }
 
     private static OutputStream create(Path staging, String path) throws IOException {
-        Path target = PortablePath.resolveInside(staging, path);
-        Files.createDirectories(target.getParent());
-        return Files.newOutputStream(target, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
+        return Files.newOutputStream(createParents(staging, path),
+                StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
     }
 
-    /** The committer time and message of a commit object. */
+    private static Path createParents(Path staging, String path) throws IOException {
+        Path target = PortablePath.resolveInside(staging, path);
+        Files.createDirectories(target.getParent());
+        return target;
+    }
+
     private record Commit(Instant committedAt, String message) {
         static Optional<Commit> parse(byte[] object) {
             String text = new String(object, StandardCharsets.UTF_8);
@@ -451,11 +406,7 @@ final class GitSnapshotReader {
         }
     }
 
-    /**
-     * Reads one snapshot from {@code cat-file --batch}: the commit and the manifest first, which
-     * must match each other, the snapshot's ref and any expected manifest before a file is read,
-     * then every file.
-     */
+    /** The commit and manifest come first and must match each other and the ref before any file is read. */
     private static final class FileReader implements GitCommandRunner.OutputReader {
         private final GitSnapshot snapshot;
 

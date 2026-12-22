@@ -19,51 +19,23 @@ final class PathSafetyTest {
     Path temporaryDirectory;
 
     @Test
-    void rejectsExistingAndMissingDestinationsInsideWorld() throws IOException {
+    void refusesDestinationsInsideAWorldAlsoThroughALink() throws IOException {
         Path world = Files.createDirectory(temporaryDirectory.resolve("world"));
         Path existing = Files.createDirectory(world.resolve("backups"));
         List<Path> worlds = PathSafety.canonicalizeAll(List.of(world));
-
         assertThrows(IOException.class, () -> PathSafety.requireOutsideWorlds(existing, worlds));
         assertThrows(IOException.class, () -> PathSafety.requireOutsideWorlds(world.resolve("missing/nested"), worlds));
-    }
 
-    @Test
-    void rejectsADestinationThatReachesAWorldThroughALink() throws IOException {
-        Path world = Files.createDirectory(temporaryDirectory.resolve("world"));
         Path link = temporaryDirectory.resolve("world-link");
         try {
             Files.createSymbolicLink(link, world);
         } catch (IOException | UnsupportedOperationException exception) {
             Assumptions.abort("Symbolic links are not available: " + exception.getMessage());
         }
-
-        assertThrows(IOException.class, () -> PathSafety.requireOutsideWorlds(
-                link.resolve("backups"), PathSafety.canonicalizeAll(List.of(world))));
+        assertThrows(IOException.class, () -> PathSafety.requireOutsideWorlds(link.resolve("new"), worlds));
     }
 
-    @Test
-    void allowsCanonicalSiblingDestination() throws IOException {
-        Path world = Files.createDirectory(temporaryDirectory.resolve("world"));
-        Path sibling = temporaryDirectory.resolve("backups/new");
-
-        assertEquals(
-                PathSafety.canonicalize(sibling),
-                PathSafety.requireOutsideWorlds(sibling, PathSafety.canonicalizeAll(List.of(world))));
-    }
-
-    @Test
-    void validatesEveryConfiguredDestination() throws IOException {
-        Path world = Files.createDirectory(temporaryDirectory.resolve("world"));
-        Path sibling = Files.createDirectory(temporaryDirectory.resolve("zips"));
-        WorldArchiveConfig unsafe = WorldArchiveConfig.defaults()
-                .withGit(GitDestinationConfig.defaults().withRepository(Optional.of(world.resolve("git"))))
-                .withZip(ZipDestinationConfig.defaults().withDestination(Optional.of(sibling)));
-
-        assertThrows(IOException.class, () -> unsafe.validateDestinations(List.of(world)));
-    }
-
-    /** A folder on a drive that is not connected must not stop the settings from loading. */
+    // A folder on a drive that is not connected must not stop the settings from loading.
     @Test
     @EnabledOnOs(OS.WINDOWS)
     void aFolderOnAMissingDriveStaysAsWritten() throws IOException {

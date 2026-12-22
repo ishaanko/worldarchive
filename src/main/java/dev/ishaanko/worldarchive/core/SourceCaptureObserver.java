@@ -3,10 +3,7 @@ package dev.ishaanko.worldarchive.core;
 import java.io.IOException;
 import java.nio.file.Path;
 
-/**
- * Hooks around each file copy of a capture, which tests use to change or block a world while it
- * is copied. Several copy workers call them at once, for different files.
- */
+/** Lets tests change or block a world while it is copied; several copy workers call it at once. */
 public interface SourceCaptureObserver {
     SourceCaptureObserver NONE = new SourceCaptureObserver() {
     };

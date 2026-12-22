@@ -1,22 +1,102 @@
 package dev.ishaanko.worldarchive.support;
 
+import java.io.IOException;
+import java.nio.file.AccessDeniedException;
+import java.nio.file.FileVisitResult;
+import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.DosFileAttributeView;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFilePermission;
+import java.util.EnumSet;
+import java.util.stream.Stream;
 
-/**
- * Tells plain files and folders apart from links and special entries. Pass attributes read with
- * {@link LinkOption#NOFOLLOW_LINKS}: a symbolic link then is neither a file nor a folder, and on
- * Windows every other reparse point, such as a junction, reports {@code isOther()}.
- */
 public final class FileSystemSafety {
     private FileSystemSafety() {
     }
 
+    /** Pass attributes read with NOFOLLOW_LINKS; a Windows junction reports isDirectory() and isOther(). */
     public static boolean isOrdinaryDirectory(BasicFileAttributes attributes) {
         return attributes.isDirectory() && !attributes.isOther();
     }
 
-    public static boolean isOrdinaryRegularFile(BasicFileAttributes attributes) {
-        return attributes.isRegularFile();
+    /** Removes a link or junction itself, never its target. A missing tree is already deleted. */
+    public static void deleteTree(Path tree) throws IOException {
+        Files.walkFileTree(tree, new SimpleFileVisitor<>() {
+            @Override
+            public FileVisitResult preVisitDirectory(Path directory, BasicFileAttributes attributes)
+                    throws IOException {
+                if (!isOrdinaryDirectory(attributes)) {
+                    delete(tree, directory);
+                    return FileVisitResult.SKIP_SUBTREE;
+                }
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) throws IOException {
+                delete(tree, file);
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult visitFileFailed(Path file, IOException failure) throws IOException {
+                if (failure instanceof NoSuchFileException) {
+                    return FileVisitResult.CONTINUE;
+                }
+                throw failure;
+            }
+
+            @Override
+            public FileVisitResult postVisitDirectory(Path directory, IOException failure) throws IOException {
+                if (failure != null) {
+                    throw failure;
+                }
+                delete(tree, directory);
+                return FileVisitResult.CONTINUE;
+            }
+        });
+    }
+
+    public static void deleteContents(Path folder) throws IOException {
+        try (Stream<Path> children = Files.list(folder)) {
+            for (Path child : children.toList()) {
+                deleteTree(child);
+            }
+        }
+    }
+
+    // Git's objects are read-only files, which Windows does not delete, and so are captures of WorldArchive 0.3.9.
+    private static void delete(Path tree, Path path) throws IOException {
+        try {
+            Files.deleteIfExists(path);
+        } catch (AccessDeniedException exception) {
+            if (!path.equals(tree)) {
+                makeWritable(path.getParent());
+            }
+            makeWritable(path);
+            Files.deleteIfExists(path);
+        }
+    }
+
+    private static void makeWritable(Path path) throws IOException {
+        PosixFileAttributeView posix = Files.getFileAttributeView(
+                path, PosixFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
+        if (posix != null) {
+            posix.setPermissions(EnumSet.of(
+                    PosixFilePermission.OWNER_READ,
+                    PosixFilePermission.OWNER_WRITE,
+                    PosixFilePermission.OWNER_EXECUTE));
+            return;
+        }
+        DosFileAttributeView dos = Files.getFileAttributeView(
+                path, DosFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
+        if (dos != null) {
+            dos.setReadOnly(false);
+        }
     }
 }

@@ -2,7 +2,6 @@ package dev.ishaanko.worldarchive.runtime;
 
 import dev.ishaanko.worldarchive.model.OperationProgress;
 import java.util.List;
-import java.util.Objects;
 import java.util.OptionalDouble;
 import java.util.concurrent.atomic.AtomicReference;
 import net.minecraft.ChatFormatting;
@@ -14,14 +13,6 @@ import net.minecraft.client.gui.components.toasts.ToastManager;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.FormattedCharSequence;
 
-/**
- * Backup toast that stays visible with a live progress bar while an unattended backup runs, then
- * shows the color-coded outcome briefly and hides. While the backup can still be cancelled the
- * toast draws a Cancel button. Toasts receive no input of their own, so the monitor forwards
- * screen clicks to {@link #mouseClicked}, and only while the toast manager still shows this toast;
- * {@link #getToken} is the toast itself for that check. Progress arrives from worker threads;
- * rendering reads one immutable state snapshot.
- */
 final class BackupProgressToast implements Toast {
     private static final Component TITLE =
             Component.literal("WorldArchive").withStyle(ChatFormatting.BOLD);
@@ -33,137 +24,80 @@ final class BackupProgressToast implements Toast {
             Component.translatable("screen.worldarchive.backup_toast.cancelling");
 
     private static final int WIDTH = 200;
-
     private static final int HEIGHT = 40;
-
     private static final int TEXT_X = 8;
-
     private static final int MAX_ROWS = 2;
-
     private static final long FINISHED_VISIBLE_MS = 6_000;
-
     private static final int BACKGROUND = 0xF0161616;
-
     private static final int BORDER = 0xFFA0A0A0;
-
     private static final int TITLE_COLOR = 0xFFFFFFFF;
-
     private static final int RUNNING_COLOR = 0xFFC0C0C0;
-
     private static final int SUCCESS_COLOR = 0xFF55FF55;
-
     private static final int WARNING_COLOR = 0xFFFFFF55;
-
     private static final int ERROR_COLOR = 0xFFFF5555;
-
     private static final int BAR_BACKGROUND = 0xFF303030;
-
     private static final int BAR_PROGRESS = 0xFF5AAE61;
-
     private static final int BUTTON_TOP = 4;
-
     private static final int BUTTON_HEIGHT = 12;
-
     private static final int BUTTON_PADDING = 4;
-
     private static final int BUTTON_RIGHT_MARGIN = 6;
-
     private static final int BUTTON_BACKGROUND = 0xFF2A2A2A;
-
     private static final int BUTTON_BORDER = 0xFF808080;
-
     private static final int BUTTON_BORDER_HOVERED = 0xFFFFFFFF;
-
     private final Minecraft minecraft;
-
     private final Font font;
-
     private final Runnable cancel;
-
     private final AtomicReference<State> state;
-
     private final int buttonLeft;
-
     private final int buttonWidth;
 
-    // Where the toast manager last placed this toast, in GUI coordinates, and whether it has
-    // placed it at all. Written and read on the render thread only.
+    // Where the toast manager last placed this toast; render thread only.
     private float left;
-
     private float top;
-
     private boolean placed;
-
     private long hideAtVisibleMs = Long.MAX_VALUE;
-
     private Toast.Visibility visibility = Toast.Visibility.SHOW;
-
     private Component renderedMessage;
-
     private List<FormattedCharSequence> renderedLines = List.of();
 
-    /** A toast that only shows an outcome; it has no Cancel button. */
     BackupProgressToast(Minecraft minecraft, Component message) {
-        this(minecraft, message, () -> { }, false);
+        this(minecraft, message, null);
     }
 
-    /** A toast for a running backup; {@code cancel} asks that backup to stop. */
     BackupProgressToast(Minecraft minecraft, Component message, Runnable cancel) {
-        this(minecraft, message, cancel, true);
-    }
-
-    private BackupProgressToast(
-            Minecraft minecraft,
-            Component message,
-            Runnable cancel,
-            boolean cancellable) {
-        this.minecraft = Objects.requireNonNull(minecraft, "minecraft");
+        this.minecraft = minecraft;
         this.font = minecraft.font;
-        this.cancel = Objects.requireNonNull(cancel, "cancel");
+        this.cancel = cancel;
         this.state = new AtomicReference<>(new State(
-                message, RUNNING_COLOR, OptionalDouble.empty(), false, cancellable, false));
+                message, RUNNING_COLOR, OptionalDouble.empty(), cancel == null ? Phase.RUNNING : Phase.CANCELLABLE));
         this.buttonWidth = font.width(CANCEL_LABEL) + BUTTON_PADDING * 2;
         this.buttonLeft = WIDTH - BUTTON_RIGHT_MARGIN - buttonWidth;
     }
 
-    /** Shows the backup's current phase and completed fraction; ignored once finished or cancelling. */
     void progress(OperationProgress progress) {
         Component message = Component.literal(progress.message());
-        OptionalDouble fraction = clampFraction(progress.fraction());
-        state.updateAndGet(current -> current.finished() || current.cancelling()
+        state.updateAndGet(current -> current.phase() == Phase.FINISHED || current.phase() == Phase.CANCELLING
                 ? current
-                : new State(message, RUNNING_COLOR, fraction, false, current.cancellable(), false));
+                : new State(message, RUNNING_COLOR, progress.fraction(), current.phase()));
     }
 
-    /** Switches to the outcome message; the toast hides a few seconds later. */
     void finish(Component message, Notice.Severity severity) {
         int color = switch (severity) {
             case SUCCESS -> SUCCESS_COLOR;
             case WARNING -> WARNING_COLOR;
             case ERROR -> ERROR_COLOR;
         };
-        state.set(new State(message, color, OptionalDouble.of(1), true, false, false));
+        state.set(new State(message, color, OptionalDouble.of(1), Phase.FINISHED));
     }
 
-    /**
-     * Handles a screen click in GUI coordinates. Returns true when the click landed on
-     * the Cancel button, in which case the backup was asked to stop and the button is gone.
-     */
     boolean mouseClicked(double mouseX, double mouseY) {
-        State current = state.get();
-        if (!placed || !current.cancellable() || !overButton(mouseX, mouseY)) {
+        if (!placed || state.get().phase() != Phase.CANCELLABLE || !overButton(mouseX, mouseY)) {
             return false;
         }
         cancel.run();
-        state.updateAndGet(latest -> latest.finished()
+        state.updateAndGet(latest -> latest.phase() == Phase.FINISHED
                 ? latest
-                : new State(
-                        CANCELLING,
-                        RUNNING_COLOR,
-                        latest.fraction(),
-                        false,
-                        false,
-                        true));
+                : new State(CANCELLING, RUNNING_COLOR, latest.fraction(), Phase.CANCELLING));
         return true;
     }
 
@@ -192,7 +126,7 @@ final class BackupProgressToast implements Toast {
 
     @Override
     public void update(ToastManager manager, long visibleTimeMs) {
-        if (!state.get().finished()) {
+        if (state.get().phase() != Phase.FINISHED) {
             return;
         }
         if (hideAtVisibleMs == Long.MAX_VALUE) {
@@ -212,7 +146,7 @@ final class BackupProgressToast implements Toast {
         graphics.fill(0, 0, WIDTH, HEIGHT, BACKGROUND);
         graphics.outline(0, 0, WIDTH, HEIGHT, BORDER);
         graphics.text(font, TITLE, TEXT_X, 7, TITLE_COLOR, false);
-        if (current.cancellable()) {
+        if (current.phase() == Phase.CANCELLABLE) {
             renderButton(graphics);
         }
         int y = 19;
@@ -220,7 +154,7 @@ final class BackupProgressToast implements Toast {
             graphics.text(font, line, TEXT_X, y, current.color(), false);
             y += 10;
         }
-        if (!current.finished()) {
+        if (current.phase() != Phase.FINISHED) {
             renderBar(graphics, current.fraction(), visibleTimeMs);
         }
     }
@@ -271,7 +205,6 @@ final class BackupProgressToast implements Toast {
             graphics.fill(TEXT_X, barY, TEXT_X + Math.min(barWidth, filled), barY + 3, BAR_PROGRESS);
             return;
         }
-        // Unknown total: a sliding segment shows the backup is still moving.
         int segment = barWidth / 4;
         int travel = barWidth - segment;
         long period = 1_200;
@@ -300,27 +233,13 @@ final class BackupProgressToast implements Toast {
         return renderedLines;
     }
 
-    private static OptionalDouble clampFraction(OptionalDouble fraction) {
-        if (fraction.isEmpty() || !Double.isFinite(fraction.orElseThrow())) {
-            return OptionalDouble.empty();
-        }
-        return OptionalDouble.of(Math.clamp(fraction.orElseThrow(), 0, 1));
+    private enum Phase {
+        RUNNING,
+        CANCELLABLE,
+        CANCELLING,
+        FINISHED
     }
 
-    /**
-     * One render snapshot. {@code cancellable} draws the button; {@code cancelling} holds
-     * the "Cancelling" text until the outcome arrives.
-     */
-    private record State(
-            Component message,
-            int color,
-            OptionalDouble fraction,
-            boolean finished,
-            boolean cancellable,
-            boolean cancelling) {
-        private State {
-            Objects.requireNonNull(message, "message");
-            Objects.requireNonNull(fraction, "fraction");
-        }
+    private record State(Component message, int color, OptionalDouble fraction, Phase phase) {
     }
 }

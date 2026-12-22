@@ -38,6 +38,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Queue;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -53,10 +54,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-/**
- * The open world's backups, driven by a fake integrated server against the real engine: the save
- * that comes first, the world-exit backup, cancel, a server that vanished, and the schedule.
- */
 class LiveWorldBackupsTest {
     private static final Duration SCHEDULE = Duration.ofMinutes(30);
 
@@ -64,17 +61,11 @@ class LiveWorldBackupsTest {
     Path root;
 
     private final AtomicLong nanos = new AtomicLong();
-
     private final Reports reports = new Reports();
-
     private final CountDownLatch copying = new CountDownLatch(1);
-
     private final CountDownLatch release = new CountDownLatch(1);
-
     private Engine engine;
-
     private WorldIdentityResolver resolver;
-
     private LiveWorldBackups live;
 
     @AfterEach
@@ -164,7 +155,6 @@ class LiveWorldBackupsTest {
         assertEquals(0, reports.started.size());
     }
 
-    /** Quitting while a manual backup copies the world: the exit backup waits for that copy and records the final save. */
     @Test
     void quittingWhileABackupCopiesTheWorldStillBacksUpItsFinalState() throws Exception {
         start(Engine.defaultConfig(), holdFirstCapture());
@@ -274,6 +264,28 @@ class LiveWorldBackupsTest {
         assertNoWorldCopies(engine.storage.resolve("capture-temp"));
     }
 
+    @Test
+    void aCancelWhileTheServerSavesKeepsSettingsWaitingUntilTheBackupStopped() throws Exception {
+        start(Engine.defaultConfig(), SourceCaptureObserver.NONE);
+        FakeServer server = new FakeServer(TestWorld.create(engine, "Saving"));
+        CompletableFuture<BackupResult> backup = backUp(open(server));
+        List<Boolean> idleAfterCancel = new ArrayList<>();
+        server.duringSave = () -> {
+            assertTrue(backup.cancel(true));
+            idleAfterCancel.add(engine.graph.gate().awaitIdle(Duration.ZERO));
+            return null;
+        };
+
+        server.runTasks();
+        awaitIdle();
+        server.runTasks();
+
+        assertEquals(List.of(false), idleAfterCancel);
+        assertTrue(backup.isCancelled());
+        assertEquals(List.of(false, true), server.autoSaveChanges);
+        assertTrue(engine.records(server.world.id()).isEmpty());
+    }
+
     /**
      * A paused game does not tick, so nothing changed: the schedule skips it without saving or a
      * word. Once the server ticked, the next run backs up, although only the save rewrote level.dat.
@@ -329,7 +341,6 @@ class LiveWorldBackupsTest {
         live = new LiveWorldBackups(engine.graph, resolver, reports, nanos::get);
     }
 
-    /** Starts the server's world and waits until WorldArchive knows its identity. */
     private BackupWorldContext open(FakeServer server) throws InterruptedException {
         live.started(server);
         long deadline = System.nanoTime() + Engine.TIMEOUT.toNanos();
@@ -341,7 +352,6 @@ class LiveWorldBackupsTest {
         return live.liveWorld().orElseThrow();
     }
 
-    /** Stops the server the way the game does: stopping, the final save when it happens, stopped. */
     private void stop(FakeServer server, boolean finalSave) throws IOException {
         live.stopping(server);
         if (finalSave) {
@@ -358,7 +368,6 @@ class LiveWorldBackupsTest {
                 engine.graph.current().orElseThrow(), request, ProgressListener.NO_OP, engine.graph.gate().enterWork());
     }
 
-    /** Lets one schedule interval pass, runs what the tick started on the server thread, and waits for it. */
     private void runSchedule(FakeServer server) throws InterruptedException {
         live.tick();
         nanos.addAndGet(SCHEDULE.toNanos());
@@ -384,7 +393,6 @@ class LiveWorldBackupsTest {
                 .restoredWorldDirectory();
     }
 
-    /** Blocks the first world copy until the test releases it. */
     private SourceCaptureObserver holdFirstCapture() {
         AtomicBoolean first = new AtomicBoolean(true);
         return new SourceCaptureObserver() {
@@ -408,26 +416,15 @@ class LiveWorldBackupsTest {
         }
     }
 
-    /**
-     * An integrated server that runs its tasks when the test says so, on the test's thread. Each
-     * save rewrites level.dat, as the game's saves do.
-     */
     private static final class FakeServer implements LiveServer {
         private final TestWorld world;
-
         private final Thread serverThread = Thread.currentThread();
-
         private final Queue<Runnable> tasks = new ConcurrentLinkedQueue<>();
-
         private final List<Boolean> autoSaveChanges = new ArrayList<>();
-
         private volatile boolean autoSave = true;
-
         private volatile int ticks;
-
-        /** Runs once, from the next task that a thread other than the server's hands to the server. */
         private volatile Runnable beforeNextWorkerTask;
-
+        private Callable<Void> duringSave = () -> null;
         private int saves;
 
         private FakeServer(TestWorld world) {
@@ -469,9 +466,10 @@ class LiveWorldBackupsTest {
         public void saveAll() {
             saves++;
             try {
+                duringSave.call();
                 world.write("level.dat", bytes(4_096, 100 + saves));
-            } catch (IOException exception) {
-                throw new UncheckedIOException(exception);
+            } catch (Exception exception) {
+                throw new IllegalStateException(exception);
             }
         }
 
@@ -492,14 +490,10 @@ class LiveWorldBackupsTest {
         }
     }
 
-    /** What the player would see: the outcome of the world-exit backup, a missing one, and scheduled warnings. */
     private static final class Reports implements BackgroundReports {
         private final List<Runnable> started = new CopyOnWriteArrayList<>();
-
         private final CompletableFuture<Notice> exitOutcome = new CompletableFuture<>();
-
         private final CompletableFuture<Notice> notMade = new CompletableFuture<>();
-
         private final List<Notice> warnings = new CopyOnWriteArrayList<>();
 
         @Override

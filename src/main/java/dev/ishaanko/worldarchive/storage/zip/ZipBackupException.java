@@ -17,10 +17,7 @@ public class ZipBackupException extends IOException {
         super(message, cause);
     }
 
-    /**
-     * A short reason for a file system failure to put in a message, such as "access was
-     * denied". Java names only the file in most of these exceptions, not what went wrong.
-     */
+    /** Java names only the file in most of these exceptions, not what went wrong. */
     static String reason(IOException failure) {
         if (failure instanceof AccessDeniedException) {
             return "access was denied";

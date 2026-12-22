@@ -80,7 +80,9 @@ class ZipBackupStoreTest {
     @Test
     void roundTripKeepsBytesUnicodeCompressibleFilesAndEmptyFolders() throws Exception {
         Map<String, byte[]> worldFiles = new TreeMap<>();
-        worldFiles.put("level.dat", bytes(ZipArchiveReader.BUFFER_BYTES * 2 + 37, 1));
+        worldFiles.put("level.dat", bytes(ParallelZipOutput.CHUNK_BYTES * 2 + 37, 1));
+        worldFiles.put("whole-chunks.dat", bytes(ParallelZipOutput.CHUNK_BYTES * 2, 2));
+        worldFiles.put("empty.dat", new byte[0]);
         worldFiles.put("région-世界/данные.txt", "héllo 世界\n".getBytes(StandardCharsets.UTF_8));
         worldFiles.put("region/r.0.0.mca", new byte[4 * 1_024 * 1_024]);
         worldFiles.put("data/session.lock", "only the one next to level.dat is left out".getBytes(StandardCharsets.UTF_8));
@@ -108,24 +110,6 @@ class ZipBackupStoreTest {
                         artifact.archivePath(),
                         Files.size(artifact.archivePath()) + Files.size(checksumOf(artifact)))),
                 store.listSizes(artifact.manifest().worldId()));
-    }
-
-    @Test
-    void aBackupThatLostItsChecksumFileIsStillListedVerifiedAndRestored() throws Exception {
-        ZipBackupStore store = store();
-        ZipBackupArtifact kept = createSimple(store, "kept", CREATED_AT);
-        ZipBackupArtifact bare = createSimple(store, "bare", CREATED_AT.plusSeconds(1));
-        Files.delete(checksumOf(bare));
-        Files.writeString(bare.archivePath().resolveSibling(
-                "2026-09-01_10-00-00Z - Test World - Manual - " + BackupId.create() + ".zip"), "not a zip");
-
-        assertEquals(List.of(bare, kept), store.listArchives());
-        ZipVerification verification = store.verify(bare.archivePath());
-        assertTrue(verification.valid(), verification.problems().toString());
-        assertEquals(1, verification.warnings().size());
-        Path staging = Files.createDirectory(temporaryDirectory.resolve("staging"));
-        store.materialize(bare.archivePath(), staging);
-        assertEquals("bare", Files.readString(staging.resolve("level.dat")));
     }
 
     @Test

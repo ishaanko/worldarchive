@@ -17,16 +17,10 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Collectors;
 
-/**
- * The worlds of the World Backups screen: each configured world whose folder is there or that has
- * backups, and each world known only from its backups. A world without its folder offers restore
- * and delete only; its context names a folder that does not exist, so it can never be backed up.
- */
 public final class BackupWorldList {
     private BackupWorldList() {
     }
 
-    /** The list, sorted by name; {@code savesDirectory} is where restores of each world go. */
     public static List<BackupWorldEntry> build(WorldArchiveConfig config, List<BackupRecord> records, Path savesDirectory) {
         Map<WorldId, List<BackupRecord>> byWorld = records.stream()
                 .collect(Collectors.groupingBy(record -> record.manifest().worldId()));
@@ -50,7 +44,6 @@ public final class BackupWorldList {
         return List.copyOf(sorted);
     }
 
-    /** True when the folder is there and holds the world's {@code level.dat}. */
     public static boolean isWorldFolder(Path world) {
         return Files.isDirectory(world, LinkOption.NOFOLLOW_LINKS)
                 && Files.isRegularFile(world.resolve("level.dat"), LinkOption.NOFOLLOW_LINKS);

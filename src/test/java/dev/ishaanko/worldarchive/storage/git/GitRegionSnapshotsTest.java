@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import dev.ishaanko.worldarchive.config.FolderOrigin;
+import dev.ishaanko.worldarchive.config.GitDestinationConfig;
 import dev.ishaanko.worldarchive.core.BackupCapture;
 import dev.ishaanko.worldarchive.core.TestCaptures;
 import dev.ishaanko.worldarchive.core.WorldInventory;
@@ -213,7 +214,7 @@ class GitRegionSnapshotsTest {
         String ref = GitSnapshot.refName(worldId, capture.manifest().backupId());
         String commit = git(store.repositoryFor(worldId), new byte[0], "rev-parse", ref).strip();
         byte[] manifest = GitSnapshotManifestCodec.encode(
-                GitSnapshotManifest.create(capture.manifest(), GitBackendSettings.DEFAULT_LFS_PATTERNS));
+                GitSnapshotManifest.create(capture.manifest(), GitDestinationConfig.DEFAULT_LFS_PATTERNS));
         ByteArrayOutputStream stream = new ByteArrayOutputStream();
         commitHeader(stream, ref, capture.manifest());
         text(stream, "from " + commit + "\nM 100644 inline " + GitTreeValidator.MANIFEST_PATH + "\n");
@@ -250,7 +251,7 @@ class GitRegionSnapshotsTest {
         }
         text(stream, "M 100644 inline " + GitTreeValidator.MANIFEST_PATH + "\n");
         data(stream, GitSnapshotManifestCodec.encode(
-                GitSnapshotManifest.create(capture.manifest(), GitBackendSettings.DEFAULT_LFS_PATTERNS)));
+                GitSnapshotManifest.create(capture.manifest(), GitDestinationConfig.DEFAULT_LFS_PATTERNS)));
         git(repository, stream.toByteArray(), "fast-import", "--quiet");
     }
 
@@ -259,7 +260,7 @@ class GitRegionSnapshotsTest {
         text(stream, "commit " + ref + "\n"
                 + "author WorldArchive <worldarchive@localhost> " + time + " +0000\n"
                 + "committer WorldArchive <worldarchive@localhost> " + time + " +0000\n");
-        data(stream, GitSnapshotManifest.create(manifest, GitBackendSettings.DEFAULT_LFS_PATTERNS).commitMessage()
+        data(stream, GitSnapshotManifest.create(manifest, GitDestinationConfig.DEFAULT_LFS_PATTERNS).commitMessage()
                 .getBytes(StandardCharsets.UTF_8));
     }
 
@@ -309,7 +310,7 @@ class GitRegionSnapshotsTest {
 
     private GitBackendSettings settings(String folder) {
         return new GitBackendSettings(true, temporaryDirectory.resolve(folder), FolderOrigin.DEFAULT, "git", "origin",
-                Optional.empty(), GitBackendSettings.DEFAULT_LFS_PATTERNS, Duration.ofSeconds(30), 4 * 1_024 * 1_024);
+                Optional.empty(), GitDestinationConfig.DEFAULT_LFS_PATTERNS, Duration.ofSeconds(30), 4 * 1_024 * 1_024);
     }
 
     private long lfsObjects(WorldId worldId) throws IOException {

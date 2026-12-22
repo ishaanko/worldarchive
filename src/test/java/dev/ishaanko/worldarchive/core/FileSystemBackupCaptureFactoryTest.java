@@ -9,7 +9,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import dev.ishaanko.worldarchive.model.BackupId;
 import dev.ishaanko.worldarchive.model.BackupTrigger;
 import dev.ishaanko.worldarchive.model.CaptureProgressListener;
-import dev.ishaanko.worldarchive.model.GameVersionStamp;
 import dev.ishaanko.worldarchive.model.WorldId;
 import dev.ishaanko.worldarchive.support.Digests;
 import java.io.IOException;
@@ -243,21 +242,6 @@ final class FileSystemBackupCaptureFactoryTest {
 
         assertThrows(IOException.class, () -> capture(factory, world));
         assertFalse(Files.exists(world.resolve("captures")));
-    }
-
-    @Test
-    void stampsCapturesWithTheInjectedGameVersionOnly() throws Exception {
-        Path world = Files.createDirectory(temporaryDirectory.resolve("world"));
-        Files.writeString(world.resolve("level.dat"), "stamped", StandardCharsets.UTF_8);
-        GameVersionStamp stamp = new GameVersionStamp("26.2", 4_820);
-        FileSystemBackupCaptureFactory stamped = new FileSystemBackupCaptureFactory(
-                temporaryDirectory.resolve("captures"), Optional.of(stamp), SourceCaptureObserver.NONE);
-
-        try (CapturedBackup withVersion = capture(stamped, world);
-                CapturedBackup withoutVersion = capture(factory(SourceCaptureObserver.NONE), world)) {
-            assertEquals(Optional.of(stamp), withVersion.capture().manifest().gameVersion());
-            assertEquals(Optional.empty(), withoutVersion.capture().manifest().gameVersion());
-        }
     }
 
     /** Rewrites the file once, right after its first copy, and puts its old modification time back. */

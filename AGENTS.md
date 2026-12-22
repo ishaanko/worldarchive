@@ -6,7 +6,7 @@ WorldArchive is a Fabric client mod that makes dependable local backups of singl
 
 You are the owner and long-term maintainer of this codebase, and its design is up to you.
 
-Decide as someone who will still maintain this code in two years. Fix the cause instead of the symptom. When you touch code that repeats itself, fold the copies into one place. Delete code that nothing uses. Keep every comment true. If the right fix reaches past the lines you were asked about, make it, and say so.
+Decide as someone who will still maintain this code in two years. Fix the cause instead of the symptom. When you touch code that repeats itself, fold the copies into one place. Delete code that nothing uses. If the right fix reaches past the lines you were asked about, make it, and say so.
 
 Ownership comes with one duty to the reader: your summary lists every change you made, including the ones nobody asked for. A change that is missing from the summary is a change the owner cannot review.
 
@@ -52,7 +52,7 @@ Finish what you were asked to do. A failing build, a flaky test, a tool error, a
 - **save gate**: for the open world, the save before a capture and the autosave pause during it; autosave then goes back to how the player set it. The world exit backup captures after the final save instead.
 - **destination** / **backend**: where a backup lands: a Git repository or a ZIP archive (`BackupBackend`).
 - **snapshot**: one Git commit of a world. One repository per world; an optional remote per world.
-- **bucket**: one Git LFS object that holds a square of 8x8 chunks of one region file, without the file's unused space. A snapshot stores each region file that parses strictly as up to 16 buckets and an index (`RegionLayout`, `RegionAssembler`); any other file is stored whole.
+- **bucket**: one Git LFS object that holds a square of 8x8 chunks of one region file, without the file's unused space. A snapshot stores each region file that parses strictly as up to 16 buckets and an index (`Region`); any other file is stored whole.
 - **archive**: one ZIP file with a SHA-256 checksum.
 - **manifest**: the metadata recorded with each backup, including the Minecraft version it was made with.
 - **catalog**: the persistent index of backup records for all worlds (`catalog.json`) that the UI reads.
@@ -65,7 +65,7 @@ Finish what you were asked to do. A failing build, a flaky test, a tool error, a
 
 ## How a backup happens
 
-A trigger in the runtime asks `SerializedBackupCoordinator` for a backup. For the open world, `LiveWorldBackups` has the server save, pauses autosave, and calls `prepareCapture`, which copies the world on a worker. When the copy is complete, autosave goes back to how the player set it, and `createPreparedBackup` queues the destination work. A world exit backup captures after the server's final save, and a server that opens the same world again waits at start until that copy is done. A world that is not open goes through `createBackup`, which captures and then queues in the same way.
+A trigger in the runtime asks `SerializedBackupCoordinator` for a backup. For the open world, `LiveWorldBackups` has the server save, pauses autosave, and calls `createBackup`, which copies the world on a worker and then queues the destination work. When the copy is complete, autosave goes back to how the player set it. A world exit backup captures after the server's final save, and a server that opens the same world again waits at start until that copy is done. A world that is not open goes through `createBackup`, which captures and then queues in the same way.
 
 The coordinator lets one capture copy a world at a time and writes the backups of one world in order, while different worlds run in parallel. It never merges triggers: each trigger makes its own backup.
 
@@ -96,18 +96,25 @@ The bar for evidence:
 - A bug fix ships with a focused test that fails before the fix. A change to backup, restore, or delete logic ships with a test for that behavior.
 - A performance change ships with a before and after number, and how you measured it.
 - A change to how backups are stored is also run against real region files. Files written by the game hold stale bytes and cleared chunks that hand-built test files do not.
-- Tests are focused. Test real behavior, such as capture ordering, retention math, and catalog merges, not implementation detail or UI wiring.
+- Tests are few and focused. One end-to-end test through the real engine beats five unit tests of its parts. Unit
+  tests are for persisted formats, retention math, hostile input, and races that the engine cannot reach on purpose.
+  Never test implementation detail, UI wiring, or that a deleted feature is gone.
 
 Say what you could not verify. The screens cannot be seen without the game, so when you change one, name exactly what the owner should look at in game. A check on Linux is not a check on Windows, which is where most players are: think about Windows paths, file locks, and names that differ only by case.
 
 ## Taste
 
-- Immutable records for data, `final` classes, `Objects.requireNonNull` at constructor boundaries. Match this.
-- Every class carries a one-line Javadoc saying what it is for. Comments describe how a thing is used, and move when the code moves.
-- Keep comments in sync with changes. A stale comment is a bug.
-- No speculative hardening and no abstraction for a future that may not come. Deleting code is welcome.
+- The code is the explanation. Rename, extract or restructure until a comment is not needed. Write one only for
+  what code cannot say: a platform quirk, a rule that keeps a world safe, a persisted format, a lock order. One or
+  two lines. No Javadoc that repeats a name, a signature or a type.
+- The best change removes code. No type, interface, overload, parameter or helper that has one trivial user, no
+  speculative hardening, and no abstraction for a future that may not come.
+- Immutable records for data, `final` classes. Check input where it enters the process (files, Git output, typed
+  text), not again in every constructor: no `Objects.requireNonNull` between our own classes.
+- Fields sit together without blank lines between them. Signatures and calls stay on one line up to 120 columns.
 - User-facing text says what happened and what the user can do, in plain direct words.
-- Update `CHANGELOG.md` for user-visible changes, and `README.md` and this file when a change makes a sentence in them wrong.
+- Update `CHANGELOG.md` for user-visible changes, and `README.md` and this file when a change makes a sentence in
+  them wrong.
 
 ## Delegating
 

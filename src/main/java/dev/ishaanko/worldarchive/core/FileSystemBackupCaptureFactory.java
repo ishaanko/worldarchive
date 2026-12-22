@@ -8,6 +8,7 @@ import dev.ishaanko.worldarchive.model.BackupManifest;
 import dev.ishaanko.worldarchive.model.CaptureProgressListener;
 import dev.ishaanko.worldarchive.model.GameVersionStamp;
 import dev.ishaanko.worldarchive.support.Digests;
+import dev.ishaanko.worldarchive.support.FileSystemSafety;
 import dev.ishaanko.worldarchive.support.Observers;
 import dev.ishaanko.worldarchive.support.ParallelWork;
 import dev.ishaanko.worldarchive.support.PortablePath;
@@ -30,7 +31,6 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -38,54 +38,29 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Copies a world into a private folder outside it and proves the copy matches the world. A live
- * world can still write a few files while autosave is paused, so a capture that sees a change
- * tries again, up to three times, and then throws {@link CaptureChangedException}. A retry keeps
- * every copy whose file did not change.
- *
- * <p>Each file is read once while it is copied and hashed, and checked again afterwards. A
- * capture of the open world reads and hashes every file a second time, because the game can still
- * write one within a single timestamp tick. A capture of a closed world checks each file with a
- * direct stat and reads it a second time only when its state changed, or when its time is within
- * ten seconds of the newest file's or of the clock when the file was copied, or later: timestamps
- * are coarse, so only an older file is certain to show a later write in its timestamp. Up to four
- * workers copy and check files at once.</p>
+ * Copies a world into a private folder and proves the copy matches the world. A capture that sees a change tries again
+ * and copies only the files that changed.
  */
 public final class FileSystemBackupCaptureFactory {
     private static final int MAXIMUM_ATTEMPTS = 3;
-
     private static final Duration RECENT = Duration.ofSeconds(10);
-
     private static final int WORKERS = Math.min(4, Runtime.getRuntime().availableProcessors());
-
     private final CaptureWorkspace workspace;
-
     private final Optional<GameVersionStamp> gameVersion;
-
     private final SourceCaptureObserver observer;
 
     /** The real folders of the worlds being copied, and how many captures copy each. Guarded by itself. */
     private final Map<Path, Integer> copying = new HashMap<>();
 
-    /**
-     * Captures go below {@code captureDirectory}, which must be outside every world. Each manifest
-     * records {@code gameVersion}, the version of the running game when it is known. Production
-     * passes {@link SourceCaptureObserver#NONE}; tests use the observer to change a world mid-copy.
-     */
     public FileSystemBackupCaptureFactory(
             Path captureDirectory,
             Optional<GameVersionStamp> gameVersion,
             SourceCaptureObserver observer) {
         this.workspace = new CaptureWorkspace(captureDirectory);
-        this.gameVersion = Objects.requireNonNull(gameVersion, "gameVersion");
-        this.observer = Objects.requireNonNull(observer, "observer");
+        this.gameVersion = gameVersion;
+        this.observer = observer;
     }
 
-    /**
-     * Copies the world of {@code request} and returns the private copy, which the caller closes.
-     * {@code kind} says whether the game may still write the world. Interrupting the calling
-     * thread stops the copy and deletes it.
-     */
     public CapturedBackup capture(
             CreateBackupRequest request,
             CaptureKind kind,
@@ -94,11 +69,6 @@ public final class FileSystemBackupCaptureFactory {
             Optional<WorldInventory> previousInventory,
             CaptureProgressListener progressListener)
             throws IOException, InterruptedException {
-        Objects.requireNonNull(kind, "kind");
-        Objects.requireNonNull(backupId, "backupId");
-        Objects.requireNonNull(createdAt, "createdAt");
-        Objects.requireNonNull(previousInventory, "previousInventory");
-        Objects.requireNonNull(progressListener, "progressListener");
         Path world = realWorld(request.worldDirectory());
         CaptureWorkspace.Lease lease = workspace.open(world);
         try {
@@ -116,7 +86,7 @@ public final class FileSystemBackupCaptureFactory {
                     inventory.contentSha256(),
                     inventory.inventorySha256(),
                     gameVersion);
-            return new CapturedBackup(new BackupCapture(lease.path(), manifest, inventory), lease::close);
+            return new CapturedBackup(new BackupCapture(lease.path(), manifest, inventory), lease);
         } catch (IOException | InterruptedException | RuntimeException | Error failure) {
             lease.closeAfterFailure(failure);
             throw failure;
@@ -124,10 +94,10 @@ public final class FileSystemBackupCaptureFactory {
     }
 
     /**
-     * Waits until no capture copies {@code world} or waits to copy it, for at most {@code limit};
-     * false when the limit passed first. The game calls it before a server loads a world: the
-     * server saves the world as it starts, and a capture that still copies the world would see
-     * those writes.
+     * The game calls this before a server loads a world: the server saves the world as it starts, and a capture that
+     * still copies it would see those writes.
+     *
+     * @return false when the limit passed first
      */
     public boolean awaitNotCopying(Path world, Duration limit) throws InterruptedException {
         Path real = copyKey(world);
@@ -144,11 +114,7 @@ public final class FileSystemBackupCaptureFactory {
         }
     }
 
-    /**
-     * Counts the world as being copied until the returned permit is closed. The coordinator holds
-     * it from before a capture waits for its turn until the capture ends, and a world-exit backup
-     * holds one from the moment the world stops.
-     */
+    /** Counts the world as being copied until the permit is closed, also while a capture waits for its turn. */
     public WorldOperationGate.Permit markCopying(Path worldDirectory) {
         Path world = copyKey(worldDirectory);
         synchronized (copying) {
@@ -176,15 +142,10 @@ public final class FileSystemBackupCaptureFactory {
         }
     }
 
-    /**
-     * Deletes the captures that ended game instances left behind, such as after a crash. The
-     * runtime calls it once at startup on a worker thread; captures of running instances are kept.
-     */
     public void removeAbandonedCaptures() throws IOException {
         workspace.removeAbandoned();
     }
 
-    /** The world folder with links above it resolved; links inside it are still refused. */
     private static Path realWorld(Path world) throws IOException {
         try {
             return world.toRealPath();
@@ -193,18 +154,12 @@ public final class FileSystemBackupCaptureFactory {
         }
     }
 
-    /** One capture: the private folder and the copy of each file made so far, kept across attempts. */
     private final class Copy {
         private final Path world;
-
         private final CaptureKind kind;
-
         private final Path staging;
-
         private final CaptureProgressListener listener;
-
         private final Map<String, CopiedFile> copies = new ConcurrentHashMap<>();
-
         private final Set<String> stagedFolders = new HashSet<>();
 
         private Copy(Path world, CaptureKind kind, Path staging, CaptureProgressListener listener) {
@@ -239,7 +194,6 @@ public final class FileSystemBackupCaptureFactory {
                     .toList());
         }
 
-        /** Removes copies of files and folders that the world no longer has, and creates new folders. */
         private void matchFolders(WorldTree tree) throws IOException {
             Set<String> files = new HashSet<>();
             tree.files().forEach(file -> files.add(file.portablePath()));
@@ -256,7 +210,7 @@ public final class FileSystemBackupCaptureFactory {
                     .sorted(Comparator.reverseOrder())
                     .toList();
             for (String folder : removed) {
-                CaptureWorkspace.deleteTree(PortablePath.resolveInside(staging, folder));
+                FileSystemSafety.deleteTree(PortablePath.resolveInside(staging, folder));
                 stagedFolders.remove(folder);
             }
             for (Folder folder : tree.folders()) {
@@ -266,7 +220,6 @@ public final class FileSystemBackupCaptureFactory {
             }
         }
 
-        /** Copies the file unless an earlier attempt copied it and it has not changed since. */
         private void copyIfStale(SourceFile file, ByteProgress progress)
                 throws IOException, InterruptedException {
             CopiedFile existing = copies.get(file.portablePath());
@@ -303,11 +256,8 @@ public final class FileSystemBackupCaptureFactory {
         }
 
         /**
-         * Trusts the copy of a closed world's file when the file's state is unchanged and its time
-         * is not recent; reads the file again otherwise, and always in the open world. A mismatch
-         * drops the copy, so the next attempt copies it again.
-         *
-         * @param newestWindow ten seconds before the newest file's time
+         * The game can write a file twice within one timestamp tick, so an unchanged time proves nothing in the open
+         * world or for a recent file; those are read again.
          */
         private void verify(SourceFile file, FileTime newestWindow) throws IOException {
             CopiedFile copy = copies.get(file.portablePath());
@@ -330,7 +280,7 @@ public final class FileSystemBackupCaptureFactory {
         }
     }
 
-    /** Ten seconds before the newest file; an extreme timestamp counts every file as recent. */
+    /** An extreme timestamp counts every file as recent. */
     private static FileTime recentSince(FileTime newest) {
         try {
             return FileTime.from(newest.toInstant().minus(RECENT));
@@ -358,20 +308,15 @@ public final class FileSystemBackupCaptureFactory {
         return new Digest(size, Digests.hex(digest.digest()));
     }
 
-    /** The size and SHA-256 of bytes read from a file. */
     private record Digest(long size, String sha256) {
         boolean matches(CopiedFile copy) {
             return size == copy.size() && sha256.equals(copy.sha256());
         }
     }
 
-    /** A copied file, with the state its source had just before the copy and the clock when that state was read. */
+    /** @param statedAt the clock just before the state of the source was read */
     private record CopiedFile(FileState source, Instant statedAt, long size, String sha256) {
-        /**
-         * Whether a later write can still hide in the file's timestamp: its time is at or after
-         * {@code newestWindow}, or within ten seconds of the clock when its state was read, or later.
-         * The clock covers a file dated in the future, which moves the newest time ahead.
-         */
+        /** The clock covers a file dated in the future, which moves the newest time ahead. */
         boolean recent(FileTime newestWindow) {
             FileTime modified = source.modified();
             return modified.compareTo(newestWindow) >= 0
@@ -383,10 +328,8 @@ public final class FileSystemBackupCaptureFactory {
         }
     }
 
-    /** Reports copied bytes in increasing order, although several workers copy at once. */
     private static final class ByteProgress {
         private final CaptureProgressListener listener;
-
         private final long total;
 
         // Guarded by this.

@@ -12,17 +12,22 @@ import dev.ishaanko.worldarchive.model.BackupStatus;
 import dev.ishaanko.worldarchive.model.BackupTrigger;
 import dev.ishaanko.worldarchive.model.DestinationResult;
 import dev.ishaanko.worldarchive.model.DestinationType;
+import dev.ishaanko.worldarchive.model.GameVersionStamp;
+import dev.ishaanko.worldarchive.model.OperationId;
+import dev.ishaanko.worldarchive.model.OperationPhase;
+import dev.ishaanko.worldarchive.model.OperationProgress;
 import dev.ishaanko.worldarchive.model.SyncStatus;
 import dev.ishaanko.worldarchive.model.VerificationStatus;
 import dev.ishaanko.worldarchive.model.WorldId;
+import dev.ishaanko.worldarchive.storage.git.GitConversion;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 
 class BackupFeedbackModelTest {
     private static final BackupId BACKUP_ID = BackupId.parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
-
     private static final WorldId WORLD_ID = WorldId.parse("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb");
 
     @Test
@@ -84,6 +89,67 @@ class BackupFeedbackModelTest {
         assertEquals("No backups were deleted", none.headline());
         assertEquals(2, none.details().size());
         assertTrue(none.details().get(1).startsWith(BackupText.name(rows.get(2))), none.details().toString());
+    }
+
+    @Test
+    void aSyncBatchShowsItsProgressAndTheEndOfALongReasonWhereTheCauseIs() {
+        BackupRow row = row(BACKUP_ID, "Base");
+        BackupRow other = row(BackupId.create(), "Farm");
+        SyncBatch batch = SyncBatch.of(List.of(row, other));
+        BackupId second = batch.backupIds().getLast();
+        OperationProgress progress = new OperationProgress(OperationId.create(), WORLD_ID, Optional.of(second),
+                BackupOperation.SYNC, OperationPhase.PREPARING, 1, 2, "Uploading");
+
+        OperationProgress shown = batch.inBatch(progress, position -> position + " of 2").orElseThrow();
+        assertEquals("2 of 2", shown.message());
+        assertEquals(0.75, shown.fraction().orElseThrow());
+
+        String reason = "Git command failed: fatal: unable to access 'https://example.com/world.git/': "
+                + "Could not resolve host: example.com";
+        String cut = batch.summarize(List.of(result(BACKUP_ID, DestinationResult
+                        .pendingSync(DestinationType.GIT, "git", reason).withSync(SyncStatus.FAILED))))
+                .failures().getFirst().reason().orElseThrow();
+        assertTrue(cut.startsWith("...") && cut.endsWith("Could not resolve host: example.com"), cut);
+    }
+
+    @Test
+    void theConversionSummarySaysWhatIsLeftInTheOldFormat() {
+        Instant start = Instant.parse("2026-09-01T12:00:00Z");
+        List<GitConversion.Failure> failures = IntStream.range(0, 5)
+                .map(index -> 4 - index)
+                .mapToObj(index -> new GitConversion.Failure(
+                        BackupId.create(), start.plusSeconds(index), "damaged " + index))
+                .toList();
+
+        GitConversionSummary partial = GitConversionSummary.of(
+                new GitConversion(List.of(BACKUP_ID), 1, failures, 3_000_000, false));
+
+        assertEquals(BackupStatus.PARTIAL_SUCCESS, partial.status());
+        assertEquals(2, partial.more());
+        assertEquals(new GitConversionSummary.Failure(BackupText.dateTime(start), "damaged 0"),
+                partial.shown().getFirst());
+        assertEquals(BackupStatus.FAILED,
+                GitConversionSummary.of(new GitConversion(List.of(), 0, failures, 0, false)).status());
+    }
+
+    @Test
+    void theRestoreScreenWarnsWhenTheBackupIsFromAnotherGameVersion() {
+        Optional<GameVersionStamp> running = Optional.of(new GameVersionStamp("26.2", 4_820));
+
+        assertNotice(GameVersionNotice.Level.UNKNOWN, "before version tracking", Optional.empty(), running);
+        assertNotice(GameVersionNotice.Level.MATCHED, "26.2", running, running);
+        assertNotice(GameVersionNotice.Level.UPGRADE, "upgrade",
+                Optional.of(new GameVersionStamp("26.1", 4_810)), running);
+        assertNotice(GameVersionNotice.Level.DOWNGRADE, "may not open",
+                Optional.of(new GameVersionStamp("26.3", 4_830)), running);
+        assertNotice(GameVersionNotice.Level.UNKNOWN, "26.2", running, Optional.empty());
+    }
+
+    private static void assertNotice(GameVersionNotice.Level level, String text,
+            Optional<GameVersionStamp> backup, Optional<GameVersionStamp> running) {
+        GameVersionNotice notice = GameVersionNotice.of(backup, running);
+        assertEquals(level, notice.level());
+        assertTrue(notice.message().contains(text), notice.message());
     }
 
     private static BackupResult result(BackupId backupId, DestinationResult... destinations) {

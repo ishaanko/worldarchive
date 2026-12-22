@@ -1,13 +1,67 @@
 package dev.ishaanko.worldarchive.ui.model;
 
-/** The buttons of the backup browser; {@link BackupActionPolicy} decides which can run. */
+import dev.ishaanko.worldarchive.model.DestinationType;
+import java.util.List;
+import java.util.Optional;
+
 public enum BackupAction {
-    CREATE,
-    RESTORE,
-    DELETE,
-    SYNC,
-    VERIFY,
-    OPEN_FOLDER,
-    STORAGE,
-    SETTINGS
+    CREATE("screen.worldarchive.browser.action.create"),
+    RESTORE("screen.worldarchive.browser.action.restore"),
+    DELETE("screen.worldarchive.browser.action.delete"),
+    SYNC("screen.worldarchive.browser.action.sync"),
+    VERIFY("screen.worldarchive.browser.action.verify"),
+    OPEN_FOLDER("screen.worldarchive.browser.action.open_folder"),
+    STORAGE("screen.worldarchive.browser.action.storage"),
+    SETTINGS("screen.worldarchive.browser.action.settings");
+
+    private final String key;
+
+    BackupAction(String key) {
+        this.key = key;
+    }
+
+    public String key() {
+        return key;
+    }
+
+    public Optional<String> disabledReason(BackupBrowserCapabilities capabilities, List<BackupRow> selection) {
+        if (capabilities.operationInProgress()) {
+            return Optional.of("screen.worldarchive.browser.disabled.busy");
+        }
+        return Optional.ofNullable(switch (this) {
+            case CREATE -> !capabilities.sourceAvailable()
+                    ? "screen.worldarchive.browser.disabled.world_missing"
+                    : capabilities.createBlock().map(BackupBrowserCapabilities.CreateBlock::key).orElse(null);
+            case RESTORE, VERIFY -> selection.size() > 1
+                    ? "screen.worldarchive.browser.disabled.select_one"
+                    : copyBlock(selection);
+            case DELETE -> copyBlock(selection);
+            case SYNC -> syncBlock(capabilities, selection);
+            case OPEN_FOLDER -> capabilities.managedFolderAvailable()
+                    ? null
+                    : "screen.worldarchive.browser.disabled.no_folder";
+            case STORAGE, SETTINGS -> null;
+        });
+    }
+
+    private static String copyBlock(List<BackupRow> selection) {
+        if (selection.isEmpty()) {
+            return "screen.worldarchive.browser.disabled.no_selection";
+        }
+        return selection.stream().allMatch(BackupRow::hasDurableCopy)
+                ? null
+                : "screen.worldarchive.browser.disabled.no_copy";
+    }
+
+    private static String syncBlock(BackupBrowserCapabilities capabilities, List<BackupRow> selection) {
+        if (selection.isEmpty()) {
+            return "screen.worldarchive.browser.disabled.no_selection";
+        }
+        if (!selection.stream().allMatch(row -> row.stored(DestinationType.GIT))) {
+            return selection.size() > 1
+                    ? "screen.worldarchive.browser.disabled.no_git_copy_many"
+                    : "screen.worldarchive.browser.disabled.no_git_copy";
+        }
+        return capabilities.gitRemoteConfigured() ? null : "screen.worldarchive.browser.disabled.no_remote";
+    }
 }

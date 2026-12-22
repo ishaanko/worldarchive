@@ -1,9 +1,5 @@
 package dev.ishaanko.worldarchive.config;
 
-/**
- * Refuses settings written with a schema this version cannot read: one from a newer
- * WorldArchive, or one older than WorldArchive 0.1.1.
- */
 public final class UnsupportedSchemaVersionException extends ConfigurationException {
     private final int schemaVersion;
 
@@ -12,7 +8,6 @@ public final class UnsupportedSchemaVersionException extends ConfigurationExcept
         this.schemaVersion = schemaVersion;
     }
 
-    /** True when a newer WorldArchive wrote the settings. */
     public boolean newer() {
         return schemaVersion > WorldArchiveConfig.CURRENT_SCHEMA_VERSION;
     }

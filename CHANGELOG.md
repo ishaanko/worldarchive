@@ -1,5 +1,39 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **Backups, checks, and restores are much faster.** They use several processor cores and read
+  each file fewer times. On an 870 MB world, against 0.5.0:
+
+  | | 0.5.0 | Now |
+  | --- | --- | --- |
+  | First Git backup | 9.9 s | 3.4 s |
+  | Next Git backup | 1.1 s | 0.8 s |
+  | Git verify | 1.1 s | 0.2 s |
+  | Git restore | 1.5 s | 0.3 s |
+  | ZIP backup | 14.8 s | 2.5 s |
+  | ZIP verify | 2.6 s | 0.7 s |
+  | ZIP restore | 3.1 s | 0.8 s |
+
+  On a 3.3 GB world the first Git backup went from about 80 seconds to 10 to 20, and a ZIP
+  backup from 59 seconds to 12. The format of backups is the same, and 0.5.0 reads backups
+  made by this version.
+- Cancelling a world-exit backup while it copies the world shows as cancelled at once.
+- A ZIP file whose table of contents is damaged, and whose checksum file is missing, no longer
+  opens.
+
+### Fixed
+
+- Cancelling a Sync before its next upload started could show that backup as failed.
+- Cancelling a backup while the game was still saving the world let the settings change the
+  backup folders before that backup had stopped.
+- A backup of a world with a Git remote failed with "not a git repository" when the empty
+  `refs` folder of its repository was gone, as some sync programs remove empty folders.
+- Temporary folders of a Git import could stay behind on Windows, because Git makes its files
+  read-only.
+
 ## 0.5.0 (2026-11-14)
 
 ### Added

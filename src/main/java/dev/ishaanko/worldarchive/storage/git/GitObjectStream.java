@@ -9,7 +9,6 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
-import java.util.Objects;
 
 /**
  * Reads what {@code git cat-file --batch} prints for each request, in request order: a header
@@ -26,7 +25,7 @@ final class GitObjectStream {
     private final byte[] buffer = new byte[BUFFER_BYTES];
 
     GitObjectStream(InputStream input) {
-        this.input = new BufferedInputStream(Objects.requireNonNull(input, "input"), BUFFER_BYTES);
+        this.input = new BufferedInputStream(input, BUFFER_BYTES);
     }
 
     /** One object header; a missing object has the type {@code missing} and no bytes. */

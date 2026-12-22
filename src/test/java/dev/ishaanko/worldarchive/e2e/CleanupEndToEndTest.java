@@ -45,12 +45,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 class CleanupEndToEndTest {
-    /** Over budget from the first backup, and only the newest day is kept by the calendar. */
     private static final StoragePolicy TIGHT = new StoragePolicy(1_024, 1, 0, 0);
 
     @TempDir
     Path root;
-
     private Engine engine;
 
     @AfterEach
@@ -89,10 +87,6 @@ class CleanupEndToEndTest {
                 ProgressListener.NO_OP)).restoredWorldDirectory());
     }
 
-    /**
-     * Verify found the ZIP of a labeled backup damaged, so its Git copy is the last intact one: no
-     * item of the plan deletes it, and after the whole plan the backup still restores.
-     */
     @Test
     void theGitCopyOfALabeledBackupWhoseZipIsDamagedIsNeverOffered() throws Exception {
         TestWorld world = TestWorld.create(root.resolve("saves"), "Labeled");
@@ -210,6 +204,26 @@ class CleanupEndToEndTest {
     }
 
     @Test
+    void cleanupDeletesNothingWhenTheNewestVerifiedBackupWasDamagedSinceThePreview() throws Exception {
+        TestWorld world = TestWorld.create(root.resolve("saves"), "Rotted");
+        engine = start(Engine.onlyDestination(
+                DestinationType.ZIP, Engine.world(world.id(), world.path(), Optional.empty(), TIGHT)));
+        List<BackupId> days = backupOnFourDays(world, Optional.empty());
+        CleanupPlan plan = await(engine.cleanup.prepareCleanup(world.id()));
+        Path newest = archiveOf(world, days.getLast());
+        byte[] damaged = Files.readAllBytes(newest);
+        damaged[damaged.length / 2] ^= 0x10;
+        Files.write(newest, damaged);
+
+        ExecutionException refused = assertThrows(ExecutionException.class, () -> await(engine.cleanup.applyCleanup(
+                new CleanupRequest(plan.confirmationToken(), Set.of(days.getFirst())))));
+
+        assertTrue(refused.getCause().getMessage().contains("nothing was deleted"), refused.toString());
+        assertEquals(Set.copyOf(days), backupIds(world));
+        assertEquals(4, zipArchives(world));
+    }
+
+    @Test
     void cleanupNeverLeavesARecordWhoseCopiesAreAllGone() throws Exception {
         TestWorld world = TestWorld.create(root.resolve("saves"), "Phantom");
         engine = start(Engine.defaultConfig(Engine.world(world.id(), world.path(), Optional.empty(), TIGHT)));
@@ -232,6 +246,8 @@ class CleanupEndToEndTest {
 
         assertTrue(result.failures().isEmpty(), result.failures().toString());
         assertTrue(engine.catalog.find(oldest).isEmpty(), "a backup with no copy left must leave the catalog");
+        Path marks = engine.catalogFile().resolveSibling("deleted-backups.txt");
+        assertTrue(Files.readString(marks).contains(oldest.toString()), "a rebuild must not list it again");
     }
 
     @Test
@@ -266,11 +282,6 @@ class CleanupEndToEndTest {
                 ProgressListener.NO_OP)).restoredWorldDirectory());
     }
 
-    /**
-     * The remote keeps the oldest backup listed, so cleanup marks nothing deleted. Its ZIP archive
-     * cannot be deleted, and the deleted-backup list cannot be changed either: the archive is
-     * listed again all the same.
-     */
     @Test
     void aZipArchiveThatCannotBeDeletedIsListedAgainWhenTheDeletedBackupListCannotBeChanged() throws Exception {
         Assumptions.assumeTrue(FileSystems.getDefault().supportedFileAttributeViews().contains("posix"));
@@ -299,7 +310,6 @@ class CleanupEndToEndTest {
                 .result().destinations().stream().map(destination -> destination.destination()).collect(Collectors.toSet()));
     }
 
-    /** Backs up on four consecutive days, changing the world each day, and verifies the newest. */
     private List<BackupId> backupOnFourDays(TestWorld world, Optional<String> firstLabel) throws Exception {
         List<BackupId> backups = new ArrayList<>();
         for (int day = 0; day < 4; day++) {

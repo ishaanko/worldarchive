@@ -1,33 +1,25 @@
 package dev.ishaanko.worldarchive.model;
 
 import java.nio.charset.StandardCharsets;
-import java.util.Objects;
 import java.util.UUID;
 
-/** Opaque identity for a durable external import source. */
 public record ImportSourceId(UUID value) implements Comparable<ImportSourceId> {
-    public ImportSourceId {
-        Objects.requireNonNull(value, "value");
-    }
-
-    /** Stable identity used to make importing the same external source idempotent. */
+    /** The same source gets the same ID, so importing it again changes nothing. The prefix is stored data. */
     public static ImportSourceId derived(String sourceIdentity) {
-        String identity = Objects.requireNonNull(sourceIdentity, "sourceIdentity");
-        if (identity.isBlank()) {
+        if (sourceIdentity.isBlank()) {
             throw new IllegalArgumentException("sourceIdentity must not be blank");
         }
         return new ImportSourceId(UUID.nameUUIDFromBytes(
-                ("WorldArchive import source\0" + identity).getBytes(StandardCharsets.UTF_8)));
+                ("WorldArchive import source\0" + sourceIdentity).getBytes(StandardCharsets.UTF_8)));
     }
 
     public static ImportSourceId parse(String value) {
-        Objects.requireNonNull(value, "value");
         return new ImportSourceId(UUID.fromString(value));
     }
 
     @Override
     public int compareTo(ImportSourceId other) {
-        return value.compareTo(Objects.requireNonNull(other, "other").value);
+        return value.compareTo(other.value);
     }
 
     @Override

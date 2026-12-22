@@ -8,7 +8,6 @@ import dev.ishaanko.worldarchive.storage.git.SystemGitCommandRunner;
 import dev.ishaanko.worldarchive.ui.model.FolderSelectionResult;
 import java.nio.file.Path;
 import java.time.Clock;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -22,14 +21,8 @@ import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
 
-/**
- * Minecraft glue for WorldArchive settings: builds the one {@link SettingsService} for the game
- * folder and runs its work on a settings thread, runs health probes on their own thread, shows
- * the SDL folder picker, and opens the settings screen.
- */
 public final class ClientSettingsAccess {
     private static final long HEALTH_DEBOUNCE_MILLIS = 250L;
-
     private static final ExecutorService SETTINGS_EXECUTOR = Executors.newSingleThreadExecutor(task -> {
         Thread thread = new Thread(task, "WorldArchive settings");
         thread.setDaemon(true);
@@ -43,22 +36,14 @@ public final class ClientSettingsAccess {
                 return thread;
             });
 
-    private static final SdlFolderChooser FOLDER_CHOOSER = new SdlFolderChooser(
-            task -> Minecraft.getInstance().schedule(task),
-            () -> Minecraft.getInstance().getWindow().handle());
-
     private static final AtomicBoolean SHUT_DOWN = new AtomicBoolean();
-
     private static volatile SettingsService service;
-
     private static volatile Path gameDirectory;
-
     private static volatile CompletionStage<WorldArchiveConfig> ready;
 
     private ClientSettingsAccess() {
     }
 
-    /** Builds the settings service and starts loading the settings; later calls do nothing. */
     public static synchronized void initialize() {
         if (service != null) {
             return;
@@ -75,17 +60,12 @@ public final class ClientSettingsAccess {
         ready = service.load();
     }
 
-    /** The settings service of this game folder. */
     public static SettingsService service() {
         initialize();
         return service;
     }
 
-    /**
-     * Completes when the settings first loaded. Fails with
-     * {@link dev.ishaanko.worldarchive.config.UnreadableConfigurationException} when the file
-     * cannot be read; backups then wait until the settings can be read or are reset.
-     */
+    // Fails when the settings file cannot be read; backups then wait until it is fixed or reset.
     public static CompletionStage<WorldArchiveConfig> ready() {
         initialize();
         return ready;
@@ -97,23 +77,15 @@ public final class ClientSettingsAccess {
                 parent, service, new SettingsHealthProbe(gameDirectory, new SystemGitCommandRunner()));
     }
 
-    /** Shows the platform folder picker. Cancelling the result only ignores the choice; the dialog stays open. */
+    // Cancelling the result only ignores the choice; the dialog stays open.
     public static CompletableFuture<FolderSelectionResult> pickFolder(String title, Optional<Path> initialDirectory) {
-        return FOLDER_CHOOSER.chooseFolder(
-                Objects.requireNonNull(title, "title"),
-                Objects.requireNonNull(initialDirectory, "initialDirectory"));
+        return SdlFolderChooser.chooseFolder(title, initialDirectory);
     }
 
-    /**
-     * Runs a probe after a short pause, so a burst of edits starts one probe. Cancelling the
-     * result stops the probe, interrupting it when it already runs. Every failure completes the
-     * result, so the footer never waits forever.
-     */
+    // Debounced; cancelling the result stops the probe, and every failure completes it.
     static CompletableFuture<SettingsHealthSnapshot> probeHealth(
             SettingsHealthProbe probe,
-            SettingsProbeRequest request) {
-        Objects.requireNonNull(probe, "probe");
-        Objects.requireNonNull(request, "request");
+            SettingsHealthProbe.Request request) {
         CompletableFuture<SettingsHealthSnapshot> result = new CompletableFuture<>();
         ScheduledFuture<?> task = HEALTH_EXECUTOR.schedule(() -> {
             try {
@@ -125,7 +97,7 @@ public final class ClientSettingsAccess {
                 result.completeExceptionally(failure);
             }
         }, HEALTH_DEBOUNCE_MILLIS, TimeUnit.MILLISECONDS);
-        result.whenComplete((ignored, failure) -> {
+        result.whenComplete((_, _) -> {
             if (result.isCancelled()) {
                 task.cancel(true);
             }
@@ -133,7 +105,7 @@ public final class ClientSettingsAccess {
         return result;
     }
 
-    /** Stops the settings and health threads, letting saving settings finish for a few seconds. */
+    // Lets saving settings finish for a few seconds.
     public static void shutdown() {
         if (!SHUT_DOWN.compareAndSet(false, true)) {
             return;

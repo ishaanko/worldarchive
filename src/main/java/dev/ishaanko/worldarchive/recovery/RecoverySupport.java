@@ -1,10 +1,10 @@
 package dev.ishaanko.worldarchive.recovery;
 
 import dev.ishaanko.worldarchive.catalog.BackupCatalog;
+import dev.ishaanko.worldarchive.core.WorldOperationGate;
 import dev.ishaanko.worldarchive.model.BackupId;
 import dev.ishaanko.worldarchive.model.BackupOperation;
 import dev.ishaanko.worldarchive.model.BackupRecord;
-import dev.ishaanko.worldarchive.model.BackupResult;
 import dev.ishaanko.worldarchive.model.DestinationResult;
 import dev.ishaanko.worldarchive.model.DestinationType;
 import dev.ishaanko.worldarchive.model.OperationId;
@@ -22,9 +22,13 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 
-/** Small helpers shared by the recovery operations. */
 final class RecoverySupport {
     private RecoverySupport() {
+    }
+
+    @FunctionalInterface
+    interface RecordOperation<R> {
+        R run(BackupRecord record) throws Exception;
     }
 
     static BackupRecord requireRecord(BackupCatalog catalog, BackupId backupId) throws IOException {
@@ -32,13 +36,24 @@ final class RecoverySupport {
                 "This backup is no longer in the backup list. Open the list again."));
     }
 
-    static void requireSameManifest(BackupRecord expected, BackupRecord current) {
-        if (!expected.manifest().equals(current.manifest())) {
-            throw new BackupRecoveryException("The backup changed while the operation waited. Try again.");
+    static <R> R inWorldOf(
+            BackupCatalog catalog,
+            WorldOperationGate gate,
+            BackupId backupId,
+            CancellableTask<?> task,
+            RecordOperation<R> operation) throws Exception {
+        task.checkpoint();
+        BackupRecord record = requireRecord(catalog, backupId);
+        try (WorldOperationGate.Permit _ = gate.enter(record.manifest().worldId())) {
+            task.checkpoint();
+            BackupRecord current = requireRecord(catalog, backupId);
+            if (!record.manifest().equals(current.manifest())) {
+                throw new BackupRecoveryException("The backup changed while the operation waited. Try again.");
+            }
+            return operation.run(current);
         }
     }
 
-    /** The destinations that hold a copy, Git before ZIP. */
     static List<DestinationResult> copies(BackupRecord record) {
         return record.result().destinations().stream()
                 .filter(DestinationResult::isDurable)
@@ -47,23 +62,10 @@ final class RecoverySupport {
     }
 
     static Optional<DestinationResult> copy(BackupRecord record, DestinationType type) {
-        return copies(record).stream().filter(copy -> copy.destination() == type).findFirst();
+        return record.result().destination(type).filter(DestinationResult::isDurable);
     }
 
-    /** The record with its destinations replaced, keeping its completion time. */
-    static BackupRecord withDestinations(BackupRecord record, List<DestinationResult> destinations) {
-        return new BackupRecord(record.manifest(), new BackupResult(
-                record.manifest().backupId(),
-                record.manifest().worldId(),
-                destinations,
-                record.result().completedAt()));
-    }
-
-    /**
-     * Waits for a storage operation even when this thread is interrupted: the operation is then
-     * asked to stop, and its outcome is still awaited, so nothing it writes outlives the wait. The
-     * interrupt is restored afterwards.
-     */
+    // Waits out an interrupt after asking the operation to stop, so nothing it writes outlives the wait.
     static <T> T awaitStopped(CompletionStage<T> stage) throws Exception {
         CompletableFuture<T> future = stage.toCompletableFuture();
         try {
@@ -85,31 +87,22 @@ final class RecoverySupport {
         }
     }
 
-    static OperationProgress progress(
-            OperationId operationId,
-            BackupRecord record,
-            BackupOperation operation,
-            OperationPhase phase,
-            long completed,
-            long total,
-            String message) {
-        return new OperationProgress(operationId, record.manifest().worldId(), Optional.of(record.manifest().backupId()),
-                operation, phase, completed, total, message);
+    static String label(DestinationType type) {
+        return type == DestinationType.ZIP ? "ZIP" : "Git";
     }
 
-    static OperationProgress worldProgress(
+    static void report(
+            ProgressListener listener,
             OperationId operationId,
             WorldId worldId,
+            Optional<BackupId> backupId,
             BackupOperation operation,
             OperationPhase phase,
             long completed,
             long total,
             String message) {
-        return new OperationProgress(operationId, worldId, Optional.empty(), operation, phase, completed, total, message);
-    }
-
-    /** Tells the listener; a listener that throws never changes the outcome. */
-    static void report(ProgressListener listener, OperationProgress progress) {
+        OperationProgress progress = new OperationProgress(
+                operationId, worldId, backupId, operation, phase, completed, total, message);
         Observers.safely(() -> listener.onProgress(progress));
     }
 }

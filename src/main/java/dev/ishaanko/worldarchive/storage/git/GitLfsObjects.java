@@ -2,11 +2,12 @@ package dev.ishaanko.worldarchive.storage.git;
 
 import dev.ishaanko.worldarchive.support.AtomicFiles;
 import dev.ishaanko.worldarchive.support.Digests;
-import java.io.BufferedOutputStream;
-import java.io.FilterOutputStream;
+import dev.ishaanko.worldarchive.support.ParallelWork;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.foreign.Arena;
+import java.nio.ByteBuffer;
 import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
 import java.nio.file.AccessDeniedException;
@@ -20,33 +21,30 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
-import java.util.Comparator;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
-import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * The Git LFS objects of one repository, each stored as {@code lfs/objects/<aa>/<bb>/<sha256>}.
- * Every check that reads an object's bytes hashes them, and an object whose bytes do not hash to
- * its name is set aside at once, so a download or the next backup writes it again. Objects this
- * class writes are hashed while they are copied, flushed to disk, and moved into place in one
- * step; objects that Git LFS downloads are flushed after the download.
+ * The Git LFS objects of one repository. An object that turns out damaged is set aside at once: left in place, a download
+ * would skip it and the next backup would reuse it.
  */
 final class GitLfsObjects {
+    /** A flush mostly waits for the disk, so more of them at once than processors still helps. */
+    static final int FLUSHES = 16;
     private static final int BUFFER_BYTES = 64 * 1_024;
-
     private final Path objects;
-
     private final Path temporary;
-
-    /** Held while an object is checked and moved into place, so two writers of one object never both move it. */
+    /** Two writers of one object must not both move it: Windows refuses to replace a file that is being read. */
     private final Object placing = new Object();
+    private final Set<Path> placed = ConcurrentHashMap.newKeySet();
 
     GitLfsObjects(GitRepository repository) {
-        Objects.requireNonNull(repository, "repository");
         this.objects = repository.directory().resolve("lfs").resolve("objects");
         this.temporary = repository.temporaryFolder();
     }
@@ -59,7 +57,6 @@ final class GitLfsObjects {
         return objects.resolve(sha256.substring(0, 2)).resolve(sha256.substring(2, 4)).resolve(sha256);
     }
 
-    /** Whether the object exists as a plain file of the pointer's size. */
     boolean hasSize(GitLfsPointer pointer) throws IOException {
         try {
             BasicFileAttributes attributes = Files.readAttributes(
@@ -70,84 +67,109 @@ final class GitLfsObjects {
         }
     }
 
-    /** Requires the object to exist with the pointer's size. */
     void requireSize(GitLfsPointer pointer) throws IOException, GitStorageException {
         if (!hasSize(pointer)) {
             throw missing(pointer);
         }
     }
 
-    /** Requires the object's bytes to hash to the pointer. */
-    void requireContent(GitLfsPointer pointer) throws IOException, InterruptedException, GitStorageException {
-        copyTo(pointer, OutputStream.nullOutputStream());
-    }
-
-    /** Opens the object for reading; callers check its size or content themselves. */
-    InputStream open(GitLfsPointer pointer) throws IOException {
-        return Files.newInputStream(path(pointer.sha256()), LinkOption.NOFOLLOW_LINKS);
-    }
-
-    /**
-     * Copies the object into a restored file, proving on the way that its bytes match the pointer.
-     * An object whose bytes do not match is set aside before this fails.
-     */
+    /** Copies the object while proving that its bytes match the pointer. */
     void copyTo(GitLfsPointer pointer, OutputStream target) throws IOException, InterruptedException, GitStorageException {
         requireSize(pointer);
-        Path object = path(pointer.sha256());
-        Hashing read = new Hashing(target);
-        try (InputStream input = Files.newInputStream(object, LinkOption.NOFOLLOW_LINKS)) {
-            copy(input, read);
+        String sha256;
+        try (InputStream input = Files.newInputStream(path(pointer.sha256()), LinkOption.NOFOLLOW_LINKS)) {
+            sha256 = copy(input, target);
         }
-        if (!read.pointer().equals(pointer)) {
-            GitStorageException damaged = missing(pointer);
-            setAside(object, damaged);
-            throw damaged;
+        if (!sha256.equals(pointer.sha256())) {
+            throw discarded(pointer);
         }
     }
 
-    /** Writes the bytes of one object to a stream; called once by {@link #store(GitLfsPointer, String, Content)}. */
-    @FunctionalInterface
-    interface Content {
-        void writeTo(OutputStream output) throws IOException, InterruptedException;
+    /** The object's bytes, proven to match the pointer. */
+    ByteBuffer read(GitLfsPointer pointer, Arena arena) throws IOException, GitStorageException {
+        requireSize(pointer);
+        Optional<ByteBuffer> bytes = read(path(pointer.sha256()), pointer.size(), arena);
+        if (bytes.isEmpty() || !Digests.sha256(bytes.get()).equals(pointer.sha256())) {
+            throw discarded(pointer);
+        }
+        return bytes.get();
     }
 
-    /**
-     * Writes a captured file's bytes as the object for its SHA-256, as {@link #store(GitLfsPointer, String, Content)} does.
-     *
-     * @param name the file's path in the world, for the message when it no longer matches
-     */
+    /** A whole file outside the Java heap, which the game needs for itself; empty when it has another size. */
+    static Optional<ByteBuffer> read(Path file, long size, Arena arena) throws IOException {
+        try (FileChannel channel = FileChannel.open(file, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
+            if (channel.size() != size) {
+                return Optional.empty();
+            }
+            ByteBuffer bytes = arena.allocate(size).asByteBuffer();
+            while (bytes.hasRemaining()) {
+                if (channel.read(bytes) < 0) {
+                    return Optional.empty();
+                }
+            }
+            return Optional.of(bytes.flip());
+        }
+    }
+
+    /** Stores a captured file whole, unless an object of its size is there. */
     void store(Path source, String name, GitLfsPointer pointer)
             throws IOException, InterruptedException, GitStorageException {
-        store(pointer, name, output -> {
+        if (hasSize(pointer)) {
+            return;
+        }
+        place(pointer, channel -> {
             try (InputStream input = Files.newInputStream(source, LinkOption.NOFOLLOW_LINKS)) {
-                copy(input, output);
+                if (!copy(input, Channels.newOutputStream(channel)).equals(pointer.sha256())) {
+                    throw new GitStorageException("The captured file " + name + " changed. Try the backup again.");
+                }
             }
         });
     }
 
+    /** Leaves an object with exactly these bytes, proven by reading it back; one that rotted is written again. */
+    void store(ByteBuffer bytes, GitLfsPointer pointer) throws IOException, InterruptedException, GitStorageException {
+        if (holds(pointer, bytes)) {
+            return;
+        }
+        synchronized (placing) {
+            if (hasSize(pointer) && !holds(pointer, bytes)) {
+                setAside(path(pointer.sha256()));
+            }
+        }
+        place(pointer, channel -> {
+            for (ByteBuffer remaining = bytes.duplicate(); remaining.hasRemaining();) {
+                channel.write(remaining);
+            }
+        });
+        if (!holds(pointer, bytes)) {
+            throw missing(pointer);
+        }
+    }
+
+    private boolean holds(GitLfsPointer pointer, ByteBuffer bytes) throws IOException {
+        try (Arena arena = Arena.ofConfined()) {
+            return read(path(pointer.sha256()), pointer.size(), arena).filter(bytes::equals).isPresent();
+        } catch (NoSuchFileException exception) {
+            return false;
+        }
+    }
+
+    @FunctionalInterface
+    interface Content {
+        void writeTo(FileChannel channel) throws IOException, InterruptedException, GitStorageException;
+    }
+
     /**
-     * Writes the object for {@code pointer} from {@code content}, replacing a copy of another
-     * size. The bytes are hashed on the way and must match the pointer before they are flushed
-     * and moved into place, so a source that changed fails here and leaves the store as it was.
-     * Each write goes to its own temporary file, so several threads may store the same object at
-     * once: the first to finish moves it into place, and the others drop their copy instead of
-     * replacing a file another thread may be reading, which Windows refuses.
-     *
-     * @param name the world file the bytes come from, for the message when they no longer match
+     * Never shows a partial object: the bytes are flushed to disk before the object gets its name. The name itself is
+     * only safe after {@link #flushPlaced}, once for all objects because each flush of a folder waits for the disk.
      */
-    void store(GitLfsPointer pointer, String name, Content content)
-            throws IOException, InterruptedException, GitStorageException {
+    void place(GitLfsPointer pointer, Content content) throws IOException, InterruptedException, GitStorageException {
         Files.createDirectories(temporary);
         Path partial = temporary.resolve("lfs-" + UUID.randomUUID());
         try {
             try (FileChannel channel = FileChannel.open(partial, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
-                Hashing written = new Hashing(new BufferedOutputStream(Channels.newOutputStream(channel), BUFFER_BYTES));
-                content.writeTo(written);
-                written.flush();
+                content.writeTo(channel);
                 channel.force(true);
-                if (!written.pointer().equals(pointer)) {
-                    throw new GitStorageException("The captured file " + name + " changed. Try the backup again.");
-                }
             }
             Path target = path(pointer.sha256());
             Files.createDirectories(target.getParent());
@@ -156,20 +178,19 @@ final class GitLfsObjects {
                     return;
                 }
                 Files.move(partial, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                placed.add(target);
             }
-            AtomicFiles.flushDirectory(target.getParent());
         } finally {
             Files.deleteIfExists(partial);
         }
     }
 
-    /**
-     * Runs a Git LFS download and then flushes every object it wrote, also when it failed part
-     * way: Git LFS does not flush what it writes, and a later download skips an object that is
-     * already there. Call it before a restore or an import records what was downloaded. A
-     * cancelled download is left as it is; an object that a power loss then damages fails its
-     * next check, which sets it aside, so a download gets it again.
-     */
+    void flushPlaced() throws IOException, InterruptedException {
+        flushFolders(placed);
+        placed.clear();
+    }
+
+    /** Runs a download and flushes what it added, also when it failed part way, because Git LFS does not. */
     <T> T downloading(GitInterruptibleOperation<T> download)
             throws IOException, InterruptedException, GitStorageException {
         Map<Path, Long> before = sizes();
@@ -188,37 +209,29 @@ final class GitLfsObjects {
         return result;
     }
 
-    /**
-     * Flushes to disk each object that is new since {@code before} or has another size now, and on
-     * POSIX the folders that hold it, from its own folder up to the repository.
-     *
-     * @return the objects flushed
-     */
-    Set<Path> flushAddedSince(Map<Path, Long> before) throws IOException {
+    Set<Path> flushAddedSince(Map<Path, Long> before) throws IOException, InterruptedException {
         Set<Path> added = new HashSet<>();
         sizes().forEach((object, size) -> {
             if (!size.equals(before.get(object))) {
                 added.add(object);
             }
         });
-        Set<Path> folders = new HashSet<>();
-        for (Path object : added) {
-            force(object);
-            for (Path folder = object.getParent(); folder.startsWith(objects); folder = folder.getParent()) {
-                folders.add(folder);
-            }
-        }
-        if (!added.isEmpty()) {
-            folders.add(objects.getParent());
-            folders.add(objects.getParent().getParent());
-        }
-        folders.stream()
-                .sorted(Comparator.comparingInt(Path::getNameCount).reversed())
-                .forEach(AtomicFiles::flushDirectory);
+        ParallelWork.<Path, RuntimeException>forEach(added, FLUSHES, GitLfsObjects::force);
+        flushFolders(added);
         return added;
     }
 
-    /** The objects on disk, each with its size; what a download writes shows as a difference. */
+    private void flushFolders(Collection<Path> added) throws IOException, InterruptedException {
+        Set<Path> folders = new HashSet<>();
+        Path repository = objects.getParent().getParent();
+        for (Path object : added) {
+            for (Path folder = object.getParent(); folder.startsWith(repository); folder = folder.getParent()) {
+                folders.add(folder);
+            }
+        }
+        ParallelWork.<Path, RuntimeException>forEach(folders, FLUSHES, AtomicFiles::flushDirectory);
+    }
+
     Map<Path, Long> sizes() throws IOException {
         Map<Path, Long> sizes = new HashMap<>();
         if (!Files.isDirectory(objects, LinkOption.NOFOLLOW_LINKS)) {
@@ -236,21 +249,17 @@ final class GitLfsObjects {
         return sizes;
     }
 
-    /**
-     * Moves a damaged object into the repository's temporary folder, which the next write to the
-     * repository empties. Left in place, it would stay damaged: a download skips an object of the
-     * right size, and the next backup of the file reuses it. A failed move is added to the damage.
-     */
-    private void setAside(Path object, GitStorageException damaged) {
+    /** The next write to the repository empties the temporary folder. */
+    private void setAside(Path object) throws IOException {
+        Files.createDirectories(temporary);
         try {
-            Files.createDirectories(temporary);
             Files.move(object, temporary.resolve("damaged-" + UUID.randomUUID()), StandardCopyOption.ATOMIC_MOVE);
-        } catch (IOException failure) {
-            damaged.addSuppressed(failure);
+        } catch (NoSuchFileException alreadyGone) {
+            // Another worker found the same damage.
         }
     }
 
-    /** Flushes one file to disk. Windows flushes only through a handle that may write; elsewhere reading is enough. */
+    /** Windows flushes only through a handle that may write; elsewhere reading is enough. */
     private static void force(Path file) throws IOException {
         try (FileChannel channel = FileChannel.open(file, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
             channel.force(true);
@@ -261,46 +270,29 @@ final class GitLfsObjects {
         }
     }
 
-    /** Copies every byte, stopping when the thread is interrupted. */
-    private static void copy(InputStream input, OutputStream target) throws IOException, InterruptedException {
+    /** @return the SHA-256 of what was copied */
+    private static String copy(InputStream input, OutputStream target) throws IOException, InterruptedException {
+        MessageDigest digest = Digests.sha256();
         byte[] buffer = new byte[BUFFER_BYTES];
         int read;
         while ((read = input.read(buffer)) >= 0) {
             if (Thread.interrupted()) {
                 throw new InterruptedException("Copying a Git LFS object was cancelled");
             }
+            digest.update(buffer, 0, read);
             target.write(buffer, 0, read);
         }
+        return Digests.hex(digest.digest());
     }
 
-    /** Passes bytes on to a stream and describes what passed as a pointer: their SHA-256 and count. */
-    static final class Hashing extends FilterOutputStream {
-        private final MessageDigest digest = Digests.sha256();
-
-        private long count;
-
-        Hashing(OutputStream target) {
-            super(Objects.requireNonNull(target, "target"));
+    private GitStorageException discarded(GitLfsPointer pointer) {
+        GitStorageException damaged = missing(pointer);
+        try {
+            setAside(path(pointer.sha256()));
+        } catch (IOException failure) {
+            damaged.addSuppressed(failure);
         }
-
-        @Override
-        public void write(int value) throws IOException {
-            digest.update((byte) value);
-            count++;
-            out.write(value);
-        }
-
-        @Override
-        public void write(byte[] bytes, int offset, int length) throws IOException {
-            digest.update(bytes, offset, length);
-            count += length;
-            out.write(bytes, offset, length);
-        }
-
-        /** The pointer of the bytes written so far; call it once, after the last write. */
-        GitLfsPointer pointer() {
-            return new GitLfsPointer(Digests.hex(digest.digest()), count);
-        }
+        return damaged;
     }
 
     private static GitStorageException missing(GitLfsPointer pointer) {

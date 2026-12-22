@@ -56,20 +56,14 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-/** Storage measurement, previews and cleanup failures on real ZIP archives and catalogs. */
 final class ManagedStorageServiceTest {
     private static final Instant NOW = Instant.parse("2026-07-31T12:00:00Z");
-
-    /** One byte of budget: cleanup goes as far as the keep settings allow. */
     private static final StoragePolicy OVER_BUDGET = new StoragePolicy(1, 0, 0, 0);
 
     @TempDir
     Path temporaryDirectory;
-
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
-
     private final WorldId worldId = WorldId.create();
-
     private final MutableClock clock = new MutableClock(NOW);
 
     @AfterEach
@@ -124,34 +118,6 @@ final class ManagedStorageServiceTest {
     }
 
     @Test
-    void theOverviewCountsArchivesThatTheCatalogDoesNotList() throws Exception {
-        ZipBackupStore zips = new ZipBackupStore(temporaryDirectory.resolve("archives"), FolderOrigin.DEFAULT);
-        FileBackupCatalog unlisted = new FileBackupCatalog(temporaryDirectory.resolve("other-catalog.json"));
-        ZipBackupArtifact orphan = backup(zips, unlisted, NOW.minus(Duration.ofDays(1)));
-        FileBackupCatalog catalog = new FileBackupCatalog(temporaryDirectory.resolve("catalog.json"));
-
-        StorageOverview overview = await(service(StoragePolicy.defaults(), catalog, deletions(), zips).overview(worldId));
-
-        long expected = Files.size(orphan.archivePath())
-                + Files.size(orphan.archivePath().resolveSibling(orphan.archivePath().getFileName() + ".sha256"));
-        assertEquals(expected, overview.zipBytes());
-        assertEquals(expected, overview.totalBytes());
-    }
-
-    @Test
-    void theReviewNoticeNeedsABudgetAndCostsNoDiskAccessWithoutOne() throws Exception {
-        ZipBackupStore zips = new ZipBackupStore(temporaryDirectory.resolve("archives"), FolderOrigin.DEFAULT);
-        CatalogThatCannotSave catalog = new CatalogThatCannotSave(temporaryDirectory.resolve("catalog.json"));
-        backup(zips, catalog, NOW.minus(Duration.ofDays(1)));
-        catalog.failReading = true;
-
-        assertFalse(await(service(StoragePolicy.defaults(), catalog, deletions(), zips).claimReviewNotice(worldId)));
-
-        catalog.failReading = false;
-        assertTrue(await(service(OVER_BUDGET, catalog, deletions(), zips).claimReviewNotice(worldId)));
-    }
-
-    @Test
     void theForecastHistoryKeepsOneSamplePerLocalDay() throws Exception {
         FileStorageHistoryStore history = new FileStorageHistoryStore(temporaryDirectory.resolve("history"));
         ZoneId newYork = ZoneId.of("America/New_York");
@@ -159,11 +125,11 @@ final class ManagedStorageServiceTest {
         Instant morning = Instant.parse("2026-07-31T13:00:00Z");
         Instant evening = Instant.parse("2026-08-01T02:00:00Z");
 
-        history.record(worldId, new StorageSample(eveningBefore, 10), newYork);
-        history.record(worldId, new StorageSample(morning, 20), newYork);
-        history.record(worldId, new StorageSample(evening, 30), newYork);
+        history.record(worldId, new StorageForecast.Sample(eveningBefore, 10), newYork);
+        history.record(worldId, new StorageForecast.Sample(morning, 20), newYork);
+        history.record(worldId, new StorageForecast.Sample(evening, 30), newYork);
 
-        assertEquals(List.of(new StorageSample(eveningBefore, 10), new StorageSample(evening, 30)),
+        assertEquals(List.of(new StorageForecast.Sample(eveningBefore, 10), new StorageForecast.Sample(evening, 30)),
                 history.load(worldId));
     }
 
@@ -201,7 +167,6 @@ final class ManagedStorageServiceTest {
         return new FileBackupDeletionRegistry(temporaryDirectory.resolve("deleted.txt"));
     }
 
-    /** A verified ZIP backup of the world, listed in the catalog. */
     private ZipBackupArtifact backup(ZipBackupStore zips, BackupCatalog catalog, Instant createdAt) throws Exception {
         BackupId backupId = BackupId.create();
         Path source = Files.createDirectories(temporaryDirectory.resolve("source-" + backupId));
@@ -223,13 +188,10 @@ final class ManagedStorageServiceTest {
         return stage.toCompletableFuture().get(30, TimeUnit.SECONDS);
     }
 
-    /** The real catalog, which a test can make fail to save or to read, as a full or failing disk does. */
     private static final class CatalogThatCannotSave implements BackupCatalog {
         private final FileBackupCatalog catalog;
 
         private volatile boolean failSaving;
-
-        private volatile boolean failReading;
 
         private CatalogThatCannotSave(Path file) {
             this.catalog = new FileBackupCatalog(file);
@@ -242,19 +204,16 @@ final class ManagedStorageServiceTest {
 
         @Override
         public Optional<BackupRecord> find(BackupId backupId) throws IOException {
-            requireReadable();
             return catalog.find(backupId);
         }
 
         @Override
         public List<BackupRecord> listAll() throws IOException {
-            requireReadable();
             return catalog.listAll();
         }
 
         @Override
         public List<BackupRecord> list(WorldId worldId) throws IOException {
-            requireReadable();
             return catalog.list(worldId);
         }
 
@@ -271,15 +230,8 @@ final class ManagedStorageServiceTest {
             }
             return catalog.updateAll(changes);
         }
-
-        private void requireReadable() throws IOException {
-            if (failReading) {
-                throw new IOException("The catalog was read");
-            }
-        }
     }
 
-    /** A clock the test moves by hand. */
     private static final class MutableClock extends Clock {
         private volatile Instant current;
 

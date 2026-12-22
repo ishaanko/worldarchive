@@ -1,88 +1,71 @@
 package dev.ishaanko.worldarchive.support;
 
 import java.io.IOException;
-import java.util.List;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.Collection;
+import java.util.Iterator;
 import java.util.concurrent.atomic.AtomicReference;
 
-/**
- * Runs one task per item on a few virtual threads and waits for all of them. The first failure
- * stops the other workers and is thrown as it is. An interrupt of the waiting thread interrupts
- * every worker and waits until they have stopped, so cancelled work never leaves a worker running.
- * The capture copies files with it, and the Git writer writes LFS objects with it.
- */
+/** Runs a task per item on virtual threads; never returns while a worker still runs, even when cancelled. */
 public final class ParallelWork {
+    /** For work that computes more than it waits: half the processors stay free for the game. */
+    public static final int CPU_WORKERS = Math.max(1, Runtime.getRuntime().availableProcessors() / 2);
+
     private ParallelWork() {
     }
 
-    /**
-     * Blocking work for one item.
-     *
-     * @param <E> a checked exception the task may throw besides the I/O and interrupt ones, or
-     *     {@link RuntimeException} when it throws none
-     */
     @FunctionalInterface
     public interface Task<T, E extends Exception> {
         void run(T item) throws IOException, InterruptedException, E;
     }
 
-    public static <T, E extends Exception> void forEach(List<T> items, int parallelism, Task<T, E> task)
+    /** The first failure stops the other workers and is thrown as it is. */
+    public static <T, E extends Exception> void forEach(Collection<T> items, int parallelism, Task<T, E> task)
             throws IOException, InterruptedException, E {
-        int workers = Math.min(parallelism, items.size());
-        if (workers <= 1) {
-            for (T item : items) {
-                task.run(item);
-            }
-            return;
-        }
-        AtomicInteger next = new AtomicInteger();
+        Iterator<T> remaining = items.iterator();
         AtomicReference<Throwable> failure = new AtomicReference<>();
-        Thread[] threads = new Thread[workers];
-        for (int worker = 0; worker < workers; worker++) {
-            threads[worker] = Thread.ofVirtual().name("worldarchive-worker-" + worker).unstarted(() -> {
-                try {
-                    for (int index = next.getAndIncrement();
-                            index < items.size() && failure.get() == null;
-                            index = next.getAndIncrement()) {
-                        task.run(items.get(index));
-                    }
-                } catch (Throwable throwable) {
-                    // The worker's boundary: the waiting thread rethrows the first failure.
-                    if (failure.compareAndSet(null, throwable)) {
-                        interruptOthers(threads);
-                    }
+        Thread[] workers = new Thread[Math.min(parallelism, items.size())];
+        Runnable work = () -> {
+            try {
+                for (T item = next(remaining); item != null && failure.get() == null; item = next(remaining)) {
+                    task.run(item);
                 }
-            });
+            } catch (Throwable throwable) {
+                if (failure.compareAndSet(null, throwable)) {
+                    interruptAll(workers);
+                }
+            }
+        };
+        for (int index = 0; index < workers.length; index++) {
+            workers[index] = Thread.ofVirtual().name("worldarchive-worker-" + index).unstarted(work);
         }
-        for (Thread thread : threads) {
-            thread.start();
+        for (Thread worker : workers) {
+            worker.start();
         }
-        joinAll(threads);
+        joinAll(workers);
         ParallelWork.<E>rethrow(failure.get());
     }
 
-    private static void interruptOthers(Thread[] threads) {
-        for (Thread thread : threads) {
-            if (thread != Thread.currentThread()) {
-                thread.interrupt();
-            }
+    private static <T> T next(Iterator<T> items) {
+        synchronized (items) {
+            return items.hasNext() ? items.next() : null;
         }
     }
 
-    /** Waits for every worker even when interrupted, so none keeps writing after the caller gives up. */
-    private static void joinAll(Thread[] threads) throws InterruptedException {
+    private static void interruptAll(Thread[] workers) {
+        for (Thread worker : workers) {
+            worker.interrupt();
+        }
+    }
+
+    private static void joinAll(Thread[] workers) throws InterruptedException {
         InterruptedException interrupted = null;
-        for (Thread thread : threads) {
-            while (thread.isAlive()) {
+        for (Thread worker : workers) {
+            while (worker.isAlive()) {
                 try {
-                    thread.join();
+                    worker.join();
                 } catch (InterruptedException exception) {
-                    if (interrupted == null) {
-                        interrupted = exception;
-                        for (Thread worker : threads) {
-                            worker.interrupt();
-                        }
-                    }
+                    interrupted = exception;
+                    interruptAll(workers);
                 }
             }
         }
@@ -91,13 +74,10 @@ public final class ParallelWork {
         }
     }
 
-    /** Throws a worker's failure; a checked one that is not I/O or an interrupt can only be the task's {@code E}. */
     @SuppressWarnings("unchecked")
-    private static <E extends Exception> void rethrow(Throwable failure)
-            throws IOException, InterruptedException, E {
+    private static <E extends Exception> void rethrow(Throwable failure) throws IOException, InterruptedException, E {
         switch (failure) {
-            case null -> {
-            }
+            case null -> { }
             case IOException exception -> throw exception;
             case InterruptedException exception -> throw exception;
             case RuntimeException exception -> throw exception;

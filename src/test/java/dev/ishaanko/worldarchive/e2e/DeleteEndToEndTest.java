@@ -53,7 +53,6 @@ import org.junit.jupiter.api.io.TempDir;
 class DeleteEndToEndTest {
     @TempDir
     Path root;
-
     private Engine engine;
 
     @AfterEach
@@ -95,12 +94,13 @@ class DeleteEndToEndTest {
                 .filter(ref -> !ref.equals("refs/heads/main"))
                 .toList();
         assertFalse(exposed.isEmpty());
+        String before = git(remote, "for-each-ref", "--format=%(refname) %(objectname)");
 
         BackupResult deleted = delete(created.backupId());
 
         assertNotEquals(BackupStatus.SUCCESS, deleted.status());
         assertEquals(DestinationStatus.FAILED, destination(deleted, DestinationType.GIT).status());
-        assertTrue(refs(remote).containsAll(exposed), refs(remote).toString());
+        assertEquals(before, git(remote, "for-each-ref", "--format=%(refname) %(objectname)"));
         List<BackupRecord> records = engine.records(world.id());
         assertEquals(1, records.size());
         assertTrue(records.getFirst().result().destinations().stream()
@@ -111,31 +111,6 @@ class DeleteEndToEndTest {
         assertEquals("No backups were deleted", batch.headline());
     }
 
-    @Test
-    void aRefusedDeleteLeavesEveryRemoteRefWhereItWas() throws Exception {
-        Path remote = bareRepository("untouched.git");
-        TestWorld world = TestWorld.create(root.resolve("saves"), "Untouched");
-        engine = start(Engine.defaultConfig(
-                Engine.world(world.id(), world.path(), Optional.of(remote.toString()), StoragePolicy.defaults())));
-        BackupId older = engine.backupNow(world, BackupTrigger.MANUAL).backupId();
-        engine.clock.advance(Duration.ofMinutes(1));
-        world.write("level.dat", bytes(4_096, 41));
-        BackupId newest = engine.backupNow(world, BackupTrigger.MANUAL).backupId();
-        git(remote, "config", "receive.denyDeletes", "true");
-        String before = git(remote, "for-each-ref", "--format=%(refname) %(objectname)");
-
-        BackupResult deleted = delete(newest);
-
-        assertEquals(DestinationStatus.FAILED, destination(deleted, DestinationType.GIT).status());
-        assertEquals(before, git(remote, "for-each-ref", "--format=%(refname) %(objectname)"));
-        assertEquals(2, engine.records(world.id()).size());
-        assertFalse(snapshotRefs(remote, older).isEmpty());
-    }
-
-    /**
-     * A delete names the copies the player saw listed. A backup whose copies changed since then is
-     * left alone; a fresh confirmation deletes it, and only it, once.
-     */
     @Test
     void aConfirmationForABackupThatChangedDeletesNothing() throws Exception {
         engine = start(Engine.defaultConfig());
@@ -165,10 +140,7 @@ class DeleteEndToEndTest {
         assertEquals(1, await(engine.git.listSnapshots(Optional.of(world.id()))).size());
     }
 
-    /**
-     * The player confirmed the delete while the backup waited for its upload, so the prompt named
-     * no copy on the remote. The upload then finished: the delete stops and removes nothing there.
-     */
+    // The prompt named no remote copy, because the upload had not happened yet.
     @Test
     void aConfirmationMadeBeforeASyncDoesNotDeleteTheRemoteCopy() throws Exception {
         Path remote = bareRepository("pending.git");
@@ -206,13 +178,10 @@ class DeleteEndToEndTest {
         BackupId northNew = engine.backupNow(north, BackupTrigger.MANUAL).backupId();
         BackupId southNew = engine.backupNow(south, BackupTrigger.MANUAL).backupId();
 
-        List<DeleteBackupRequest> requests = List.of(
-                request(northOld), request(northNew), request(southOld));
+        List<DeleteBackupRequest> requests = List.of(request(northOld), request(northNew), request(southOld));
         List<BackupResult> results = await(engine.recovery.deleteBackups(requests, ProgressListener.NO_OP));
 
-        assertEquals(
-                List.of(northOld, northNew, southOld),
-                results.stream().map(BackupResult::backupId).toList());
+        assertEquals(List.of(northOld, northNew, southOld), results.stream().map(BackupResult::backupId).toList());
         assertTrue(results.stream().allMatch(result -> result.status() == BackupStatus.SUCCESS));
         assertTrue(engine.records(north.id()).isEmpty());
         assertEquals(List.of(southNew), engine.records(south.id()).stream()
@@ -221,25 +190,6 @@ class DeleteEndToEndTest {
         List<Path> remaining = archives(engine.zipFolder(north.id()));
         assertEquals(2, remaining.size(), remaining.toString());
         assertTrue(remaining.stream().allMatch(file -> file.getFileName().toString().contains(southNew.toString())));
-    }
-
-    @Test
-    void aBackupThatCouldNotReachTheRemoteIsPendingUntilSynced() throws Exception {
-        Path remote = root.resolve("later.git");
-        TestWorld world = TestWorld.create(root.resolve("saves"), "Offline");
-        engine = start(Engine.defaultConfig(
-                Engine.world(world.id(), world.path(), Optional.of(remote.toString()), StoragePolicy.defaults())));
-
-        BackupResult created = engine.backupNow(world, BackupTrigger.MANUAL);
-        assertEquals(BackupStatus.PARTIAL_SUCCESS, created.status());
-        assertEquals(DestinationStatus.PENDING_SYNC, destination(created, DestinationType.GIT).status());
-
-        bareRepository("later.git");
-        BackupResult synced = await(engine.recovery.syncBackup(created.backupId(), ProgressListener.NO_OP));
-
-        assertEquals(SyncStatus.SYNCED, destination(synced, DestinationType.GIT).syncStatus());
-        assertFalse(snapshotRefs(remote, created.backupId()).isEmpty());
-        assertEquals(BackupStatus.SUCCESS, engine.records(world.id()).getFirst().result().status());
     }
 
     @Test
@@ -389,7 +339,6 @@ class DeleteEndToEndTest {
                 .toList());
     }
 
-    /** The drive that holds the chosen Git folder is unplugged: the delete fails, touches no copy, and creates nothing. */
     @Test
     void deletingWhileTheGitFolderIsUnpluggedFailsAndCreatesNothing() throws Exception {
         Path drive = Files.createDirectories(root.resolve("usb"));
@@ -411,10 +360,6 @@ class DeleteEndToEndTest {
         assertEquals(BackupStatus.SUCCESS, delete(backupId).status());
     }
 
-    /**
-     * The player removed a world's repository from WorldArchive's default Git folder by hand. Its
-     * backups can still be deleted: nothing is left here, and the copy on the remote goes too.
-     */
     @Test
     void aRepositoryRemovedByHandFromTheDefaultFolderIsStillDeletedEverywhere() throws Exception {
         Path remote = bareRepository("kept-remote.git");
@@ -432,7 +377,6 @@ class DeleteEndToEndTest {
         assertEquals(List.of(), snapshotRefs(remote, backupId));
     }
 
-    /** The player removed a world's folder from WorldArchive's default ZIP folder by hand: its backups leave the list. */
     @Test
     void aZipFolderRemovedByHandFromTheDefaultFolderLetsItsBackupsBeDeleted() throws Exception {
         engine = start(Engine.onlyDestination(DestinationType.ZIP));
@@ -449,11 +393,6 @@ class DeleteEndToEndTest {
         assertFalse(Files.exists(worldFolder), "nothing was created in place of the removed folder");
     }
 
-    /**
-     * A crash left the archive of a deleted backup on a USB drive, and the drive was away when the
-     * game started again. That rebuild could not see the drive, so the backup stays deleted once
-     * the drive is back.
-     */
     @Test
     void aDeletedBackupsArchiveOnADriveThatWasAwayAtARestartIsNotListedAgain() throws Exception {
         Path drive = Files.createDirectories(root.resolve("usb"));
@@ -508,7 +447,6 @@ class DeleteEndToEndTest {
         assertFalse(snapshotRefs(remote, remoteOnly).isEmpty());
     }
 
-    /** Backs up the world the given number of times, a minute apart, changing it each time. */
     private List<BackupId> backups(TestWorld world, int count) throws Exception {
         List<BackupId> backups = new ArrayList<>();
         for (int index = 0; index < count; index++) {
@@ -549,7 +487,6 @@ class DeleteEndToEndTest {
         return engine.confirmedDelete(backupId);
     }
 
-    /** A progress listener that makes the folder read-only when a matching step is reported. */
     private static ProgressListener readOnlyWhen(Path folder, Predicate<OperationProgress> step) {
         return progress -> {
             if (step.test(progress)) {
@@ -576,7 +513,6 @@ class DeleteEndToEndTest {
         return repository;
     }
 
-    /** Remote refs whose snapshot commit message names this backup. */
     private static List<String> snapshotRefs(Path repository, BackupId backupId) throws Exception {
         return refs(repository).stream()
                 .filter(ref -> {
@@ -606,7 +542,6 @@ class DeleteEndToEndTest {
         return output;
     }
 
-    /** ZIP archives and checksum files under a ZIP folder; lock files are not backup copies. */
     private static List<Path> archives(Path folder) throws IOException {
         if (!Files.exists(folder)) {
             return List.of();

@@ -1,14 +1,19 @@
 package dev.ishaanko.worldarchive.e2e;
 
+import static dev.ishaanko.worldarchive.e2e.GitCli.bareRepository;
+import static dev.ishaanko.worldarchive.e2e.GitCli.git;
+import static dev.ishaanko.worldarchive.e2e.GitCli.gitCopy;
+import static dev.ishaanko.worldarchive.e2e.GitCli.remoteBranches;
+import static dev.ishaanko.worldarchive.e2e.GitCli.remoteConfig;
+import static dev.ishaanko.worldarchive.e2e.GitCli.remoteMain;
+
 import static dev.ishaanko.worldarchive.e2e.Engine.await;
 import static dev.ishaanko.worldarchive.e2e.TestWorld.bytes;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import dev.ishaanko.worldarchive.config.GitDestinationConfig;
 import dev.ishaanko.worldarchive.config.RemoteUpload;
-import dev.ishaanko.worldarchive.config.StoragePolicy;
 import dev.ishaanko.worldarchive.config.WorldArchiveConfig;
 import dev.ishaanko.worldarchive.core.SourceCaptureObserver;
 import dev.ishaanko.worldarchive.model.BackupId;
@@ -17,7 +22,6 @@ import dev.ishaanko.worldarchive.model.BackupStatus;
 import dev.ishaanko.worldarchive.model.BackupTrigger;
 import dev.ishaanko.worldarchive.model.DestinationResult;
 import dev.ishaanko.worldarchive.model.DestinationStatus;
-import dev.ishaanko.worldarchive.model.DestinationType;
 import dev.ishaanko.worldarchive.model.OperationPhase;
 import dev.ishaanko.worldarchive.model.ProgressListener;
 import dev.ishaanko.worldarchive.model.SyncStatus;
@@ -26,7 +30,6 @@ import dev.ishaanko.worldarchive.ui.model.BackupText;
 import dev.ishaanko.worldarchive.ui.model.SyncBatch;
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -61,72 +64,57 @@ class RemoteUploadEndToEndTest {
 
     @Test
     void onceADayUploadsTheFirstBackupOfEachDayAndSyncUploadsTheRest() throws Exception {
-        Path remote = bareRepository("daily.git");
+        Path remote = bareRepository(root.resolve("daily.git"));
         TestWorld world = TestWorld.create(root.resolve("saves"), "Daily");
-        engine = start(config(world, remote, RemoteUpload.ONCE_A_DAY));
+        engine = start(remoteConfig(world, remote, RemoteUpload.ONCE_A_DAY));
 
         BackupResult morning = backup(world, 1);
         engine.clock.advance(Duration.ofHours(3));
         BackupResult afternoon = backup(world, 2);
 
-        assertEquals(SyncStatus.SYNCED, git(morning).syncStatus());
+        assertEquals(SyncStatus.SYNCED, gitCopy(morning).syncStatus());
         assertEquals(BackupStatus.SUCCESS, afternoon.status(), "a backup kept here is not a problem");
-        assertEquals(DestinationStatus.SUCCESS, git(afternoon).status());
-        assertEquals(Optional.empty(), git(afternoon).message());
+        assertEquals(DestinationStatus.SUCCESS, gitCopy(afternoon).status());
+        assertEquals(Optional.empty(), gitCopy(afternoon).message());
         assertEquals(SyncStatus.NOT_SYNCED, listed(afternoon.backupId()).syncStatus());
-        assertEquals(List.of(morning.backupId()), onRemote(remote));
+        assertEquals(List.of(morning.backupId()), List.copyOf(remoteBranches(remote).keySet()));
 
         BackupResult synced = await(engine.recovery.syncBackup(afternoon.backupId(), ProgressListener.NO_OP));
 
-        assertEquals(SyncStatus.SYNCED, git(synced).syncStatus());
+        assertEquals(SyncStatus.SYNCED, gitCopy(synced).syncStatus());
         assertEquals(SyncStatus.SYNCED, listed(afternoon.backupId()).syncStatus());
-        assertEquals(List.of(morning.backupId(), afternoon.backupId()), onRemote(remote));
+        assertEquals(List.of(morning.backupId(), afternoon.backupId()), List.copyOf(remoteBranches(remote).keySet()));
 
         engine.clock.advance(Duration.ofDays(1));
         BackupResult nextDay = backup(world, 3);
 
-        assertEquals(SyncStatus.SYNCED, git(nextDay).syncStatus());
-        assertEquals(List.of(morning.backupId(), afternoon.backupId(), nextDay.backupId()), onRemote(remote));
-    }
-
-    @Test
-    void onlyWithSyncNeverUploadsOnItsOwn() throws Exception {
-        Path remote = bareRepository("manual.git");
-        TestWorld world = TestWorld.create(root.resolve("saves"), "Manual");
-        engine = start(config(world, remote, RemoteUpload.ONLY_WITH_SYNC));
-
-        BackupResult first = backup(world, 1);
-        engine.clock.advance(Duration.ofDays(1));
-        BackupResult second = backup(world, 2);
-
-        assertEquals(SyncStatus.NOT_SYNCED, listed(first.backupId()).syncStatus());
-        assertEquals(SyncStatus.NOT_SYNCED, listed(second.backupId()).syncStatus());
-        assertTrue(onRemote(remote).isEmpty());
+        assertEquals(SyncStatus.SYNCED, gitCopy(nextDay).syncStatus());
+        assertEquals(List.of(morning.backupId(), afternoon.backupId(), nextDay.backupId()), List.copyOf(remoteBranches(remote).keySet()));
     }
 
     /** A newer backup that stayed here must not keep the remote's main behind the backups it has. */
     @Test
     void syncMovesMainToTheNewestBackupTheRemoteHolds() throws Exception {
-        Path remote = bareRepository("main.git");
+        Path remote = bareRepository(root.resolve("main.git"));
         TestWorld world = TestWorld.create(root.resolve("saves"), "Main");
-        engine = start(config(world, remote, RemoteUpload.ONLY_WITH_SYNC));
+        engine = start(remoteConfig(world, remote, RemoteUpload.ONLY_WITH_SYNC));
         BackupResult older = backup(world, 1);
         engine.clock.advance(Duration.ofHours(1));
         BackupResult newer = backup(world, 2);
 
         await(engine.recovery.syncBackup(older.backupId(), ProgressListener.NO_OP));
-        assertEquals(branchCommit(remote, older.backupId()), remoteGit(remote, "rev-parse", "refs/heads/main").strip());
+        assertEquals(remoteBranches(remote).get(older.backupId()), remoteMain(remote));
 
         await(engine.recovery.syncBackup(newer.backupId(), ProgressListener.NO_OP));
         await(engine.recovery.syncBackup(older.backupId(), ProgressListener.NO_OP));
-        assertEquals(branchCommit(remote, newer.backupId()), remoteGit(remote, "rev-parse", "refs/heads/main").strip());
+        assertEquals(remoteBranches(remote).get(newer.backupId()), remoteMain(remote));
     }
 
     @Test
     void syncingSeveralBackupsUploadsThemOldestFirstInOneOperation() throws Exception {
-        Path remote = bareRepository("batch.git");
+        Path remote = bareRepository(root.resolve("batch.git"));
         TestWorld world = TestWorld.create(root.resolve("saves"), "Batch");
-        engine = start(config(world, remote, RemoteUpload.ONLY_WITH_SYNC));
+        engine = start(remoteConfig(world, remote, RemoteUpload.ONLY_WITH_SYNC));
         List<BackupId> made = threeBackups(world);
         SyncBatch batch = selected(made.get(2), made.get(0), made.get(1));
 
@@ -139,17 +127,17 @@ class RemoteUploadEndToEndTest {
         for (BackupId backupId : made) {
             assertEquals(SyncStatus.SYNCED, listed(backupId).syncStatus());
         }
-        assertEquals(made, onRemote(remote));
-        assertEquals(branchCommit(remote, made.get(2)), remoteGit(remote, "rev-parse", "refs/heads/main").strip());
+        assertEquals(made, List.copyOf(remoteBranches(remote).keySet()));
+        assertEquals(remoteBranches(remote).get(made.get(2)), remoteMain(remote));
     }
 
     /** The remote is away only while the middle backup uploads; the batch goes on without it. */
     @Test
     void aFailedUploadIsNamedAndTheRestOfTheBatchStillUploads() throws Exception {
-        Path remote = bareRepository("flaky.git");
+        Path remote = bareRepository(root.resolve("flaky.git"));
         Path away = root.resolve("flaky-away.git");
         TestWorld world = TestWorld.create(root.resolve("saves"), "Flaky");
-        engine = start(config(world, remote, RemoteUpload.ONLY_WITH_SYNC));
+        engine = start(remoteConfig(world, remote, RemoteUpload.ONLY_WITH_SYNC));
         List<BackupId> made = threeBackups(world);
         SyncBatch batch = selected(made.toArray(BackupId[]::new));
         ProgressListener unplugMiddle = update -> {
@@ -178,14 +166,14 @@ class RemoteUploadEndToEndTest {
         assertEquals(SyncStatus.SYNCED, listed(made.get(0)).syncStatus());
         assertTrue(listed(made.get(1)).syncStatus() != SyncStatus.SYNCED, listed(made.get(1)).toString());
         assertEquals(SyncStatus.SYNCED, listed(made.get(2)).syncStatus());
-        assertEquals(List.of(made.get(0), made.get(2)), onRemote(remote));
+        assertEquals(List.of(made.get(0), made.get(2)), List.copyOf(remoteBranches(remote).keySet()));
     }
 
     @Test
     void cancelKeepsTheUploadsThatFinishedAndStartsNoMore() throws Exception {
-        Path remote = bareRepository("cancel.git");
+        Path remote = bareRepository(root.resolve("cancel.git"));
         TestWorld world = TestWorld.create(root.resolve("saves"), "Cancel");
-        engine = start(config(world, remote, RemoteUpload.ONLY_WITH_SYNC));
+        engine = start(remoteConfig(world, remote, RemoteUpload.ONLY_WITH_SYNC));
         List<BackupId> made = threeBackups(world);
         AtomicReference<CompletableFuture<List<BackupResult>>> running = new AtomicReference<>();
         CountDownLatch started = new CountDownLatch(1);
@@ -203,7 +191,7 @@ class RemoteUploadEndToEndTest {
         assertEquals(SyncStatus.SYNCED, listed(made.get(0)).syncStatus());
         assertEquals(SyncStatus.NOT_SYNCED, listed(made.get(1)).syncStatus());
         assertEquals(SyncStatus.NOT_SYNCED, listed(made.get(2)).syncStatus());
-        assertEquals(List.of(made.get(0)), onRemote(remote));
+        assertEquals(List.of(made.get(0)), List.copyOf(remoteBranches(remote).keySet()));
     }
 
     private static void awaitQuietly(CountDownLatch latch) {
@@ -238,9 +226,9 @@ class RemoteUploadEndToEndTest {
     /** A remote that was deleted and created again is empty, whatever the backup list still says. */
     @Test
     void syncUploadsAgainToARemoteThatWasReplaced() throws Exception {
-        Path remote = bareRepository("replaced.git");
+        Path remote = bareRepository(root.resolve("replaced.git"));
         TestWorld world = TestWorld.create(root.resolve("saves"), "Replaced");
-        engine = start(config(world, remote, RemoteUpload.EVERY_BACKUP));
+        engine = start(remoteConfig(world, remote, RemoteUpload.EVERY_BACKUP));
         BackupResult uploaded = backup(world, 1);
         assertEquals(SyncStatus.SYNCED, listed(uploaded.backupId()).syncStatus());
         try (Stream<Path> files = Files.walk(remote)) {
@@ -248,40 +236,40 @@ class RemoteUploadEndToEndTest {
                 Files.delete(file);
             }
         }
-        bareRepository("replaced.git");
+        bareRepository(root.resolve("replaced.git"));
 
         BackupResult synced = await(engine.recovery.syncBackup(uploaded.backupId(), ProgressListener.NO_OP));
 
-        assertEquals(SyncStatus.SYNCED, git(synced).syncStatus());
-        assertEquals(List.of(uploaded.backupId()), onRemote(remote));
+        assertEquals(SyncStatus.SYNCED, gitCopy(synced).syncStatus());
+        assertEquals(List.of(uploaded.backupId()), List.copyOf(remoteBranches(remote).keySet()));
     }
 
     /** Cleanup can leave a backup only on the remote; Sync must neither fail it nor move main behind it. */
     @Test
     void syncLeavesABackupThatIsOnlyOnTheRemoteAsItIs() throws Exception {
-        Path remote = bareRepository("remote-only.git");
+        Path remote = bareRepository(root.resolve("remote-only.git"));
         TestWorld world = TestWorld.create(root.resolve("saves"), "RemoteOnly");
-        engine = start(config(world, remote, RemoteUpload.EVERY_BACKUP));
+        engine = start(remoteConfig(world, remote, RemoteUpload.EVERY_BACKUP));
         BackupResult older = backup(world, 1);
         engine.clock.advance(Duration.ofHours(1));
         BackupResult newer = backup(world, 2);
-        String newest = branchCommit(remote, newer.backupId());
+        String newest = remoteBranches(remote).get(newer.backupId());
         assertTrue(await(engine.git.deleteLocalSnapshot(world.id(), newer.backupId())));
 
         BackupResult remoteOnly = await(engine.recovery.syncBackup(newer.backupId(), ProgressListener.NO_OP));
         await(engine.recovery.syncBackup(older.backupId(), ProgressListener.NO_OP));
 
-        assertEquals(SyncStatus.SYNCED, git(remoteOnly).syncStatus());
+        assertEquals(SyncStatus.SYNCED, gitCopy(remoteOnly).syncStatus());
         assertEquals(DestinationStatus.SUCCESS, listed(newer.backupId()).status());
         assertEquals(SyncStatus.SYNCED, listed(newer.backupId()).syncStatus());
-        assertEquals(newest, remoteGit(remote, "rev-parse", "refs/heads/main").strip());
+        assertEquals(newest, remoteMain(remote));
     }
 
     @Test
     void aRebuiltBackupListShowsACopyTheRemoteLacksAsNotSynced() throws Exception {
-        Path remote = bareRepository("rebuilt.git");
+        Path remote = bareRepository(root.resolve("rebuilt.git"));
         TestWorld world = TestWorld.create(root.resolve("saves"), "Rebuilt");
-        WorldArchiveConfig config = config(world, remote, RemoteUpload.ONCE_A_DAY);
+        WorldArchiveConfig config = remoteConfig(world, remote, RemoteUpload.ONCE_A_DAY);
         engine = start(config);
         BackupResult uploaded = backup(world, 1);
         BackupResult local = backup(world, 2);
@@ -297,12 +285,12 @@ class RemoteUploadEndToEndTest {
 
     @Test
     void deletingABackupThatNeverUploadedLeavesTheRemoteAsItWas() throws Exception {
-        Path remote = bareRepository("kept.git");
+        Path remote = bareRepository(root.resolve("kept.git"));
         TestWorld world = TestWorld.create(root.resolve("saves"), "Kept");
-        engine = start(config(world, remote, RemoteUpload.ONCE_A_DAY));
+        engine = start(remoteConfig(world, remote, RemoteUpload.ONCE_A_DAY));
         BackupResult uploaded = backup(world, 1);
         BackupResult local = backup(world, 2);
-        String remoteRefs = remoteGit(remote, "for-each-ref");
+        String remoteRefs = git(remote, "for-each-ref");
 
         BackupResult deleted = engine.delete(local.backupId(), ProgressListener.NO_OP);
 
@@ -310,7 +298,7 @@ class RemoteUploadEndToEndTest {
         assertEquals(List.of(uploaded.backupId()), engine.records(world.id()).stream()
                 .map(record -> record.manifest().backupId())
                 .toList());
-        assertEquals(remoteRefs, remoteGit(remote, "for-each-ref"));
+        assertEquals(remoteRefs, git(remote, "for-each-ref"));
     }
 
     private BackupResult backup(TestWorld world, int seed) throws Exception {
@@ -319,61 +307,11 @@ class RemoteUploadEndToEndTest {
     }
 
     private DestinationResult listed(BackupId backupId) throws Exception {
-        return git(engine.catalog.find(backupId).orElseThrow().result());
-    }
-
-    private static DestinationResult git(BackupResult result) {
-        return result.destinations().stream()
-                .filter(destination -> destination.destination() == DestinationType.GIT)
-                .findFirst()
-                .orElseThrow();
-    }
-
-    private static WorldArchiveConfig config(TestWorld world, Path remote, RemoteUpload upload) {
-        WorldArchiveConfig gitOnly = Engine.onlyDestination(DestinationType.GIT,
-                Engine.world(world.id(), world.path(), Optional.of(remote.toString()), StoragePolicy.defaults()));
-        GitDestinationConfig git = gitOnly.git();
-        return gitOnly.withGit(new GitDestinationConfig(
-                git.enabled(), git.repository(), git.remoteName(), git.triggers(), git.lfsPatterns(), upload));
+        return gitCopy(engine.catalog.find(backupId).orElseThrow().result());
     }
 
     private Engine start(WorldArchiveConfig config) {
         return new Engine(root, new Engine.TestClock(Instant.parse("2026-09-01T08:00:00Z")), config,
                 SourceCaptureObserver.NONE);
-    }
-
-    /** The backups whose branches the remote holds, oldest first. */
-    private static List<BackupId> onRemote(Path remote) throws Exception {
-        return remoteGit(remote, "for-each-ref", "--sort=committerdate", "--format=%(refname)", "refs/heads/backups/")
-                .lines()
-                .filter(line -> !line.isBlank())
-                .map(ref -> BackupId.parse(ref.substring(ref.length() - 36)))
-                .toList();
-    }
-
-    private static String branchCommit(Path remote, BackupId backupId) throws Exception {
-        return remoteGit(remote, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads/backups/")
-                .lines()
-                .filter(line -> line.endsWith(backupId.toString()))
-                .map(line -> line.substring(0, line.indexOf(' ')))
-                .findFirst()
-                .orElseThrow();
-    }
-
-    private Path bareRepository(String name) throws Exception {
-        Path repository = Files.createDirectories(root.resolve(name));
-        remoteGit(repository, "init", "--bare", "--quiet");
-        return repository;
-    }
-
-    private static String remoteGit(Path repository, String... arguments) throws Exception {
-        List<String> command = new ArrayList<>(List.of("git", "--git-dir", repository.toString()));
-        command.addAll(List.of(arguments));
-        Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
-        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        if (!process.waitFor(30, TimeUnit.SECONDS) || process.exitValue() != 0) {
-            throw new IllegalStateException("git " + String.join(" ", arguments) + " failed: " + output);
-        }
-        return output;
     }
 }

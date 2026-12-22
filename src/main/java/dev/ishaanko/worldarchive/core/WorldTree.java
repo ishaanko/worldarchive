@@ -1,6 +1,7 @@
 package dev.ishaanko.worldarchive.core;
 
 import dev.ishaanko.worldarchive.support.FileSystemSafety;
+import dev.ishaanko.worldarchive.support.PathCollisions;
 import dev.ishaanko.worldarchive.support.PortablePath;
 import java.io.IOException;
 import java.io.InterruptedIOException;
@@ -14,26 +15,11 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 
-/**
- * One walk of a world folder: the folders and plain files that a backup keeps, and the newest
- * file modification time. The walk skips WorldArchive's {@code .worldarchive} folder and the
- * game's {@code session.lock} at the top of the world, and every entry named {@code .git} at any
- * depth, because Git cannot store one. It refuses links, special files, and names that another
- * operating system cannot restore, and every such error names the path.
- */
+/** One walk of a world folder. It refuses whatever another operating system could not restore, naming the path. */
 record WorldTree(List<Folder> folders, List<SourceFile> files, long byteCount, FileTime newestModified) {
-    WorldTree {
-        folders = List.copyOf(folders);
-        files = List.copyOf(files);
-        Objects.requireNonNull(newestModified, "newestModified");
-    }
-
-    /** Walks {@code world}; a file that disappears during the walk is a {@link CaptureChangedException}. */
     static WorldTree scan(Path world) throws IOException {
         Scanner scanner = new Scanner(world);
         Files.walkFileTree(world, scanner);
@@ -44,7 +30,6 @@ record WorldTree(List<Folder> folders, List<SourceFile> files, long byteCount, F
         return new WorldTree(scanner.folders, scanner.files, scanner.byteCount, scanner.newestModified);
     }
 
-    /** Requires {@code later} to list the same folders and the same files, with the same identity and size. */
     void requireUnchanged(WorldTree later) throws CaptureChangedException {
         if (!folders.equals(later.folders) || files.size() != later.files.size()) {
             throw changed("files or folders were added or removed");
@@ -71,19 +56,14 @@ record WorldTree(List<Folder> folders, List<SourceFile> files, long byteCount, F
                 : (int) portablePath.chars().filter(character -> character == '/').count() + 1;
     }
 
-    /** A folder of the world; the empty path is the world folder itself. */
     record Folder(String portablePath, Object fileKey, FileTime created) {
     }
 
-    /** A plain file of the world with the state the walk saw. */
     record SourceFile(Path path, String portablePath, FileState state) {
     }
 
-    /**
-     * The identity, size and times of a file, read without following links. On macOS the
-     * creation time is left out, because setting an older modification time can move it.
-     */
     record FileState(Object fileKey, long size, FileTime modified, FileTime created) {
+        /** On macOS, setting an older modification time can move the creation time. */
         private static final boolean IGNORE_CREATION_TIME = System.getProperty("os.name").startsWith("Mac");
 
         static FileState of(BasicFileAttributes attributes) {
@@ -103,7 +83,7 @@ record WorldTree(List<Folder> folders, List<SourceFile> files, long byteCount, F
             } catch (NoSuchFileException exception) {
                 throw changed("\"" + file.portablePath() + "\" disappeared");
             }
-            if (!FileSystemSafety.isOrdinaryRegularFile(attributes)) {
+            if (!attributes.isRegularFile()) {
                 throw changed("\"" + file.portablePath() + "\" was replaced");
             }
             return of(attributes);
@@ -123,16 +103,10 @@ record WorldTree(List<Folder> folders, List<SourceFile> files, long byteCount, F
 
     private static final class Scanner extends SimpleFileVisitor<Path> {
         private final Path world;
-
         private final List<Folder> folders = new ArrayList<>();
-
         private final List<SourceFile> files = new ArrayList<>();
-
-        /** Collision key of every path seen so far, and whether it names a file. */
-        private final Map<String, Boolean> seenAsFile = new HashMap<>();
-
+        private final PathCollisions collisions = new PathCollisions();
         private long byteCount;
-
         private FileTime newestModified = FileTime.fromMillis(0);
 
         private Scanner(Path world) {
@@ -168,7 +142,7 @@ record WorldTree(List<Folder> folders, List<SourceFile> files, long byteCount, F
             if (isSkipped(relative, false)) {
                 return FileVisitResult.CONTINUE;
             }
-            if (!FileSystemSafety.isOrdinaryRegularFile(attributes)) {
+            if (!attributes.isRegularFile()) {
                 throw unsupported("\"" + relative + "\" is a link or a special file."
                         + " Move it out of the world folder, then try again.");
             }
@@ -209,25 +183,11 @@ record WorldTree(List<Folder> folders, List<SourceFile> files, long byteCount, F
                     "World entry \"" + relative + "\" could not be read: " + failure.getMessage(), failure);
         }
 
-        /**
-         * Refuses a second path that Windows or macOS would treat as the same one, because they
-         * ignore letter case and Unicode normalization, and a file where another path needs a folder.
-         */
         private void register(String portable, boolean isFile) throws IOException {
-            String[] segments = portable.split("/");
-            StringBuilder prefix = new StringBuilder();
-            for (int index = 0; index < segments.length; index++) {
-                if (!prefix.isEmpty()) {
-                    prefix.append('/');
-                }
-                prefix.append(segments[index]);
-                boolean last = index == segments.length - 1;
-                Boolean previous = seenAsFile.putIfAbsent(
-                        PortablePath.collisionKey(prefix.toString()), last && isFile);
-                if (previous != null && (last || previous)) {
-                    throw unsupported("\"" + portable + "\" has the same name as another file or folder"
-                            + " on Windows and macOS. Rename one of them, then try again.");
-                }
+            try {
+                collisions.add(portable, isFile);
+            } catch (IllegalArgumentException exception) {
+                throw unsupported(exception.getMessage() + ". Rename one of them, then try again.");
             }
         }
 
@@ -245,7 +205,7 @@ record WorldTree(List<Folder> folders, List<SourceFile> files, long byteCount, F
             }
         }
 
-        /** {@code .git} at any depth; {@code .worldarchive} and the {@code session.lock} file at the top. */
+        /** Git cannot store an entry named {@code .git}, at any depth. */
         private static boolean isSkipped(Path relative, boolean isFolder) {
             String name = relative.getFileName().toString();
             if (name.equalsIgnoreCase(".git")) {

@@ -1,12 +1,11 @@
 package dev.ishaanko.worldarchive.model;
 
-import java.util.Objects;
+import java.time.Instant;
+import java.util.Collection;
+import java.util.List;
 
-/** Catalog entry joining a portable manifest to its preserved aggregate result. */
 public record BackupRecord(BackupManifest manifest, BackupResult result) {
     public BackupRecord {
-        Objects.requireNonNull(manifest, "manifest");
-        Objects.requireNonNull(result, "result");
         if (!manifest.backupId().equals(result.backupId())) {
             throw new IllegalArgumentException("Manifest and result backup IDs differ");
         }
@@ -16,5 +15,14 @@ public record BackupRecord(BackupManifest manifest, BackupResult result) {
         if (result.completedAt().isBefore(manifest.createdAt())) {
             throw new IllegalArgumentException("Backup cannot complete before it was created");
         }
+    }
+
+    public BackupRecord withDestinations(Collection<DestinationResult> destinations) {
+        return withDestinations(destinations, result.completedAt());
+    }
+
+    public BackupRecord withDestinations(Collection<DestinationResult> destinations, Instant completedAt) {
+        return new BackupRecord(manifest, new BackupResult(
+                manifest.backupId(), manifest.worldId(), List.copyOf(destinations), completedAt));
     }
 }

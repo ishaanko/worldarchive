@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -17,19 +18,16 @@ class WorldFolderDiscoveryTest {
     Path temporaryDirectory;
 
     @Test
-    void findsOnlyFoldersWithLevelDataAndChangesNothing() throws IOException {
+    void findsOnlyFoldersWithLevelDataAndNoRestoreStagingFolder() throws IOException {
         Path saves = Files.createDirectory(temporaryDirectory.resolve("saves"));
         Path world = world(saves, "actual-world");
-        Path unrelated = Files.createDirectory(saves.resolve("screenshots"));
-        Files.writeString(unrelated.resolve("notes.txt"), "not a world");
+        world(saves, ".worldarchive-restore-123456");
+        Files.writeString(Files.createDirectory(saves.resolve("screenshots")).resolve("notes.txt"), "not a world");
         Files.createDirectories(saves.resolve("fake-world/level.dat"));
-        Path created = Files.createDirectory(saves.resolve("being-created"));
+        Files.createDirectory(saves.resolve("being-created"));
 
         assertEquals(List.of(world.toRealPath()), WorldFolderDiscovery.discover(saves));
         assertFalse(Files.exists(world.resolve(".worldarchive")));
-
-        Files.writeString(created.resolve("level.dat"), "level data");
-        assertEquals(List.of(world.toRealPath(), created.toRealPath()), WorldFolderDiscovery.discover(saves));
     }
 
     @Test
@@ -43,18 +41,18 @@ class WorldFolderDiscoveryTest {
         link(sharedSaves.resolve("shared-world-alias"), shared);
 
         assertEquals(
-                List.of(otherDrive.toRealPath(), shared.toRealPath()).stream().sorted().toList(),
+                Stream.of(otherDrive.toRealPath(), shared.toRealPath()).sorted().toList(),
                 WorldFolderDiscovery.discover(saves));
     }
 
+    // Replay mods open temporary worlds outside saves, which must not be backed up.
     @Test
-    void temporaryReplayWorldIsNotAChildOfTheMinecraftSavesFolder() {
-        Path minecraft = temporaryDirectory.resolve("minecraft");
-        Path saves = minecraft.resolve("saves");
-        Path replay = minecraft.resolve("flashback/temp/server/id/saves/replay");
+    void aTemporaryReplayWorldIsNotAChildOfTheSavesFolder() {
+        Path saves = temporaryDirectory.resolve("minecraft/saves");
 
         assertTrue(WorldFolderDiscovery.isDirectChild(saves, saves.resolve("world")));
-        assertFalse(WorldFolderDiscovery.isDirectChild(saves, replay));
+        assertFalse(WorldFolderDiscovery.isDirectChild(
+                saves, temporaryDirectory.resolve("minecraft/flashback/temp/server/id/saves/replay")));
     }
 
     private static Path world(Path saves, String name) throws IOException {

@@ -23,17 +23,15 @@ import dev.ishaanko.worldarchive.storage.zip.ZipBackupStore;
 import dev.ishaanko.worldarchive.storage.zip.ZipBackupStoreResolver;
 import dev.ishaanko.worldarchive.support.AsyncTasks;
 import java.io.IOException;
-import java.nio.file.DirectoryStream;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
@@ -43,29 +41,16 @@ import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/**
- * Finds the backups stored on this computer: the snapshots in the per-world Git repositories and
- * the archives in the ZIP folders. A copy the catalog already lists costs a ref or a file name;
- * manifests are read only for copies it does not list, so a start with every backup listed opens
- * no archive, which matters for ZIP folders in OneDrive and similar synced folders. Backups the
- * player deleted stay out. Nothing is written, and the network is used only after the catalog
- * lost records, to ask each world's remote which of the Git copies found here it has.
- */
+// Never open a listed archive: in a OneDrive or similar synced folder, opening a file can download it.
 final class LocalBackupScan {
     private static final Logger LOGGER = LoggerFactory.getLogger("WorldArchive");
-
     private static final String REPOSITORY_SUFFIX = ".git";
 
     private final BackupCatalog catalog;
-
     private final FileBackupDeletionRegistry deletions;
-
     private final FileImportSourceRegistry sources;
-
     private final WorldGitSnapshotStore git;
-
     private final ZipBackupStoreResolver zipStores;
-
     private final Supplier<Set<WorldId>> configuredWorlds;
 
     LocalBackupScan(
@@ -75,90 +60,42 @@ final class LocalBackupScan {
             WorldGitSnapshotStore git,
             ZipBackupStoreResolver zipStores,
             Supplier<Set<WorldId>> configuredWorlds) {
-        this.catalog = Objects.requireNonNull(catalog, "catalog");
-        this.deletions = Objects.requireNonNull(deletions, "deletions");
-        this.sources = Objects.requireNonNull(sources, "sources");
-        this.git = Objects.requireNonNull(git, "git");
-        this.zipStores = Objects.requireNonNull(zipStores, "zipStores");
-        this.configuredWorlds = Objects.requireNonNull(configuredWorlds, "configuredWorlds");
+        this.catalog = catalog;
+        this.deletions = deletions;
+        this.sources = sources;
+        this.git = git;
+        this.zipStores = zipStores;
+        this.configuredWorlds = configuredWorlds;
     }
 
-    /**
-     * What one scan found.
-     *
-     * @param listed catalog records of backups whose found copies the catalog lists
-     * @param discovered records built from found copies that the catalog does not list
-     * @param stored every backup with a stored file, deleted or not
-     * @param issues copies that could not be read, and backups whose copies disagree
-     * @param complete whether every repository and folder could be listed, and every folder
-     *        that should hold a listed copy is there; only a complete scan shows which deleted
-     *        backups have no file left
-     */
-    record Result(
-            List<BackupRecord> listed,
-            List<BackupRecord> discovered,
-            Set<BackupId> stored,
-            int issues,
-            boolean complete) {
-        Result {
-            listed = List.copyOf(listed);
-            discovered = List.copyOf(discovered);
-            stored = Set.copyOf(stored);
-        }
-
-        /** The backups found, listed or not. */
-        Set<BackupId> backupIds() {
-            return Stream.concat(listed.stream(), discovered.stream())
-                    .map(record -> record.manifest().backupId())
-                    .collect(Collectors.toUnmodifiableSet());
-        }
-    }
-
-    Result scan() throws Exception {
+    Found scan() throws Exception {
         List<BackupRecord> listed = catalog.listAll();
         Found found = new Found(listed, deletions.marked());
-        requireListedFolders(found, listed);
-        Set<WorldId> worlds = new HashSet<>(configuredWorlds.get());
-        worlds.addAll(found.catalogWorlds());
-        worlds.addAll(scanGit(found, catalog.lostRecords()));
-        scanZip(found, worlds);
-        return found.result();
-    }
-
-    /**
-     * Counts the scan as incomplete when a folder that should hold a listed copy is missing, such
-     * as on a drive that is away: files of deleted backups may be there too.
-     */
-    private void requireListedFolders(Found found, List<BackupRecord> listed) {
-        Set<Path> repositories = new HashSet<>();
-        Set<Path> zipFolders = new HashSet<>();
-        for (BackupRecord record : listed) {
-            WorldId world = record.manifest().worldId();
-            for (DestinationResult copy : record.result().destinations()) {
-                if (!copy.isDurable() || copy.ownership() == ArtifactOwnership.EXTERNAL) {
-                    continue;
-                }
-                if (copy.destination() == DestinationType.GIT) {
-                    repositories.add(git.repositoryFor(world));
-                } else {
-                    zipFolders.add(zipStores.store(world).root().resolve(world.toString()));
-                }
-            }
-        }
-        // A repository must be an ordinary folder; a world's ZIP folder may be a link, which the store follows.
-        if (repositories.stream().anyMatch(folder -> !Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS))
-                || zipFolders.stream().anyMatch(folder -> !Files.isDirectory(folder))) {
+        // A missing folder, such as on a drive that is away, may also hold files of deleted backups. The store follows
+        // a linked ZIP folder, but a repository must be an ordinary folder.
+        boolean folderMissing = listed.stream()
+                .flatMap(record -> record.result().destinations().stream()
+                        .filter(copy -> copy.isDurable() && copy.ownership() != ArtifactOwnership.EXTERNAL)
+                        .map(copy -> Map.entry(copy.destination(), record.manifest().worldId())))
+                .distinct()
+                .anyMatch(folder -> !switch (folder.getKey()) {
+                    case GIT -> Files.isDirectory(git.repositoryFor(folder.getValue()), LinkOption.NOFOLLOW_LINKS);
+                    case ZIP -> Files.isDirectory(
+                            zipStores.store(folder.getValue()).root().resolve(folder.getValue().toString()));
+                });
+        if (folderMissing) {
             found.incomplete();
         }
+        Set<WorldId> worlds = new HashSet<>(configuredWorlds.get());
+        listed.forEach(record -> worlds.add(record.manifest().worldId()));
+        worlds.addAll(scanGit(found, catalog.lostRecords()));
+        scanZip(found, worlds);
+        return found;
     }
 
-    /**
-     * The copies of scanned records whose files still exist. Run inside the world's operation
-     * gate before merging, so a copy that a delete or cleanup removed after the scan is not
-     * listed again.
-     */
+    // Run inside the world's gate, so a copy that a delete or cleanup removed after the scan is not listed again.
     List<BackupRecord> stillStored(WorldId worldId, List<BackupRecord> records) throws Exception {
-        boolean anyGit = records.stream().anyMatch(record -> destination(record, DestinationType.GIT).isPresent());
+        boolean anyGit = records.stream().anyMatch(record -> record.result().destination(DestinationType.GIT).isPresent());
         Set<String> refs = anyGit
                 ? AsyncTasks.await(git.listSnapshots(Optional.of(worldId))).stream()
                         .map(GitSnapshot::refName)
@@ -175,16 +112,12 @@ final class LocalBackupScan {
                     })
                     .toList();
             if (!copies.isEmpty()) {
-                kept.add(withCopies(record, copies));
+                kept.add(record.withDestinations(copies));
             }
         }
         return kept;
     }
 
-    /**
-     * Lists each world repository on its own, so one broken repository hides no other backup.
-     * After the catalog lost records, each world's remote is asked once which found copies it has.
-     */
     private Set<WorldId> scanGit(Found found, boolean askRemotes) throws InterruptedException {
         if (!git.rootListable()) {
             found.incomplete();
@@ -219,10 +152,6 @@ final class LocalBackupScan {
         return worlds;
     }
 
-    /**
-     * Each backup's commit on the world's remote; empty without a remote, and when the remote
-     * cannot be reached, which is only logged: the copies are then listed as not synced.
-     */
     private Map<BackupId, String> remoteCommits(WorldId world) throws InterruptedException {
         if (!git.remoteConfigured(world)) {
             return Map.of();
@@ -261,23 +190,18 @@ final class LocalBackupScan {
         }
     }
 
-    /**
-     * The Git copy of a snapshot: imported when an import recorded this exact commit, otherwise
-     * WorldArchive's own, synced when the remote has the same commit and not synced when the world
-     * has a remote without it. Nothing was checked yet, so it is not verified.
-     */
     private static DestinationResult gitCopy(
             GitSnapshot snapshot,
             List<ImportSource> imports,
             boolean remote,
             Map<BackupId, String> onRemote) {
         for (ImportSource source : imports) {
-            boolean boundHere = source.mode() != ImportSourceMode.ZIP_LINK && source.artifact(snapshot.backupId())
+            boolean boundHere = source.mode() != ImportSource.Mode.ZIP_LINK && source.artifact(snapshot.backupId())
                     .filter(binding -> binding.worldId().equals(snapshot.worldId())
                             && binding.fingerprint().equals(snapshot.commitId()))
                     .isPresent();
             if (boundHere) {
-                return source.mode() == ImportSourceMode.GIT_FULL_DOWNLOAD
+                return source.mode() == ImportSource.Mode.GIT_FULL_DOWNLOAD
                         ? DestinationResult.importedSuccess(DestinationType.GIT, snapshot.refName(), source.id(),
                                 VerificationStatus.NOT_VERIFIED, SyncStatus.SYNCED)
                         : DestinationResult.externalSuccess(DestinationType.GIT, snapshot.refName(), source.id(),
@@ -293,11 +217,7 @@ final class LocalBackupScan {
                 : SyncStatus.NOT_SYNCED);
     }
 
-    /**
-     * Lists each ZIP folder that a world uses. A world's archives are found only in the folder the
-     * world uses now: the catalog names an archive by world and file name, and restore looks for
-     * it in that world's folder.
-     */
+    // Only the folder a world uses now counts: the catalog names an archive by world and file name.
     private void scanZip(Found found, Set<WorldId> worlds) {
         Map<Path, ZipBackupStore> stores = new LinkedHashMap<>();
         ZipBackupStore defaultStore = zipStores.defaultStore();
@@ -339,11 +259,6 @@ final class LocalBackupScan {
         }
     }
 
-    /**
-     * Reads the manifest at the start of each unlisted archive, and of no other: opening a file in
-     * a synced folder can download it. An archive that cannot be read is read again at the next
-     * scan, which costs that one file.
-     */
     private static void discoverZip(Found found, ZipBackupStore store, WorldId world, List<ZipArchiveSize> unlisted) {
         for (ZipArchiveSize archive : unlisted) {
             String artifactId = artifactId(world, archive);
@@ -353,7 +268,6 @@ final class LocalBackupScan {
             } catch (IOException failure) {
                 found.issue(artifactId, failure);
                 if (Thread.currentThread().isInterrupted()) {
-                    // The scan is being stopped, as at quit: open no further archive.
                     return;
                 }
                 continue;
@@ -364,46 +278,35 @@ final class LocalBackupScan {
         }
     }
 
-    /** The {@code <world id>/<file name>} under which the catalog records an archive. */
     private static String artifactId(WorldId world, ZipArchiveSize archive) {
         return world + "/" + archive.archivePath().getFileName();
     }
 
-    /** The worlds that have a repository in the Git folder, by the store's own naming rule. */
     private Set<WorldId> gitWorlds() throws IOException {
-        Set<WorldId> worlds = new HashSet<>();
-        Path root = git.repositoryRoot();
-        if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) {
-            return worlds;
-        }
-        try (DirectoryStream<Path> folders = Files.newDirectoryStream(root, "*" + REPOSITORY_SUFFIX)) {
-            for (Path folder : folders) {
-                String name = folder.getFileName().toString();
-                parseWorld(name.substring(0, name.length() - REPOSITORY_SUFFIX.length()))
-                        .filter(world -> git.repositoryFor(world).equals(folder))
-                        .ifPresent(worlds::add);
-            }
-        }
-        return worlds;
+        return worldsIn(git.repositoryRoot(), folder -> {
+            String name = folder.getFileName().toString();
+            return name.endsWith(REPOSITORY_SUFFIX)
+                    ? parseWorld(name.substring(0, name.length() - REPOSITORY_SUFFIX.length()))
+                            .filter(world -> git.repositoryFor(world).equals(folder))
+                    : Optional.empty();
+        });
     }
 
-    /**
-     * The world folders in a ZIP folder, links included, as the store follows them; a folder that
-     * does not exist holds none.
-     */
     private static Set<WorldId> worldFolders(Path root) throws IOException {
-        Set<WorldId> worlds = new HashSet<>();
+        return worldsIn(root, entry -> Files.isDirectory(entry)
+                ? parseWorld(entry.getFileName().toString())
+                : Optional.empty());
+    }
+
+    private static Set<WorldId> worldsIn(Path root, Function<Path, Optional<WorldId>> worldOf) throws IOException {
         if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) {
-            return worlds;
+            return Set.of();
         }
-        try (DirectoryStream<Path> entries = Files.newDirectoryStream(root)) {
-            for (Path entry : entries) {
-                if (Files.isDirectory(entry)) {
-                    parseWorld(entry.getFileName().toString()).ifPresent(worlds::add);
-                }
-            }
+        try (Stream<Path> entries = Files.list(root)) {
+            return entries.map(worldOf).flatMap(Optional::stream).collect(Collectors.toSet());
+        } catch (UncheckedIOException failure) {
+            throw failure.getCause();
         }
-        return worlds;
     }
 
     private static Optional<WorldId> parseWorld(String name) {
@@ -414,55 +317,62 @@ final class LocalBackupScan {
         }
     }
 
-    private static Optional<DestinationResult> destination(BackupRecord record, DestinationType type) {
-        return record.result().destinations().stream().filter(copy -> copy.destination() == type).findFirst();
-    }
-
-    private static BackupRecord withCopies(BackupRecord record, List<DestinationResult> copies) {
-        return new BackupRecord(record.manifest(), new BackupResult(
-                record.manifest().backupId(), record.manifest().worldId(), copies, record.result().completedAt()));
-    }
-
-    /** A record of one found copy; the backup counts as completed when it was made. */
     static BackupRecord record(BackupManifest manifest, DestinationResult copy) {
         return new BackupRecord(manifest, new BackupResult(
                 manifest.backupId(), manifest.worldId(), List.of(copy), manifest.createdAt()));
     }
 
-    /** What the scan has found so far, compared with the catalog as it was when the scan began. */
-    private static final class Found {
+    static final class Found {
         private final Map<BackupId, BackupRecord> catalog;
-
         private final Set<BackupId> deleted;
-
         private final Set<BackupId> stored = new HashSet<>();
-
         private final Set<BackupId> listedFound = new HashSet<>();
-
         private final Map<BackupId, BackupRecord> discovered = new LinkedHashMap<>();
-
         private int issues;
-
         private boolean complete = true;
 
         private Found(List<BackupRecord> catalog, Set<BackupId> deleted) {
             this.catalog = catalog.stream().collect(Collectors.toMap(
-                    record -> record.manifest().backupId(), Function.identity(), (first, second) -> first, HashMap::new));
+                    record -> record.manifest().backupId(), Function.identity(), (first, _) -> first));
             this.deleted = deleted;
         }
 
-        private Set<WorldId> catalogWorlds() {
-            return catalog.values().stream().map(record -> record.manifest().worldId()).collect(Collectors.toSet());
+        List<BackupRecord> listed() {
+            return listedFound.stream()
+                    .filter(backupId -> !discovered.containsKey(backupId))
+                    .map(catalog::get)
+                    .toList();
         }
 
-        /** Notes a stored copy; true when it is neither deleted nor listed, so its manifest is needed. */
+        List<BackupRecord> discovered() {
+            return List.copyOf(discovered.values());
+        }
+
+        Set<BackupId> backupIds() {
+            return Stream.concat(listed().stream(), discovered().stream())
+                    .map(record -> record.manifest().backupId())
+                    .collect(Collectors.toUnmodifiableSet());
+        }
+
+        Set<BackupId> stored() {
+            return stored;
+        }
+
+        int issues() {
+            return issues;
+        }
+
+        boolean complete() {
+            return complete;
+        }
+
         private boolean unlisted(BackupId backupId, DestinationType type, String artifactId) {
             stored.add(backupId);
             if (deleted.contains(backupId)) {
                 return false;
             }
             boolean listed = Optional.ofNullable(catalog.get(backupId))
-                    .flatMap(record -> destination(record, type))
+                    .flatMap(record -> record.result().destination(type))
                     .flatMap(DestinationResult::artifactId)
                     .filter(artifactId::equals)
                     .isPresent();
@@ -472,7 +382,6 @@ final class LocalBackupScan {
             return !listed;
         }
 
-        /** Adds a found copy; copies of one backup that disagree are an issue, and the first stays. */
         private void discover(BackupRecord record) {
             BackupId backupId = record.manifest().backupId();
             CatalogMergeResult merged = CatalogMergeResult.merge(Optional.ofNullable(discovered.get(backupId)), record);
@@ -493,17 +402,8 @@ final class LocalBackupScan {
             issue(what, failure);
         }
 
-        /** A folder that may hold stored copies cannot be seen now, which is not an issue of a copy. */
         private void incomplete() {
             complete = false;
-        }
-
-        private Result result() {
-            List<BackupRecord> listed = listedFound.stream()
-                    .filter(backupId -> !discovered.containsKey(backupId))
-                    .map(catalog::get)
-                    .toList();
-            return new Result(listed, List.copyOf(discovered.values()), stored, issues, complete);
         }
     }
 }

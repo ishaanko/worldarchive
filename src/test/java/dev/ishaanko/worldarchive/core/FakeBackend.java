@@ -8,12 +8,9 @@ import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 
-/** A destination for coordinator tests. Each write runs on its destination worker, like a real backend. */
 final class FakeBackend implements BackupBackend {
     final AtomicInteger calls = new AtomicInteger();
-
     private final DestinationType destination;
-
     private final Write write;
 
     private FakeBackend(DestinationType destination, Write write) {
@@ -30,7 +27,6 @@ final class FakeBackend implements BackupBackend {
         return new FakeBackend(destination, write);
     }
 
-    /** Each write waits for the future that {@code release} returns; a failed future means no trustworthy result. */
     static FakeBackend awaiting(DestinationType destination, Function<BackupCapture, Future<DestinationResult>> release) {
         return writing(destination, (capture, listener) -> {
             try {
@@ -53,7 +49,6 @@ final class FakeBackend implements BackupBackend {
         return write.run(capture, progressListener);
     }
 
-    /** A blocking write on the destination worker. */
     @FunctionalInterface
     interface Write {
         DestinationResult run(BackupCapture capture, ProgressListener listener) throws InterruptedException;

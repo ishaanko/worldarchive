@@ -18,13 +18,9 @@ final class AtomicFilesTest {
 
     @Test
     void rejectsMalformedUtf8() throws IOException {
-        Path source = Files.write(
-                temporaryDirectory.resolve("invalid.json"),
-                new byte[] {(byte) 0xc3, 0x28});
+        Path source = Files.write(temporaryDirectory.resolve("invalid.json"), new byte[] {(byte) 0xc3, 0x28});
 
-        IOException failure = assertThrows(
-                IOException.class,
-                () -> AtomicFiles.readUtf8(source));
+        IOException failure = assertThrows(IOException.class, () -> AtomicFiles.readUtf8(source));
 
         assertTrue(failure.getMessage().contains("not valid UTF-8"));
     }

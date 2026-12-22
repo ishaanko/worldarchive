@@ -5,7 +5,6 @@ import dev.ishaanko.worldarchive.config.UnsupportedSchemaVersionException;
 import dev.ishaanko.worldarchive.model.SafeText;
 import java.nio.file.Path;
 import java.util.List;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.stream.Collectors;
 import net.minecraft.ChatFormatting;
@@ -13,39 +12,34 @@ import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
 
-/** Turns the settings screen's state into its status line and the text of its tooltip. */
 final class SettingsStatusPresenter {
     private static final int REASON_LIMIT = 300;
 
     private SettingsStatusPresenter() {
     }
 
-    /**
-     * The first of: work in progress, the last action's message, a problem on this page, and
-     * then the page's own summary (destination health, or the worlds and what the last scan found).
-     */
-    static Status status(State state) {
-        Optional<String> busy = busyKey(state);
-        if (busy.isPresent()) {
-            return Status.of(Component.translatable(busy.get()).withStyle(ChatFormatting.WHITE));
+    // The first of: work in progress, the last action's message, a problem on this page, the page's summary.
+    static Status status(
+            SettingsPage page, Optional<String> busyKey, Component transientStatus, SettingsValidation validation,
+            SettingsHealthSnapshot health, int worldCount, List<WorldNotice> notices) {
+        if (busyKey.isPresent()) {
+            return Status.of(Component.translatable(busyKey.get()).withStyle(ChatFormatting.WHITE));
         }
-        if (!state.transientStatus().getString().isBlank()) {
-            return Status.of(state.transientStatus().copy().withStyle(ChatFormatting.YELLOW));
+        if (!transientStatus.getString().isBlank()) {
+            return Status.of(transientStatus.copy().withStyle(ChatFormatting.YELLOW));
         }
-        Optional<String> issue = pageIssue(state.page(), state.validation());
+        Optional<String> issue = pageIssue(page, validation);
         if (issue.isPresent()) {
             return Status.of(Component.literal(issue.get()).withStyle(ChatFormatting.RED));
         }
-        SettingsHealthSnapshot health = state.health();
-        return switch (state.page()) {
+        return switch (page) {
             case GIT -> health(health.gitDisplaySummary(), health.gitSummary(),
                     health.gitTool(), health.lfsTool(), health.repository());
             case ZIP -> health(health.zipDisplaySummary(), health.zipSummary(), health.zipFolder());
-            case WORLDS -> worlds(state);
+            case WORLDS -> worlds(worldCount, notices);
         };
     }
 
-    /** Why the settings file cannot be read, and what the player can do about it. */
     static Component unreadable(UnreadableConfigurationException failure) {
         Component reason = failure.getCause() instanceof UnsupportedSchemaVersionException schema
                 ? Component.translatable(schema.newer()
@@ -87,21 +81,6 @@ final class SettingsStatusPresenter {
         return key == null ? null : Tooltip.create(Component.translatable(key));
     }
 
-    private static Optional<String> busyKey(State state) {
-        if (state.loading()) {
-            return Optional.of("screen.worldarchive.settings.loading");
-        }
-        if (state.saving()) {
-            return Optional.of("screen.worldarchive.settings.saving");
-        }
-        if (state.validating()) {
-            return Optional.of("screen.worldarchive.settings.validating");
-        }
-        return state.healthChecking()
-                ? Optional.of("screen.worldarchive.settings.health_checking")
-                : Optional.empty();
-    }
-
     private static Optional<String> pageIssue(SettingsPage page, SettingsValidation validation) {
         List<SettingsField> pageFields = switch (page) {
             case GIT -> List.of(
@@ -127,17 +106,16 @@ final class SettingsStatusPresenter {
                 : validation.firstIssue();
     }
 
-    private static Status worlds(State state) {
-        Component count = Component.translatable("screen.worldarchive.settings.world_count", state.worldCount())
-                .withStyle(ChatFormatting.WHITE);
-        if (state.notices().isEmpty()) {
-            return Status.of(count);
+    private static Status worlds(int worldCount, List<WorldNotice> notices) {
+        if (notices.isEmpty()) {
+            return Status.of(Component.translatable("screen.worldarchive.settings.world_count", worldCount)
+                    .withStyle(ChatFormatting.WHITE));
         }
-        MutableComponent detail = notice(state.notices().getFirst());
-        for (WorldNotice notice : state.notices().subList(1, state.notices().size())) {
+        MutableComponent detail = notice(notices.getFirst());
+        for (WorldNotice notice : notices.subList(1, notices.size())) {
             detail.append("\n").append(notice(notice));
         }
-        return new Status(notice(state.notices().getFirst()).withStyle(ChatFormatting.YELLOW), detail);
+        return new Status(notice(notices.getFirst()).withStyle(ChatFormatting.YELLOW), detail);
     }
 
     private static Status health(String summary, String detail, SettingsHealthItem... items) {
@@ -148,20 +126,20 @@ final class SettingsStatusPresenter {
         return new Status(Component.literal(summary).withStyle(color), Component.literal(detail).withStyle(color));
     }
 
-    private static ChatFormatting moreSevere(ChatFormatting current, SettingsHealthStatus status) {
-        if (status == SettingsHealthStatus.UNAVAILABLE) {
+    private static ChatFormatting moreSevere(ChatFormatting current, SettingsHealthItem.Status status) {
+        if (status == SettingsHealthItem.Status.UNAVAILABLE) {
             return ChatFormatting.RED;
         }
         if (current == ChatFormatting.RED) {
             return current;
         }
-        if (status == SettingsHealthStatus.TOOL_MISSING || status == SettingsHealthStatus.UNCHECKED) {
+        if (status == SettingsHealthItem.Status.TOOL_MISSING || status == SettingsHealthItem.Status.UNCHECKED) {
             return ChatFormatting.YELLOW;
         }
         if (current == ChatFormatting.YELLOW) {
             return current;
         }
-        if (status == SettingsHealthStatus.DISABLED || status == SettingsHealthStatus.UNCONFIGURED) {
+        if (status == SettingsHealthItem.Status.DISABLED || status == SettingsHealthItem.Status.UNCONFIGURED) {
             return ChatFormatting.WHITE;
         }
         return current;
@@ -171,36 +149,9 @@ final class SettingsStatusPresenter {
         return folder.getFileName() == null ? folder.toString() : folder.getFileName().toString();
     }
 
-    /** The status line, and the fuller text of its tooltip. */
     record Status(Component visible, Component detail) {
-        Status {
-            Objects.requireNonNull(visible, "visible");
-            Objects.requireNonNull(detail, "detail");
-        }
-
         static Status of(Component text) {
             return new Status(text, text);
-        }
-    }
-
-    /** Everything the status line depends on. */
-    record State(
-            SettingsPage page,
-            boolean loading,
-            boolean saving,
-            boolean validating,
-            boolean healthChecking,
-            Component transientStatus,
-            SettingsValidation validation,
-            SettingsHealthSnapshot health,
-            int worldCount,
-            List<WorldNotice> notices) {
-        State {
-            Objects.requireNonNull(page, "page");
-            Objects.requireNonNull(transientStatus, "transientStatus");
-            Objects.requireNonNull(validation, "validation");
-            Objects.requireNonNull(health, "health");
-            notices = List.copyOf(notices);
         }
     }
 }

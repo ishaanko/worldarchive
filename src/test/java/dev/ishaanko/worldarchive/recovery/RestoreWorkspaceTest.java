@@ -11,7 +11,6 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-/** The folder a restored world gets: a name that works everywhere, and never an existing folder. */
 final class RestoreWorkspaceTest {
     @TempDir
     Path temporaryDirectory;

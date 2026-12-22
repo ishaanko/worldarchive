@@ -1,7 +1,6 @@
 package dev.ishaanko.worldarchive.runtime;
 
 import java.nio.file.Path;
-import java.util.Objects;
 import java.util.function.Consumer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
@@ -12,27 +11,19 @@ import net.minecraft.world.level.storage.LevelResource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/**
- * Connects the integrated server's Fabric events to {@link LiveWorldBackups}, and quits the
- * runtime with the game. Every handler catches what WorldArchive throws: vanilla runs the stopping
- * event right before the world's final save, and anything thrown there, an error such as a
- * {@link LinkageError} included, would skip that save.
- */
+// Every handler catches everything: vanilla runs the stopping event right before the final save, and anything thrown
+// there, a LinkageError included, would skip that save.
 final class FabricLifecycle {
     private static final Logger LOGGER = LoggerFactory.getLogger("WorldArchive");
-
     private final LiveWorldBackups live;
-
     private final Runnable shutdown;
 
-    // Guarded by this; the render and the server thread both use them.
     private IntegratedServer runningServer;
-
     private boolean quitting;
 
     FabricLifecycle(LiveWorldBackups live, Runnable shutdown) {
-        this.live = Objects.requireNonNull(live, "live");
-        this.shutdown = Objects.requireNonNull(shutdown, "shutdown");
+        this.live = live;
+        this.shutdown = shutdown;
     }
 
     void register() {
@@ -55,7 +46,7 @@ final class FabricLifecycle {
         }
     }
 
-    /** After the last world stopped, a game that is quitting shuts the runtime down: its wait shows as "Saving world". */
+    // Shutting down here makes the quit's wait show as "Saving world".
     private void serverStopped(MinecraftServer server) {
         if (!(server instanceof IntegratedServer integrated)) {
             return;
@@ -73,7 +64,6 @@ final class FabricLifecycle {
         }
     }
 
-    /** The game quits; with a world open, the runtime shuts down once that world stopped. */
     private void clientStopping() {
         boolean now;
         synchronized (this) {
@@ -85,10 +75,6 @@ final class FabricLifecycle {
         }
     }
 
-    /**
-     * Runs a handler for an integrated server. Whatever it throws is logged and never reaches the
-     * server's stop and save; the save waiting on that server fails.
-     */
     private void run(MinecraftServer server, String event, Consumer<LiveServer> handler) {
         if (!(server instanceof IntegratedServer integrated)) {
             return;
@@ -110,7 +96,6 @@ final class FabricLifecycle {
         }
     }
 
-    /** Minecraft's integrated server as a {@link LiveServer}; two are equal when they wrap the same server. */
     private record IntegratedLiveServer(IntegratedServer server) implements LiveServer {
         @Override
         public Path worldDirectory() {

@@ -36,34 +36,7 @@ final class AsyncTasksTest {
     }
 
     @Test
-    void stopInterruptsTheWorkerAndKeepsItsOutcome() throws Exception {
-        ExecutorService executor = Executors.newSingleThreadExecutor();
-        try {
-            CountDownLatch started = new CountDownLatch(1);
-            AsyncTasks.InterruptibleFuture<String> future = AsyncTasks.supplyInterruptible(
-                    executor,
-                    () -> {
-                        started.countDown();
-                        try {
-                            Thread.sleep(Long.MAX_VALUE);
-                            return "finished";
-                        } catch (InterruptedException exception) {
-                            return "kept after interrupt";
-                        }
-                    });
-            assertTrue(started.await(5, TimeUnit.SECONDS));
-
-            future.stop(true);
-
-            assertEquals("kept after interrupt", future.get(5, TimeUnit.SECONDS));
-            assertFalse(future.isCancelled());
-        } finally {
-            executor.shutdownNow();
-        }
-    }
-
-    @Test
-    void dependentsRunWithTheInterruptCleared() throws Exception {
+    void stopInterruptsTheWorkerKeepsItsOutcomeAndClearsTheInterruptForDependents() throws Exception {
         ExecutorService executor = Executors.newSingleThreadExecutor();
         try {
             CountDownLatch started = new CountDownLatch(1);
@@ -80,12 +53,14 @@ final class AsyncTasksTest {
                             return "kept after interrupt";
                         }
                     });
-            CompletableFuture<Boolean> dependentSawInterrupt = future.thenApply(
-                    ignored -> Thread.currentThread().isInterrupted());
+            CompletableFuture<Boolean> dependentSawInterrupt =
+                    future.thenApply(_ -> Thread.currentThread().isInterrupted());
             assertTrue(started.await(5, TimeUnit.SECONDS));
 
             future.stop(true);
 
+            assertEquals("kept after interrupt", future.get(5, TimeUnit.SECONDS));
+            assertFalse(future.isCancelled());
             assertFalse(dependentSawInterrupt.get(5, TimeUnit.SECONDS));
         } finally {
             executor.shutdownNow();

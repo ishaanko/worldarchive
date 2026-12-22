@@ -14,7 +14,6 @@ final class RuntimeNoticeStoreTest {
     @TempDir
     Path folder;
 
-    /** A notice kept at quit is shown at the next start, and forgotten only once the display took it. */
     @Test
     void aKeptNoticeIsShownOnceAfterARestartAndSurvivesADisplayThatFails() throws IOException {
         Path file = folder.resolve("worldarchive/last-background-warning.txt");

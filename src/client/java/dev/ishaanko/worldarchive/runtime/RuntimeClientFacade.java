@@ -3,13 +3,19 @@ package dev.ishaanko.worldarchive.runtime;
 import dev.ishaanko.worldarchive.config.StoragePolicy;
 import dev.ishaanko.worldarchive.core.BackupService;
 import dev.ishaanko.worldarchive.core.CreateBackupRequest;
+import dev.ishaanko.worldarchive.core.DeleteBackupRequest;
+import dev.ishaanko.worldarchive.core.RestoreBackupRequest;
 import dev.ishaanko.worldarchive.core.RestoreBackupResult;
 import dev.ishaanko.worldarchive.importing.BackupImportService;
+import dev.ishaanko.worldarchive.importing.ImportPreview;
+import dev.ishaanko.worldarchive.importing.ImportSummary;
 import dev.ishaanko.worldarchive.model.BackupId;
+import dev.ishaanko.worldarchive.model.BackupRecord;
 import dev.ishaanko.worldarchive.model.BackupResult;
 import dev.ishaanko.worldarchive.model.BackupTrigger;
 import dev.ishaanko.worldarchive.model.GameVersionStamp;
 import dev.ishaanko.worldarchive.model.ProgressListener;
+import dev.ishaanko.worldarchive.model.SafeText;
 import dev.ishaanko.worldarchive.model.WorldId;
 import dev.ishaanko.worldarchive.settings.ClientSettingsAccess;
 import dev.ishaanko.worldarchive.storage.git.GitConversion;
@@ -26,74 +32,64 @@ import dev.ishaanko.worldarchive.ui.model.BackupWorldSelection;
 import dev.ishaanko.worldarchive.ui.model.FolderSelectionResult;
 import java.nio.file.Path;
 import java.util.List;
-import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.network.chat.Component;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
-/**
- * The runtime behind the backup screens. Every call returns a stage at once and never throws on
- * the render thread; the disk is read on workers, and nothing here waits for a backup.
- */
-final class RuntimeClientFacade implements BackupClientFacade {
+final class RuntimeClientFacade implements BackupClientFacade, BackupService, BackupImportService {
+    private static final Logger LOGGER = LoggerFactory.getLogger("WorldArchive");
     private final ServiceGraph graph;
-
     private final WorldIdentityResolver resolver;
-
     private final LiveWorldBackups live;
-
-    private final StateCalls calls;
-
     private final RuntimeNavigation navigation;
-
-    private final RuntimeBackupService backups;
-
-    private final RuntimeBackupImportService imports;
-
     private final Path savesDirectory;
-
     private final Function<WorldId, Optional<String>> settingsWarning;
+    private final BooleanSupplier closed;
 
     RuntimeClientFacade(
             ServiceGraph graph,
             WorldIdentityResolver resolver,
             LiveWorldBackups live,
-            StateCalls calls,
             RuntimeNavigation navigation,
             Path savesDirectory,
-            Function<WorldId, Optional<String>> settingsWarning) {
-        this.graph = Objects.requireNonNull(graph, "graph");
-        this.resolver = Objects.requireNonNull(resolver, "resolver");
-        this.live = Objects.requireNonNull(live, "live");
-        this.calls = Objects.requireNonNull(calls, "calls");
-        this.navigation = Objects.requireNonNull(navigation, "navigation");
-        this.savesDirectory = Objects.requireNonNull(savesDirectory, "savesDirectory");
-        this.settingsWarning = Objects.requireNonNull(settingsWarning, "settingsWarning");
-        this.backups = new RuntimeBackupService(calls, resolver);
-        this.imports = new RuntimeBackupImportService(calls);
+            Function<WorldId, Optional<String>> settingsWarning,
+            BooleanSupplier closed) {
+        this.graph = graph;
+        this.resolver = resolver;
+        this.live = live;
+        this.navigation = navigation;
+        this.savesDirectory = savesDirectory;
+        this.settingsWarning = settingsWarning;
+        this.closed = closed;
     }
 
     @Override
     public BackupService backupService() {
-        return backups;
+        return this;
     }
 
     @Override
     public BackupImportService importService() {
-        return imports;
+        return this;
     }
 
     @Override
     public CompletionStage<List<BackupWorldEntry>> backupWorlds() {
-        return calls.withState(state -> AsyncTasks.supplyChecked(graph.executor(), () ->
+        return withState(state -> AsyncTasks.supplyChecked(graph.executor(), () ->
                 BackupWorldList.build(state.config(), graph.catalog().listAll(), savesDirectory)));
     }
 
     @Override
     public CompletionStage<BackupWorldContext> resolveWorld(BackupWorldSelection selection) {
-        return calls.withState(state -> AsyncTasks.supplyChecked(graph.executor(), () ->
+        return withState(state -> AsyncTasks.supplyChecked(graph.executor(), () ->
                 switch (resolver.resolve(selection)) {
                     case WorldIdentityResolver.Resolution.Resolved resolved -> resolved.world();
                     case WorldIdentityResolver.Resolution.Refused refused ->
@@ -101,53 +97,41 @@ final class RuntimeClientFacade implements BackupClientFacade {
                 }));
     }
 
-    /**
-     * Backs up a world the player picked. The open world is saved by the server first and never
-     * copied while it can still change; any other world is copied directly.
-     */
     @Override
     public CompletionStage<BackupResult> createManualBackup(
-            BackupWorldContext world,
-            Optional<String> label,
-            ProgressListener progressListener) {
-        return calls.withState(state -> {
+            BackupWorldContext world, Optional<String> label, ProgressListener progressListener) {
+        return withState(state -> {
             if (!resolver.isRegistered(world.worldId(), world.worldDirectory())) {
-                return StateCalls.failed(StateCalls.text("screen.worldarchive.runtime.world_unavailable"));
+                return failed(text("screen.worldarchive.runtime.world_unavailable"));
             }
             CreateBackupRequest request;
             switch (TriggerCheck.evaluate(state, resolver.storageIssue(), world, BackupTrigger.MANUAL, label)) {
                 case TriggerCheck.Decision.Proceed proceed -> request = proceed.request();
                 case TriggerCheck.Decision.Refused refused -> {
-                    return StateCalls.failed(refused.message());
+                    return failed(refused.message());
                 }
             }
             if (busy(world.worldId())) {
-                return StateCalls.failed(StateCalls.text("screen.worldarchive.runtime.busy"));
+                return failed(text("screen.worldarchive.runtime.busy"));
             }
             return switch (live.openWorld(world)) {
                 case READY -> live.backUpOpenWorld(state, request, progressListener, graph.gate().enterWork());
-                case LOADING -> StateCalls.failed(StateCalls.text("screen.worldarchive.runtime.world_loading"));
-                case NOT_OPEN -> backUpClosedWorld(state, request, progressListener);
+                case LOADING -> failed(text("screen.worldarchive.runtime.world_loading"));
+                case NOT_OPEN -> {
+                    ConfigurationGate.Permit permit = graph.gate().enterWork();
+                    CompletionStage<BackupResult> backup =
+                            state.coordinator().createBackup(request, progressListener);
+                    backup.whenComplete((result, failure) -> state.releaseWhenIdle(permit, request.worldId()));
+                    yield backup;
+                }
             };
         });
-    }
-
-    /** A world the game does not run cannot change, so it is copied without a save first. */
-    private CompletionStage<BackupResult> backUpClosedWorld(
-            RuntimeState state,
-            CreateBackupRequest request,
-            ProgressListener progressListener) {
-        ConfigurationGate.Permit permit = graph.gate().enterWork();
-        CompletionStage<BackupResult> backup = state.coordinator().createBackup(request, progressListener);
-        backup.whenComplete((result, failure) -> state.coordinator().whenIdle(request.worldId())
-                .whenComplete((idle, error) -> permit.close()));
-        return backup;
     }
 
     @Override
     public CompletionStage<BackupBrowserCapabilities> browserCapabilities(BackupWorldContext world) {
         // The folder check reads the disk, and the browser asks every second: never on the render thread.
-        return calls.withState(state -> AsyncTasks.supply(graph.executor(), () -> capabilities(world, state)));
+        return withState(state -> AsyncTasks.supply(graph.executor(), () -> capabilities(world, state)));
     }
 
     private BackupBrowserCapabilities capabilities(BackupWorldContext world, RuntimeState state) {
@@ -158,7 +142,13 @@ final class RuntimeClientFacade implements BackupClientFacade {
         if (TriggerCheck.evaluate(state, storageIssue, world, BackupTrigger.MANUAL, Optional.empty())
                 instanceof TriggerCheck.Decision.Refused refused) {
             sourceAvailable &= refused.reason() != TriggerCheck.Reason.IDENTITY_ELSEWHERE;
-            block = createBlock(refused.reason());
+            block = switch (refused.reason()) {
+                case STORAGE_PROBLEM -> Optional.of(BackupBrowserCapabilities.CreateBlock.STORAGE_PROBLEM);
+                case WORLD_OFF -> Optional.of(BackupBrowserCapabilities.CreateBlock.WORLD_OFF);
+                case TRIGGER_OFF -> Optional.of(BackupBrowserCapabilities.CreateBlock.NO_DESTINATION);
+                case GIT_MISSING -> Optional.of(BackupBrowserCapabilities.CreateBlock.GIT_MISSING);
+                case IDENTITY_ELSEWHERE -> Optional.empty();
+            };
         }
         return new BackupBrowserCapabilities(
                 busy(world.worldId()),
@@ -173,23 +163,13 @@ final class RuntimeClientFacade implements BackupClientFacade {
                         .or(() -> state.selector().warning()));
     }
 
-    private static Optional<BackupBrowserCapabilities.CreateBlock> createBlock(TriggerCheck.Reason reason) {
-        return switch (reason) {
-            case STORAGE_PROBLEM -> Optional.of(BackupBrowserCapabilities.CreateBlock.STORAGE_PROBLEM);
-            case WORLD_OFF -> Optional.of(BackupBrowserCapabilities.CreateBlock.WORLD_OFF);
-            case TRIGGER_OFF -> Optional.of(BackupBrowserCapabilities.CreateBlock.NO_DESTINATION);
-            case GIT_MISSING -> Optional.of(BackupBrowserCapabilities.CreateBlock.GIT_MISSING);
-            case IDENTITY_ELSEWHERE -> Optional.empty();
-        };
-    }
-
     private boolean busy(WorldId worldId) {
         return graph.busy(worldId) || live.hasPending(worldId);
     }
 
     @Override
     public CompletionStage<StorageOverview> storageOverview(WorldId worldId) {
-        return calls.withState(state -> state.storage().overview(worldId));
+        return withState(state -> state.storage().overview(worldId));
     }
 
     @Override
@@ -197,29 +177,27 @@ final class RuntimeClientFacade implements BackupClientFacade {
         if (graph.current().isEmpty()) {
             return CompletableFuture.completedFuture(false);
         }
-        return calls.withState(state -> state.storage().claimReviewNotice(worldId));
+        return withState(state -> state.storage().claimReviewNotice(worldId));
     }
 
     @Override
     public CompletionStage<CleanupPlan> prepareCleanup(WorldId worldId) {
-        return calls.withState(state -> state.storage().prepareCleanup(worldId));
+        return withState(state -> state.storage().prepareCleanup(worldId));
     }
 
-    /** Applies a plan of the current state; a plan made before a settings change is refused there. */
     @Override
     public CompletionStage<CleanupResult> applyCleanup(CleanupRequest request) {
-        return calls.withPermit(state -> state.storage().applyCleanup(request));
+        return withPermit(state -> state.storage().applyCleanup(request));
     }
 
     @Override
     public CompletionStage<Integer> oldFormatGitBackups(WorldId worldId) {
-        return calls.withState(state -> state.git().oldFormatSnapshotCount(worldId));
+        return withState(state -> state.git().oldFormatSnapshotCount(worldId));
     }
 
-    /** Holds a work permit until the conversion has stopped, so no settings save moves the repository under it. */
     @Override
     public CompletionStage<GitConversion> convertGitBackups(WorldId worldId, ProgressListener progressListener) {
-        return calls.withPermit(state -> state.recovery().convertGitBackups(worldId, progressListener));
+        return withPermit(state -> state.recovery().convertGitBackups(worldId, progressListener));
     }
 
     @Override
@@ -231,7 +209,7 @@ final class RuntimeClientFacade implements BackupClientFacade {
 
     @Override
     public CompletionStage<Void> openManagedFolder(BackupWorldContext world, Optional<BackupId> selectedBackup) {
-        return navigation.openManagedFolder(world, selectedBackup);
+        return withState(state -> navigation.openManagedFolder(state, world, selectedBackup));
     }
 
     @Override
@@ -259,7 +237,6 @@ final class RuntimeClientFacade implements BackupClientFacade {
         navigation.playRestoredWorld(returnTo, result);
     }
 
-    /** Opens the open world's backup browser over {@code returnTo}; false while its identity is unknown. */
     boolean openLiveBrowser(Screen returnTo) {
         Optional<BackupWorldContext> world = live.liveWorld();
         if (world.isEmpty() || graph.current().isEmpty()) {
@@ -267,5 +244,141 @@ final class RuntimeClientFacade implements BackupClientFacade {
         }
         navigation.openBrowser(returnTo, world.get(), this);
         return true;
+    }
+
+    @Override
+    public CompletionStage<List<BackupRecord>> listBackups(Optional<WorldId> worldId) {
+        return withState(state -> state.recovery().listBackups(worldId));
+    }
+
+    @Override
+    public CompletionStage<RestoreBackupResult> restoreBackup(
+            RestoreBackupRequest request, ProgressListener progressListener) {
+        return withPermit(state -> {
+            CompletableFuture<RestoreBackupResult> restore =
+                    state.recovery().restoreBackup(request, progressListener).toCompletableFuture();
+            CompletableFuture<RestoreBackupResult> registered = new CompletableFuture<>() {
+                @Override
+                public boolean cancel(boolean mayInterruptIfRunning) {
+                    return restore.cancel(mayInterruptIfRunning);
+                }
+            };
+            restore.whenComplete((result, failure) -> {
+                if (failure != null) {
+                    registered.completeExceptionally(failure);
+                    return;
+                }
+                try {
+                    register(result);
+                } finally {
+                    registered.complete(result);
+                }
+            });
+            return registered;
+        });
+    }
+
+    private void register(RestoreBackupResult result) {
+        try {
+            if (!resolver.register(result.restoredWorldId(), result.restoredWorldDirectory())) {
+                LOGGER.warn("The restored world {} could not be registered yet", result.restoredWorldDirectory());
+            }
+        } catch (RuntimeException registration) {
+            LOGGER.warn("The restored world could not be registered yet: {}",
+                    SafeText.from(registration, "no reason was given", 300));
+        }
+    }
+
+    @Override
+    public CompletionStage<List<BackupResult>> deleteBackups(
+            List<DeleteBackupRequest> requests, ProgressListener progressListener) {
+        return withPermit(state -> state.recovery().deleteBackups(requests, progressListener));
+    }
+
+    @Override
+    public CompletionStage<BackupResult> verifyBackup(BackupId backupId, ProgressListener progressListener) {
+        return withPermit(state -> state.recovery().verifyBackup(backupId, progressListener));
+    }
+
+    @Override
+    public CompletionStage<BackupResult> syncBackup(BackupId backupId, ProgressListener progressListener) {
+        return withPermit(state -> state.recovery().syncBackup(backupId, progressListener));
+    }
+
+    @Override
+    public CompletionStage<List<BackupResult>> syncBackups(
+            WorldId worldId, List<BackupId> backupIds, ProgressListener progressListener) {
+        return withPermit(state -> state.recovery().syncBackups(worldId, backupIds, progressListener));
+    }
+
+    @Override
+    public CompletionStage<ImportPreview> previewZip(Path folder) {
+        return withState(state -> state.imports().previewZip(folder));
+    }
+
+    @Override
+    public CompletionStage<ImportPreview> previewGit(String remote) {
+        return withState(state -> state.imports().previewGit(remote));
+    }
+
+    @Override
+    public CompletionStage<ImportPreview> previewLocal() {
+        return withState(state -> state.imports().previewLocal());
+    }
+
+    @Override
+    public CompletionStage<ImportSummary> execute(UUID token, Set<BackupId> selected) {
+        return withPermit(state -> state.imports().execute(token, selected))
+                .thenCompose(summary -> ClientSettingsAccess.service()
+                        .connectWorldRemotes(summary.connections())
+                        .handle((ignored, failure) -> {
+                            if (failure != null) {
+                                LOGGER.warn("The backups were imported, but their Git remote could not be saved: {}",
+                                        SafeText.from(failure, "no reason was given", 300));
+                            }
+                            return summary;
+                        }));
+    }
+
+    @Override
+    public CompletionStage<Void> discard(UUID token) {
+        return withState(state -> state.imports().discard(token));
+    }
+
+    private <T> CompletionStage<T> withState(Function<RuntimeState, ? extends CompletionStage<T>> call) {
+        Optional<RuntimeState> state = graph.current();
+        if (closed.getAsBoolean() || state.isEmpty()) {
+            return failed(ClientSettingsAccess.service().unreadable()
+                    .map(failure -> text("screen.worldarchive.runtime.settings_unreadable",
+                            SafeText.from(failure, "no reason was given", 200)))
+                    .orElseGet(() -> text("screen.worldarchive.runtime.loading")));
+        }
+        try {
+            return call.apply(state.get());
+        } catch (RuntimeException failure) {
+            return CompletableFuture.failedFuture(failure);
+        }
+    }
+
+    private <T> CompletionStage<T> withPermit(Function<RuntimeState, ? extends CompletionStage<T>> call) {
+        return withState(state -> {
+            ConfigurationGate.Permit permit = graph.gate().enterWork();
+            try {
+                CompletionStage<T> stage = call.apply(state);
+                stage.whenComplete((ignored, failure) -> permit.close());
+                return stage;
+            } catch (RuntimeException failure) {
+                permit.close();
+                throw failure;
+            }
+        });
+    }
+
+    private static <T> CompletionStage<T> failed(String message) {
+        return CompletableFuture.failedFuture(new IllegalStateException(message));
+    }
+
+    private static String text(String key, Object... arguments) {
+        return Component.translatable(key, arguments).getString();
     }
 }
