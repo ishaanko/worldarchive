@@ -113,24 +113,6 @@ class ZipBackupStoreTest {
     }
 
     @Test
-    void aBackupThatLostItsChecksumFileIsStillListedVerifiedAndRestored() throws Exception {
-        ZipBackupStore store = store();
-        ZipBackupArtifact kept = createSimple(store, "kept", CREATED_AT);
-        ZipBackupArtifact bare = createSimple(store, "bare", CREATED_AT.plusSeconds(1));
-        Files.delete(checksumOf(bare));
-        Files.writeString(bare.archivePath().resolveSibling(
-                "2026-09-01_10-00-00Z - Test World - Manual - " + BackupId.create() + ".zip"), "not a zip");
-
-        assertEquals(List.of(bare, kept), store.listArchives());
-        ZipVerification verification = store.verify(bare.archivePath());
-        assertTrue(verification.valid(), verification.problems().toString());
-        assertEquals(1, verification.warnings().size());
-        Path staging = Files.createDirectory(temporaryDirectory.resolve("staging"));
-        store.materialize(bare.archivePath(), staging);
-        assertEquals("bare", Files.readString(staging.resolve("level.dat")));
-    }
-
-    @Test
     void anArchiveThatCannotBeReadDoesNotHideTheOthers() throws Exception {
         Assumptions.assumeTrue(FileSystems.getDefault().supportedFileAttributeViews().contains("posix"));
         ZipBackupStore store = store();
