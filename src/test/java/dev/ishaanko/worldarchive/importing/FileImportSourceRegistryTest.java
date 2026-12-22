@@ -31,7 +31,7 @@ final class FileImportSourceRegistryTest {
         registry.put(ImportSource.git(sourceId, location, Map.of(second, binding(worldId, second))));
 
         ImportSource merged = new FileImportSourceRegistry(file).find(sourceId).orElseThrow();
-        assertEquals(ImportSourceMode.GIT_FULL_DOWNLOAD, merged.mode());
+        assertEquals(ImportSource.Mode.GIT_FULL_DOWNLOAD, merged.mode());
         assertEquals(Map.of(first, binding(worldId, first), second, binding(worldId, second)), merged.artifacts());
         registry.unlink(Map.of(first, sourceId));
         assertEquals(List.of(second), List.copyOf(registry.find(sourceId).orElseThrow().artifacts().keySet()));
@@ -58,11 +58,11 @@ final class FileImportSourceRegistryTest {
 
         ImportSource legacy = new FileImportSourceRegistry(file).list().getFirst();
 
-        assertEquals(ImportSourceMode.ZIP_LINK, legacy.mode());
+        assertEquals(ImportSource.Mode.ZIP_LINK, legacy.mode());
         assertEquals("C:\\Users\\bob\\zips", legacy.location());
     }
 
-    private static ImportArtifactBinding binding(WorldId worldId, BackupId backupId) {
-        return new ImportArtifactBinding(worldId, backupId, "refs/heads/backups/" + backupId, "a".repeat(40));
+    private static ImportSource.Binding binding(WorldId worldId, BackupId backupId) {
+        return new ImportSource.Binding(worldId, backupId, "refs/heads/backups/" + backupId, "a".repeat(40));
     }
 }

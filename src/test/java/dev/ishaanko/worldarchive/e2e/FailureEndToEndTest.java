@@ -15,6 +15,7 @@ import dev.ishaanko.worldarchive.config.WorldArchiveConfig;
 import dev.ishaanko.worldarchive.config.ZipDestinationConfig;
 import dev.ishaanko.worldarchive.core.RestoreBackupRequest;
 import dev.ishaanko.worldarchive.core.SourceCaptureObserver;
+import dev.ishaanko.worldarchive.model.BackupId;
 import dev.ishaanko.worldarchive.model.BackupResult;
 import dev.ishaanko.worldarchive.model.BackupStatus;
 import dev.ishaanko.worldarchive.model.BackupTrigger;
@@ -49,7 +50,6 @@ import org.junit.jupiter.api.io.TempDir;
 class FailureEndToEndTest {
     @TempDir
     Path root;
-
     private Engine engine;
 
     @AfterEach
@@ -77,7 +77,6 @@ class FailureEndToEndTest {
                 ProgressListener.NO_OP)).restoredWorldDirectory());
     }
 
-    /** The world list was loaded, then the world folder was deleted: the backup fails and names the folder. */
     @Test
     void aWorldDeletedBeforeItsBackupFailsWithoutARecordOrCopies() throws Exception {
         engine = start(Engine.defaultConfig(), SourceCaptureObserver.NONE);
@@ -96,23 +95,6 @@ class FailureEndToEndTest {
     }
 
     @Test
-    void aBackupWithNoWorkingDestinationRecordsNothingAndLeavesNoCopies() throws Exception {
-        Path notAFolder = Files.writeString(root.resolve("not-a-folder"), "x");
-        engine = start(withFolders(Optional.of(notAFolder), Optional.of(notAFolder)), SourceCaptureObserver.NONE);
-        TestWorld world = TestWorld.create(engine, "Nowhere");
-
-        BackupResult result = engine.backupNow(world, BackupTrigger.MANUAL);
-
-        assertEquals(BackupStatus.FAILED, result.status());
-        assertTrue(engine.records(world.id()).isEmpty());
-        assertNoWorldCopies(engine.storage.resolve("capture-temp"));
-    }
-
-    /**
-     * The drive of the folders the player chose is away, but its mount point is there. The backup
-     * fails, and neither folder is created on the computer's own disk in the drive's place.
-     */
-    @Test
     void backupsToChosenFoldersThatAreMissingFailAndCreateNothing() throws Exception {
         Path mountPoint = Files.createDirectories(root.resolve("usb"));
         engine = start(withFolders(Optional.of(mountPoint.resolve("Git")), Optional.of(mountPoint.resolve("Zips"))),
@@ -129,6 +111,8 @@ class FailureEndToEndTest {
         try (Stream<Path> created = Files.list(mountPoint)) {
             assertEquals(List.of(), created.toList());
         }
+        assertTrue(engine.records(world.id()).isEmpty());
+        assertNoWorldCopies(engine.storage.resolve("capture-temp"));
     }
 
     @Test
@@ -270,7 +254,8 @@ class FailureEndToEndTest {
         Path archive = onlyFile(engine.zipFolder(world.id()), ".zip");
         Path folder = archive.getParent();
         byte[] complete = Files.readAllBytes(archive);
-        Files.write(folder.resolve("half-written.zip.partial"), Arrays.copyOf(complete, complete.length / 2));
+        Path leftover = folder.resolve("2026-09-01_11-00-00Z - Crashed - Manual - " + BackupId.create() + ".zip.partial");
+        Files.write(leftover, Arrays.copyOf(complete, complete.length / 2));
         Files.createDirectories(engine.storage.resolve("capture-temp").resolve("stale-capture"));
         engine.close();
         Files.delete(engine.storage.resolve("catalog.json"));
@@ -283,6 +268,7 @@ class FailureEndToEndTest {
 
         assertEquals(BackupStatus.SUCCESS, next.status());
         assertEquals(2, engine.records(world.id()).size());
+        assertFalse(Files.exists(leftover));
     }
 
     @Test
@@ -357,23 +343,6 @@ class FailureEndToEndTest {
                 ProgressListener.NO_OP)).restoredWorldDirectory());
     }
 
-    @Test
-    void partialFilesLeftByACrashAreSweptByTheNextBackup() throws Exception {
-        engine = start(Engine.onlyDestination(DestinationType.ZIP), SourceCaptureObserver.NONE);
-        TestWorld world = TestWorld.create(engine, "Swept");
-        engine.backupNow(world, BackupTrigger.MANUAL);
-        Path folder = onlyFile(engine.zipFolder(world.id()), ".zip").getParent();
-        Path leftover = folder.resolve("2026-09-01_11-00-00Z - Swept - Manual - "
-                + dev.ishaanko.worldarchive.model.BackupId.create() + ".zip.partial");
-        Files.write(leftover, bytes(1_024, 14));
-        engine.clock.advance(Duration.ofMinutes(1));
-        world.write("level.dat", bytes(4_096, 15));
-
-        engine.backupNow(world, BackupTrigger.MANUAL);
-
-        assertFalse(Files.exists(leftover));
-    }
-
     private void awaitIdle(TestWorld world) throws InterruptedException {
         long deadline = System.nanoTime() + Engine.TIMEOUT.toNanos();
         while (engine.coordinator.isBusy(world.id())) {
@@ -400,10 +369,7 @@ class FailureEndToEndTest {
                         DestinationTriggerConfig.defaults(),
                         git.lfsPatterns(),
                         git.remoteUpload()),
-                new ZipDestinationConfig(
-                        true,
-                        zipFolder,
-                        DestinationTriggerConfig.defaults()),
+                new ZipDestinationConfig(true, zipFolder, DestinationTriggerConfig.defaults()),
                 List.of());
     }
 
@@ -422,7 +388,6 @@ class FailureEndToEndTest {
         }
     }
 
-    /** No private world copy (staging folders, archives, partial files) remains under the folder. */
     private static void assertNoWorldCopies(Path folder) throws IOException {
         if (!Files.exists(folder)) {
             return;

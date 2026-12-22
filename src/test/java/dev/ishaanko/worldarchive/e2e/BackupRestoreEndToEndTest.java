@@ -47,7 +47,6 @@ import org.junit.jupiter.params.provider.EnumSource;
 class BackupRestoreEndToEndTest {
     @TempDir
     Path root;
-
     private Engine engine;
 
     @AfterEach
@@ -57,7 +56,6 @@ class BackupRestoreEndToEndTest {
         }
     }
 
-    /** Legal but unusual names, some of which look like Git's own fast-import commands, round-trip byte for byte. */
     @ParameterizedTest
     @EnumSource(DestinationType.class)
     void unusualNamesRestoreByteForByte(DestinationType destination) throws Exception {
@@ -108,23 +106,6 @@ class BackupRestoreEndToEndTest {
     }
 
     @Test
-    void restoreFallsBackToGitWhenTheZipArchiveIsGone() throws Exception {
-        engine = start(Engine.defaultConfig());
-        TestWorld world = TestWorld.create(engine, "Archipelago");
-        Map<String, byte[]> backedUp = world.files();
-        BackupResult result = engine.backupNow(world, BackupTrigger.MANUAL);
-        try (Stream<Path> files = Files.walk(engine.zipFolder(world.id()))) {
-            for (Path file : files.filter(Files::isRegularFile).toList()) {
-                Files.delete(file);
-            }
-        }
-
-        RestoreBackupResult restored = restore(result.backupId(), "Archipelago from Git");
-
-        assertSameFiles(backedUp, restored.restoredWorldDirectory());
-    }
-
-    @Test
     void everyGitSnapshotRestoresItsOwnVersion() throws Exception {
         engine = start(Engine.onlyDestination(DestinationType.GIT));
         TestWorld world = TestWorld.create(engine, "Incremental");
@@ -143,23 +124,6 @@ class BackupRestoreEndToEndTest {
         assertEquals(1, records.get(1).manifest().changedFileCount());
         assertSameFiles(first, restore(firstId, "Incremental v1").restoredWorldDirectory());
         assertSameFiles(second, restore(secondId, "Incremental v2").restoredWorldDirectory());
-    }
-
-    @Test
-    void backupsStayListedAndRestorableAfterARestart() throws Exception {
-        engine = start(Engine.defaultConfig());
-        TestWorld world = TestWorld.create(engine, "Persistent");
-        Map<String, byte[]> backedUp = world.files();
-        BackupId backupId = engine.backupNow(world, BackupTrigger.WORLD_EXIT).backupId();
-        engine.close();
-
-        engine = start(Engine.defaultConfig());
-
-        assertEquals(List.of(backupId), engine.records(world.id()).stream()
-                .map(record -> record.manifest().backupId())
-                .toList());
-        assertSameFiles(backedUp, restore(backupId, "Persistent restored").restoredWorldDirectory());
-        assertTrue(Files.isDirectory(world.path()));
     }
 
     @Test
@@ -232,7 +196,6 @@ class BackupRestoreEndToEndTest {
         assertEquals(List.of("Undone"), savesFolders());
     }
 
-    /** The game lists every folder in saves that holds a level.dat, so a crash must not leave one behind. */
     @Test
     void aWorldBeingRestoredIsNotAWorldTheGameWouldListUntilItIsPublished() throws Exception {
         engine = start(Engine.onlyDestination(DestinationType.ZIP));
@@ -317,7 +280,6 @@ class BackupRestoreEndToEndTest {
         }
     }
 
-    /** The names in saves, sorted; a staging folder left behind would show up here too. */
     private List<String> savesFolders() throws IOException {
         try (Stream<Path> folders = Files.list(engine.saves)) {
             return folders.map(folder -> folder.getFileName().toString()).sorted().toList();

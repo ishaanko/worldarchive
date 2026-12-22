@@ -1,8 +1,9 @@
 package dev.ishaanko.worldarchive.storage.management;
 
+import static dev.ishaanko.worldarchive.model.BackupTrigger.MANUAL;
+import static dev.ishaanko.worldarchive.model.BackupTrigger.SCHEDULED;
+import static dev.ishaanko.worldarchive.model.BackupTrigger.WORLD_EXIT;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import dev.ishaanko.worldarchive.config.StoragePolicy;
 import dev.ishaanko.worldarchive.model.BackupId;
@@ -22,6 +23,8 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 
 final class RetentionPlannerTest {
@@ -29,48 +32,17 @@ final class RetentionPlannerTest {
 
     @Test
     void protectsLabelsSafetyFloorAndTheBestDailyRepresentative() {
-        BackupRecord automatic = record(
-                "automatic",
-                "2026-07-31T18:00:00Z",
-                BackupTrigger.WORLD_EXIT,
-                100,
-                Optional.empty());
-        BackupRecord manualLight = record(
-                "manual-light",
-                "2026-07-31T12:00:00Z",
-                BackupTrigger.MANUAL,
-                1,
-                Optional.empty());
-        BackupRecord manualHeavy = record(
-                "manual-heavy",
-                "2026-07-31T08:00:00Z",
-                BackupTrigger.MANUAL,
-                5,
-                Optional.empty());
-        BackupRecord labeled = record(
-                "labeled",
-                "2026-06-01T12:00:00Z",
-                BackupTrigger.SCHEDULED,
-                0,
-                Optional.of("Milestone"));
-        BackupRecord safety = record(
-                "safety",
-                "2026-05-01T12:00:00Z",
-                BackupTrigger.SCHEDULED,
-                0,
-                Optional.empty());
+        BackupRecord automatic = record("automatic", "2026-07-31T18:00:00Z", WORLD_EXIT, 100);
+        BackupRecord manualLight = record("manual-light", "2026-07-31T12:00:00Z", MANUAL, 1);
+        BackupRecord manualHeavy = record("manual-heavy", "2026-07-31T08:00:00Z", MANUAL, 5);
+        BackupRecord labeled = record("labeled", "2026-06-01T12:00:00Z", SCHEDULED, 0, Optional.of("Milestone"));
+        BackupRecord safety = record("safety", "2026-05-01T12:00:00Z");
 
         Set<BackupId> protectedIds = RetentionPlanner.protectedBackups(
                 List.of(automatic, manualLight, manualHeavy, labeled, safety),
-                new StoragePolicy(1_000, 1, 0, 0),
-                ZoneOffset.UTC,
-                safety.manifest().backupId());
+                new StoragePolicy(1_000, 1, 0, 0), ZoneOffset.UTC, safety.manifest().backupId());
 
-        assertTrue(protectedIds.contains(manualHeavy.manifest().backupId()));
-        assertTrue(protectedIds.contains(labeled.manifest().backupId()));
-        assertTrue(protectedIds.contains(safety.manifest().backupId()));
-        assertFalse(protectedIds.contains(automatic.manifest().backupId()));
-        assertFalse(protectedIds.contains(manualLight.manifest().backupId()));
+        assertEquals(ids(manualHeavy, labeled, safety), protectedIds);
     }
 
     @Test
@@ -88,21 +60,9 @@ final class RetentionPlannerTest {
                 ZoneOffset.UTC,
                 dayZero.manifest().backupId());
 
-        assertEquals(
-                Set.of(
-                        dayZero.manifest().backupId(),
-                        dayOne.manifest().backupId(),
-                        weekOne.manifest().backupId(),
-                        weekTwo.manifest().backupId(),
-                        monthOne.manifest().backupId()),
-                protectedIds);
-        assertFalse(protectedIds.contains(removable.manifest().backupId()));
+        assertEquals(ids(dayZero, dayOne, weekOne, weekTwo, monthOne), protectedIds);
     }
 
-    /**
-     * Days are the player's local days, also across a daylight saving change: a backup made late
-     * in the evening belongs to that evening's day, not to the next UTC day.
-     */
     @Test
     void keepsTheSevenMostRecentLocalDaysAcrossADaylightSavingChange() {
         ZoneId newYork = ZoneId.of("America/New_York");
@@ -111,9 +71,9 @@ final class RetentionPlannerTest {
         LocalDate lastDay = LocalDate.of(2026, 11, 4);
         for (LocalDate day = LocalDate.of(2026, 10, 25); !day.isAfter(lastDay); day = day.plusDays(1)) {
             BackupRecord morning = record("morning " + day, day.atTime(8, 0).atZone(newYork).toInstant().toString(),
-                    BackupTrigger.SCHEDULED, 5, Optional.empty());
+                    SCHEDULED, 5);
             BackupRecord evening = record("evening " + day, day.atTime(22, 30).atZone(newYork).toInstant().toString(),
-                    BackupTrigger.SCHEDULED, 1, Optional.empty());
+                    SCHEDULED, 1);
             records.add(morning);
             records.add(evening);
             if (day.isAfter(lastDay.minusDays(7))) {
@@ -130,77 +90,35 @@ final class RetentionPlannerTest {
 
     @Test
     void cleanupStartsWithAutomaticLightAndOldBackups() {
-        BackupRecord oldAutomatic = record(
-                "old-automatic",
-                "2026-05-01T12:00:00Z",
-                BackupTrigger.SCHEDULED,
-                1,
-                Optional.empty());
-        BackupRecord newAutomatic = record(
-                "new-automatic",
-                "2026-06-01T12:00:00Z",
-                BackupTrigger.WORLD_EXIT,
-                1,
-                Optional.empty());
-        BackupRecord changedAutomatic = record(
-                "changed-automatic",
-                "2026-04-01T12:00:00Z",
-                BackupTrigger.SCHEDULED,
-                2,
-                Optional.empty());
-        BackupRecord manual = record(
-                "manual",
-                "2026-03-01T12:00:00Z",
-                BackupTrigger.MANUAL,
-                0,
-                Optional.empty());
+        BackupRecord oldAutomatic = record("old-automatic", "2026-05-01T12:00:00Z", SCHEDULED, 1);
+        BackupRecord newAutomatic = record("new-automatic", "2026-06-01T12:00:00Z", WORLD_EXIT, 1);
+        BackupRecord changedAutomatic = record("changed-automatic", "2026-04-01T12:00:00Z", SCHEDULED, 2);
+        BackupRecord manual = record("manual", "2026-03-01T12:00:00Z", MANUAL, 0);
 
         List<BackupRecord> cleanup = RetentionPlanner.cleanupOrder(
-                List.of(manual, changedAutomatic, newAutomatic, oldAutomatic),
-                Set.of());
+                List.of(manual, changedAutomatic, newAutomatic, oldAutomatic), Set.of());
 
-        assertEquals(
-                List.of(oldAutomatic, newAutomatic, changedAutomatic, manual),
-                cleanup);
+        assertEquals(List.of(oldAutomatic, newAutomatic, changedAutomatic, manual), cleanup);
+    }
+
+    private static Set<BackupId> ids(BackupRecord... records) {
+        return Stream.of(records).map(record -> record.manifest().backupId()).collect(Collectors.toSet());
     }
 
     private static BackupRecord record(String identity, String createdAt) {
-        return record(
-                identity,
-                createdAt,
-                BackupTrigger.SCHEDULED,
-                0,
-                Optional.empty());
+        return record(identity, createdAt, SCHEDULED, 0);
+    }
+
+    private static BackupRecord record(String identity, String createdAt, BackupTrigger trigger, long changedFiles) {
+        return record(identity, createdAt, trigger, changedFiles, Optional.empty());
     }
 
     private static BackupRecord record(
-            String identity,
-            String createdAt,
-            BackupTrigger trigger,
-            long changedFileCount,
-            Optional<String> label) {
-        BackupId backupId = new BackupId(UUID.nameUUIDFromBytes(
-                identity.getBytes(StandardCharsets.UTF_8)));
+            String identity, String createdAt, BackupTrigger trigger, long changedFiles, Optional<String> label) {
+        BackupId backupId = new BackupId(UUID.nameUUIDFromBytes(identity.getBytes(StandardCharsets.UTF_8)));
         Instant created = Instant.parse(createdAt);
-        BackupManifest manifest = BackupManifest.create(
-                backupId,
-                WORLD_ID,
-                "Storage Test World",
-                label,
-                created,
-                trigger,
-                1,
-                100,
-                changedFileCount,
-                "a".repeat(64),
-                "b".repeat(64),
-                Optional.empty());
-        return new BackupRecord(
-                manifest,
-                new BackupResult(
-                        backupId,
-                        WORLD_ID,
-                        List.of(),
-                        created.plusSeconds(1)));
+        BackupManifest manifest = BackupManifest.create(backupId, WORLD_ID, "Storage Test World", label, created,
+                trigger, 1, 100, changedFiles, "a".repeat(64), "b".repeat(64), Optional.empty());
+        return new BackupRecord(manifest, new BackupResult(backupId, WORLD_ID, List.of(), created.plusSeconds(1)));
     }
 }

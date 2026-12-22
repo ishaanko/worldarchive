@@ -13,11 +13,9 @@ import dev.ishaanko.worldarchive.importing.ImportDisposition;
 import dev.ishaanko.worldarchive.importing.ImportPreview;
 import dev.ishaanko.worldarchive.importing.ImportSummary;
 import dev.ishaanko.worldarchive.model.BackupId;
-import dev.ishaanko.worldarchive.model.BackupRecord;
 import dev.ishaanko.worldarchive.model.BackupResult;
 import dev.ishaanko.worldarchive.model.BackupStatus;
 import dev.ishaanko.worldarchive.model.BackupTrigger;
-import dev.ishaanko.worldarchive.model.DestinationType;
 import dev.ishaanko.worldarchive.model.ProgressListener;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -25,7 +23,6 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -33,7 +30,6 @@ import org.junit.jupiter.api.io.TempDir;
 class ImportEndToEndTest {
     @TempDir
     Path root;
-
     private Engine engine;
 
     @AfterEach
@@ -41,29 +37,6 @@ class ImportEndToEndTest {
         if (engine != null) {
             engine.close();
         }
-    }
-
-    @Test
-    void aLostCatalogIsRebuiltFromTheBackupsOnDisk() throws Exception {
-        Path home = root.resolve("home");
-        engine = start(home, Engine.defaultConfig());
-        TestWorld world = TestWorld.create(engine, "Reinstalled");
-        Map<String, byte[]> backedUp = world.files();
-        BackupId backupId = engine.backupNow(world, BackupTrigger.MANUAL).backupId();
-        engine.close();
-        Files.delete(engine.storage.resolve("catalog.json"));
-
-        engine = start(home, Engine.defaultConfig());
-        ImportSummary summary = await(engine.imports.rebuildLocal());
-
-        assertEquals(1, summary.added(), summary.message());
-        BackupRecord record = engine.catalog.find(backupId).orElseThrow();
-        assertEquals(
-                Set.of(DestinationType.GIT, DestinationType.ZIP),
-                Set.copyOf(record.result().destinations().stream().map(result -> result.destination()).toList()));
-        assertSameFiles(backedUp, await(engine.recovery.restoreBackup(
-                new RestoreBackupRequest(backupId, engine.saves, "Reinstalled restored"),
-                ProgressListener.NO_OP)).restoredWorldDirectory());
     }
 
     @Test

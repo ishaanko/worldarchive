@@ -1,9 +1,7 @@
 package dev.ishaanko.worldarchive.recovery;
 
 import dev.ishaanko.worldarchive.importing.FileImportSourceRegistry;
-import dev.ishaanko.worldarchive.importing.ImportArtifactBinding;
 import dev.ishaanko.worldarchive.importing.ImportSource;
-import dev.ishaanko.worldarchive.importing.ImportSourceMode;
 import dev.ishaanko.worldarchive.model.ArtifactOwnership;
 import dev.ishaanko.worldarchive.model.BackupId;
 import dev.ishaanko.worldarchive.model.BackupRecord;
@@ -24,16 +22,10 @@ import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 
-/**
- * Git copies: a snapshot in the world's repository on this computer and, when the world has a
- * remote, the same snapshot there. Imported snapshots came from a repository an import recorded;
- * legacy linked ones still live only in that repository.
- */
 final class GitRecoveryDestination implements RecoveryDestination {
     private static final String DELETED_HERE_ONLY = "Deleted from this computer. This world has no Git remote in"
             + " its settings now, so the copy uploaded to its remote before was not deleted there.";
@@ -47,8 +39,8 @@ final class GitRecoveryDestination implements RecoveryDestination {
     private final FileImportSourceRegistry sources;
 
     GitRecoveryDestination(WorldGitSnapshotStore git, FileImportSourceRegistry sources) {
-        this.git = Objects.requireNonNull(git, "git");
-        this.sources = Objects.requireNonNull(sources, "sources");
+        this.git = git;
+        this.sources = sources;
     }
 
     @Override
@@ -56,12 +48,8 @@ final class GitRecoveryDestination implements RecoveryDestination {
         return DestinationType.GIT;
     }
 
-    /**
-     * Checks the copy a restore would use. With a remote, a damaged or missing copy here is
-     * replaced from the remote; without one, damage here is a failed check.
-     */
     @Override
-    public VerificationOutcome verify(BackupRecord record, DestinationResult copy) throws Exception {
+    public Outcome verify(BackupRecord record, DestinationResult copy) throws Exception {
         WorldId worldId = record.manifest().worldId();
         BackupId backupId = record.manifest().backupId();
         requireArtifact(record, copy);
@@ -74,11 +62,11 @@ final class GitRecoveryDestination implements RecoveryDestination {
             verification = RecoverySupport.awaitStopped(git.verifyCurrentSnapshot(worldId, backupId));
         }
         if (!verification.valid()) {
-            return VerificationOutcome.failed(verification.message());
+            return Outcome.failed(verification.message());
         }
         return verification.manifest().filter(record.manifest()::equals).isPresent()
-                ? VerificationOutcome.verified()
-                : VerificationOutcome.failed("The Git snapshot holds a different backup than the backup list says");
+                ? Outcome.verified()
+                : Outcome.failed("The Git snapshot holds a different backup than the backup list says");
     }
 
     @Override
@@ -94,11 +82,7 @@ final class GitRecoveryDestination implements RecoveryDestination {
                 record.manifest().worldId(), record.manifest().backupId(), record.manifest(), emptyStaging));
     }
 
-    /**
-     * Deletes the snapshots everywhere the world keeps them, with one Git operation for all of them.
-     * A copy on a remote that the world no longer has in its settings cannot be deleted from here,
-     * so a backup whose only copy is there is kept. Legacy linked snapshots are only unlinked.
-     */
+    // A copy on a remote that left the settings cannot be deleted from here: a backup with only that copy is kept.
     @Override
     public Map<BackupId, DestinationResult> delete(WorldId worldId, List<BackupRecord> records) {
         Map<BackupId, DestinationResult> copies = new LinkedHashMap<>();
@@ -161,7 +145,6 @@ final class GitRecoveryDestination implements RecoveryDestination {
         }
     }
 
-    /** Forgets where deleted imported snapshots came from; a failure there leaves only a stale link. */
     private void unlinkImported(Map<BackupId, DestinationResult> copies, Map<BackupId, DestinationResult> results) {
         Map<BackupId, ImportSourceId> unlinked = new LinkedHashMap<>();
         copies.forEach((backupId, copy) -> copy.importSourceId()
@@ -177,11 +160,6 @@ final class GitRecoveryDestination implements RecoveryDestination {
         }
     }
 
-    /**
-     * Uploads this computer's copy to the world's remote. An imported copy is left as it is, and so
-     * is a backup that cleanup left only on the remote: there is nothing here to upload, and its
-     * copy there is not in doubt.
-     */
     DestinationResult sync(BackupRecord record, DestinationResult copy) throws Exception {
         requireArtifact(record, copy);
         WorldId worldId = record.manifest().worldId();
@@ -192,7 +170,6 @@ final class GitRecoveryDestination implements RecoveryDestination {
         return RecoverySupport.awaitStopped(git.syncSnapshot(worldId, backupId));
     }
 
-    /** Converts the world's old Git backups; a cancel returns what was converted until then. */
     GitConversion convert(WorldId worldId, ProgressListener listener) throws Exception {
         return RecoverySupport.awaitStopped(git.convertSnapshots(worldId, listener));
     }
@@ -213,13 +190,12 @@ final class GitRecoveryDestination implements RecoveryDestination {
         }
     }
 
-    /** Downloads a legacy linked snapshot's objects from the repository it is linked to, and checks it. */
     private GitVerification hydrateExternal(BackupRecord record, DestinationResult copy) throws Exception {
         ImportSource source = sources.find(copy.importSourceId().orElseThrow())
-                .filter(found -> found.mode() == ImportSourceMode.GIT_REMOTE_BACKED)
+                .filter(found -> found.mode() == ImportSource.Mode.GIT_REMOTE_BACKED)
                 .orElseThrow(() -> new BackupRecoveryException("The repository this backup is linked to is no"
                         + " longer recorded. Import the repository again."));
-        ImportArtifactBinding binding = source.artifact(record.manifest().backupId())
+        ImportSource.Binding binding = source.artifact(record.manifest().backupId())
                 .filter(found -> found.worldId().equals(record.manifest().worldId()))
                 .orElseThrow(() -> new BackupRecoveryException("The linked repository no longer lists this"
                         + " backup. Import the repository again."));

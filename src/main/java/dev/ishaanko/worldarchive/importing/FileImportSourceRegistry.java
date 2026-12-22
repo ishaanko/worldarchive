@@ -20,24 +20,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
-/**
- * The repositories that Git imports came from, and which imported backup came from which, in
- * {@code import-sources.json}. The start-up rebuild uses it to list an imported snapshot as
- * imported, and a delete unlinks what it deleted. Changes hold the file's lock across threads
- * and processes.
- */
 public final class FileImportSourceRegistry {
-    private static final int CURRENT_SCHEMA_VERSION = 1;
-
-    private static final Gson GSON = new GsonBuilder()
-            .setPrettyPrinting()
-            .disableHtmlEscaping()
-            .create();
-
+    private static final int SCHEMA_VERSION = 1;
+    private static final Gson GSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
     private static final JsonFields<IOException> FIELDS = new JsonFields<>(IOException::new);
 
     private final LockedFile lock;
-
     private final Path file;
 
     public FileImportSourceRegistry(Path file) {
@@ -45,27 +33,24 @@ public final class FileImportSourceRegistry {
         this.file = lock.file();
     }
 
-    /** Adds a source, or adds the source's bindings to the one already recorded for its location. */
     public void put(ImportSource source) throws IOException {
         lock.withLock(() -> {
             Map<ImportSourceId, ImportSource> sources = readSources();
             ImportSource current = sources.get(source.id());
-            if (current != null
-                    && (current.mode() != source.mode()
-                            || !current.location().equals(source.location()))) {
-                throw new IOException("Import source identity is already assigned to another location");
-            }
-            ImportSource merged = current == null ? source : current;
-            try {
-                if (current != null) {
-                    for (ImportArtifactBinding binding : source.artifacts().values()) {
-                        merged = merged.withArtifact(binding);
-                    }
+            Map<BackupId, ImportSource.Binding> artifacts = new LinkedHashMap<>();
+            if (current != null) {
+                if (current.mode() != source.mode() || !current.location().equals(source.location())) {
+                    throw new IOException("Import source identity is already assigned to another location");
                 }
-            } catch (IllegalArgumentException exception) {
-                throw new IOException("Import source contains a conflicting artifact binding", exception);
+                artifacts.putAll(current.artifacts());
             }
-            sources.put(source.id(), merged);
+            for (ImportSource.Binding binding : source.artifacts().values()) {
+                ImportSource.Binding existing = artifacts.putIfAbsent(binding.backupId(), binding);
+                if (existing != null && !existing.equals(binding)) {
+                    throw new IOException("Import source contains a conflicting artifact binding");
+                }
+            }
+            sources.put(source.id(), new ImportSource(source.id(), source.mode(), source.location(), artifacts));
             writeSources(sources);
             return null;
         });
@@ -81,25 +66,19 @@ public final class FileImportSourceRegistry {
                 .toList());
     }
 
-    /** Unlinks deleted backups from the sources they came from; a source left with none goes too. */
     public void unlink(Map<BackupId, ImportSourceId> deleted) throws IOException {
-        Map<BackupId, ImportSourceId> artifacts = Map.copyOf(deleted);
-        if (artifacts.isEmpty()) {
+        if (deleted.isEmpty()) {
             return;
         }
         lock.withLock(() -> {
             Map<ImportSourceId, ImportSource> sources = readSources();
-            artifacts.forEach((backupId, sourceId) -> {
-                ImportSource source = sources.get(sourceId);
-                if (source != null) {
-                    ImportSource updated = source.withoutArtifact(backupId);
-                    if (updated.artifacts().isEmpty()) {
-                        sources.remove(sourceId);
-                    } else {
-                        sources.put(sourceId, updated);
-                    }
-                }
-            });
+            deleted.forEach((backupId, sourceId) -> sources.computeIfPresent(sourceId, (_, source) -> {
+                Map<BackupId, ImportSource.Binding> artifacts = new LinkedHashMap<>(source.artifacts());
+                artifacts.remove(backupId);
+                return artifacts.isEmpty()
+                        ? null
+                        : new ImportSource(source.id(), source.mode(), source.location(), artifacts);
+            }));
             writeSources(sources);
             return null;
         });
@@ -112,7 +91,7 @@ public final class FileImportSourceRegistry {
         try {
             JsonObject root = FIELDS.parseObject(AtomicFiles.readUtf8(file), "Import source registry");
             int schemaVersion = FIELDS.requiredInt(root, "schemaVersion");
-            if (schemaVersion != CURRENT_SCHEMA_VERSION) {
+            if (schemaVersion != SCHEMA_VERSION) {
                 throw new IOException("Unsupported import source registry schema: " + schemaVersion);
             }
             Map<ImportSourceId, ImportSource> sources = new LinkedHashMap<>();
@@ -129,57 +108,51 @@ public final class FileImportSourceRegistry {
     }
 
     private void writeSources(Map<ImportSourceId, ImportSource> sources) throws IOException {
-        JsonObject root = new JsonObject();
-        root.addProperty("schemaVersion", CURRENT_SCHEMA_VERSION);
         JsonArray encoded = new JsonArray();
         sources.values().stream()
                 .sorted(Comparator.comparing(ImportSource::id))
                 .forEach(source -> encoded.add(encodeSource(source)));
+        JsonObject root = new JsonObject();
+        root.addProperty("schemaVersion", SCHEMA_VERSION);
         root.add("sources", encoded);
         AtomicFiles.writeUtf8(file, GSON.toJson(root) + "\n");
     }
 
     private static JsonObject encodeSource(ImportSource source) {
+        JsonArray artifacts = new JsonArray();
+        source.artifacts().values().stream()
+                .sorted(Comparator.comparing(ImportSource.Binding::backupId))
+                .forEach(binding -> {
+                    JsonObject encoded = new JsonObject();
+                    encoded.addProperty("worldId", binding.worldId().toString());
+                    encoded.addProperty("backupId", binding.backupId().toString());
+                    encoded.addProperty("locator", binding.locator());
+                    encoded.addProperty("fingerprint", binding.fingerprint());
+                    artifacts.add(encoded);
+                });
         JsonObject encoded = new JsonObject();
         encoded.addProperty("id", source.id().toString());
         encoded.addProperty("mode", source.mode().name());
         encoded.addProperty("location", source.location());
-        JsonArray artifacts = new JsonArray();
-        source.artifacts().values().stream()
-                .sorted(Comparator.comparing(ImportArtifactBinding::backupId))
-                .forEach(binding -> artifacts.add(encodeBinding(binding)));
         encoded.add("artifacts", artifacts);
-        return encoded;
-    }
-
-    private static JsonObject encodeBinding(ImportArtifactBinding binding) {
-        JsonObject encoded = new JsonObject();
-        encoded.addProperty("worldId", binding.worldId().toString());
-        encoded.addProperty("backupId", binding.backupId().toString());
-        encoded.addProperty("locator", binding.locator());
-        encoded.addProperty("fingerprint", binding.fingerprint());
         return encoded;
     }
 
     private static ImportSource decodeSource(JsonObject encoded) throws IOException {
         ImportSourceId id = ImportSourceId.parse(FIELDS.requiredString(encoded, "id"));
-        ImportSourceMode mode = FIELDS.requiredEnum(encoded, "mode", ImportSourceMode.class);
+        ImportSource.Mode mode = FIELDS.requiredEnum(encoded, "mode", ImportSource.Mode.class);
         String location = FIELDS.requiredString(encoded, "location");
-        Map<BackupId, ImportArtifactBinding> bindings = new LinkedHashMap<>();
-        for (JsonObject encodedBinding : FIELDS.requiredObjects(encoded, "artifacts")) {
-            ImportArtifactBinding binding = decodeBinding(encodedBinding);
+        Map<BackupId, ImportSource.Binding> bindings = new LinkedHashMap<>();
+        for (JsonObject artifact : FIELDS.requiredObjects(encoded, "artifacts")) {
+            ImportSource.Binding binding = new ImportSource.Binding(
+                    WorldId.parse(FIELDS.requiredString(artifact, "worldId")),
+                    BackupId.parse(FIELDS.requiredString(artifact, "backupId")),
+                    FIELDS.requiredString(artifact, "locator"),
+                    FIELDS.requiredString(artifact, "fingerprint"));
             if (bindings.putIfAbsent(binding.backupId(), binding) != null) {
                 throw new IOException("Import source contains duplicate backup IDs");
             }
         }
         return new ImportSource(id, mode, location, bindings);
-    }
-
-    private static ImportArtifactBinding decodeBinding(JsonObject encoded) throws IOException {
-        return new ImportArtifactBinding(
-                WorldId.parse(FIELDS.requiredString(encoded, "worldId")),
-                BackupId.parse(FIELDS.requiredString(encoded, "backupId")),
-                FIELDS.requiredString(encoded, "locator"),
-                FIELDS.requiredString(encoded, "fingerprint"));
     }
 }

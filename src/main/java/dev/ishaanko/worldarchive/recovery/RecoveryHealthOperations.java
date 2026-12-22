@@ -24,29 +24,18 @@ import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.function.UnaryOperator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/**
- * Verifies a backup's copies, uploads its pending Git copy, and converts a world's old Git backups to the bucket format. Verify and
- * sync record their outcome in the catalog; a cancelled verify records nothing, and a sync records what the upload did before it
- * stopped. A sync of several backups records each one as it finishes. A conversion records each backup it converted, also when it
- * was cancelled.
- */
 final class RecoveryHealthOperations {
     private static final Logger LOGGER = LoggerFactory.getLogger("WorldArchive");
 
     private final BackupCatalog catalog;
-
     private final Map<DestinationType, RecoveryDestination> destinations;
-
     private final GitRecoveryDestination git;
-
     private final WorldOperationGate operationGate;
-
     private final Clock clock;
 
     RecoveryHealthOperations(
@@ -55,30 +44,20 @@ final class RecoveryHealthOperations {
             GitRecoveryDestination git,
             WorldOperationGate operationGate,
             Clock clock) {
-        this.catalog = Objects.requireNonNull(catalog, "catalog");
-        this.destinations = new EnumMap<>(destinations);
-        this.git = Objects.requireNonNull(git, "git");
-        this.operationGate = Objects.requireNonNull(operationGate, "operationGate");
-        this.clock = Objects.requireNonNull(clock, "clock");
+        this.catalog = catalog;
+        this.destinations = destinations;
+        this.git = git;
+        this.operationGate = operationGate;
+        this.clock = clock;
     }
 
-    /**
-     * Checks every copy in full and records VERIFIED, FAILED, or UNAVAILABLE for each. The result
-     * shows each warning a check found, such as a missing checksum file, in place of the copy's
-     * message; the warnings are not recorded.
-     */
     BackupResult verify(BackupId backupId, ProgressListener listener, CancellableTask<?> task) throws Exception {
-        task.checkpoint();
-        BackupRecord record = RecoverySupport.requireRecord(catalog, backupId);
-        try (WorldOperationGate.Permit ignored = operationGate.enter(record.manifest().worldId())) {
-            task.checkpoint();
-            BackupRecord current = RecoverySupport.requireRecord(catalog, backupId);
-            RecoverySupport.requireSameManifest(record, current);
+        return RecoverySupport.inWorldOf(catalog, operationGate, backupId, task, current -> {
             OperationId operationId = OperationId.create();
             List<DestinationResult> copies = RecoverySupport.copies(current);
             report(listener, operationId, current, BackupOperation.VERIFY, OperationPhase.PREPARING, 0,
                     copies.size(), "Preparing backup verification");
-            Map<DestinationType, VerificationOutcome> outcomes = new EnumMap<>(DestinationType.class);
+            Map<DestinationType, RecoveryDestination.Outcome> outcomes = new EnumMap<>(DestinationType.class);
             for (DestinationResult copy : copies) {
                 task.checkpoint();
                 outcomes.put(copy.destination(), check(current, copy));
@@ -86,53 +65,38 @@ final class RecoveryHealthOperations {
                         outcomes.size(), copies.size(), "Verifying destination artifacts");
             }
             task.checkpoint();
-            BackupRecord updated = task.commitIfActive(() -> update(backupId, existing -> existing.isDurable()
-                    && outcomes.containsKey(existing.destination())
-                    ? existing.withVerification(outcomes.get(existing.destination()).status())
-                    : existing));
+            BackupRecord updated = task.commitIfActive(() -> update(backupId, existing ->
+                    existing.isDurable() && outcomes.containsKey(existing.destination())
+                            ? existing.withVerification(outcomes.get(existing.destination()).status())
+                            : existing));
             report(listener, operationId, updated, BackupOperation.VERIFY, OperationPhase.COMPLETE, copies.size(),
                     copies.size(), "Backup verification complete");
             return RecoverySupport.withDestinations(updated, updated.result().destinations().stream()
                     .map(copy -> withWarning(copy, outcomes.get(copy.destination())))
                     .toList()).result();
-        }
+        });
     }
 
-    /**
-     * Uploads this computer's Git copy to the world's remote. It asks the remote every time, also
-     * for a copy the list calls synced: the remote may have been replaced or emptied since, and
-     * a copy that is already there costs one round trip.
-     */
+    // Asks the remote even for a copy listed as synced: the remote may have been replaced or emptied since.
     BackupResult sync(BackupId backupId, ProgressListener listener, CancellableTask<?> task) throws Exception {
-        task.checkpoint();
-        BackupRecord record = RecoverySupport.requireRecord(catalog, backupId);
-        try (WorldOperationGate.Permit ignored = operationGate.enter(record.manifest().worldId())) {
-            task.checkpoint();
-            BackupRecord current = RecoverySupport.requireRecord(catalog, backupId);
-            RecoverySupport.requireSameManifest(record, current);
-            Optional<DestinationResult> gitCopy = RecoverySupport.copy(current, DestinationType.GIT);
-            if (gitCopy.isEmpty()) {
+        return RecoverySupport.inWorldOf(catalog, operationGate, backupId, task, current -> {
+            Optional<DestinationResult> local = RecoverySupport.copy(current, DestinationType.GIT);
+            if (local.isEmpty()) {
                 return current.result();
             }
-            DestinationResult local = gitCopy.get();
             OperationId operationId = OperationId.create();
             report(listener, operationId, current, BackupOperation.SYNC, OperationPhase.PREPARING, 0, 1,
                     "Preparing Git synchronization");
-            DestinationResult synced = upload(current, local);
+            DestinationResult synced = upload(current, local.get());
             BackupRecord updated = task.mandatoryCommit(() -> update(backupId, existing ->
                     existing.destination() == DestinationType.GIT && existing.isDurable() ? synced : existing));
             task.checkpoint();
             report(listener, operationId, updated, BackupOperation.SYNC, OperationPhase.COMPLETE, 1, 1,
                     "Git synchronization complete");
             return updated.result();
-        }
+        });
     }
 
-    /**
-     * Syncs the backups one after another, in the order given. A backup whose sync fails gets a
-     * failed Git result, and the next one still runs. Cancel stops the backup in progress and
-     * starts no other; the ones that finished stay synced.
-     */
     List<BackupResult> syncAll(
             WorldId worldId,
             List<BackupId> backupIds,
@@ -162,14 +126,9 @@ final class RecoveryHealthOperations {
         return results;
     }
 
-    /**
-     * Rewrites the world's old Git backups in the bucket format. A converted backup has a new
-     * commit that the remote does not hold, so its Git copy, when synced or pending, becomes not
-     * synced until a Sync uploads it again.
-     */
     GitConversion convertGit(WorldId worldId, ProgressListener listener, CancellableTask<?> task) throws Exception {
         task.checkpoint();
-        try (WorldOperationGate.Permit ignored = operationGate.enter(worldId)) {
+        try (WorldOperationGate.Permit _ = operationGate.enter(worldId)) {
             task.checkpoint();
             GitConversion conversion = git.convert(worldId, listener);
             task.mandatoryCommit(() -> {
@@ -184,11 +143,7 @@ final class RecoveryHealthOperations {
         }
     }
 
-    /**
-     * A converted Git copy that counted as uploaded is not synced any more: the remote holds its
-     * old form. An imported copy keeps its state, because Sync never uploads one to the remote it
-     * came from, so nothing could clear a not-synced mark on it.
-     */
+    // An imported copy keeps its state: Sync never uploads it, so nothing could clear a not-synced mark.
     private static DestinationResult needsUpload(DestinationResult copy) {
         boolean uploaded = copy.syncStatus() == SyncStatus.SYNCED || copy.syncStatus() == SyncStatus.PENDING;
         return copy.destination() == DestinationType.GIT && copy.isDurable() && uploaded
@@ -197,10 +152,10 @@ final class RecoveryHealthOperations {
                 : copy;
     }
 
-    /** Checks one copy; one that cannot be read is UNAVAILABLE, and the log says why. */
-    private VerificationOutcome check(BackupRecord record, DestinationResult copy) throws InterruptedException {
+    private RecoveryDestination.Outcome check(BackupRecord record, DestinationResult copy)
+            throws InterruptedException {
         try {
-            VerificationOutcome outcome = destinations.get(copy.destination()).verify(record, copy);
+            RecoveryDestination.Outcome outcome = destinations.get(copy.destination()).verify(record, copy);
             if (outcome.status() != VerificationStatus.VERIFIED) {
                 LOGGER.warn("Verify: the {} copy of backup {} is damaged: {}",
                         copy.destination(), record.manifest().backupId(), outcome.message().orElse(""));
@@ -211,18 +166,16 @@ final class RecoveryHealthOperations {
         } catch (Exception failure) {
             LOGGER.warn("Verify: the {} copy of backup {} could not be checked: {}", copy.destination(),
                     record.manifest().backupId(), SafeText.from(failure, "it cannot be read", 512));
-            return VerificationOutcome.unavailable();
+            return new RecoveryDestination.Outcome(VerificationStatus.UNAVAILABLE, Optional.empty());
         }
     }
 
-    /** The copy with the warning its check found as its message, for the player to read; other copies as they are. */
-    private static DestinationResult withWarning(DestinationResult copy, VerificationOutcome outcome) {
+    private static DestinationResult withWarning(DestinationResult copy, RecoveryDestination.Outcome outcome) {
         return outcome != null && outcome.status() == VerificationStatus.VERIFIED && outcome.message().isPresent()
                 ? copy.withState(copy.status(), outcome.message(), copy.syncStatus())
                 : copy;
     }
 
-    /** The Git copy after an upload attempt; any failure leaves it pending, ready to try again. */
     private DestinationResult upload(BackupRecord record, DestinationResult local) throws InterruptedException {
         DestinationResult uploaded;
         try {
@@ -230,14 +183,16 @@ final class RecoveryHealthOperations {
         } catch (InterruptedException interrupted) {
             throw interrupted;
         } catch (Exception failure) {
-            return pending(local, "Git synchronization failed: " + SafeText.from(failure, "Git failed", 512),
+            return local.withState(DestinationStatus.PENDING_SYNC,
+                    Optional.of("Git synchronization failed: " + SafeText.from(failure, "Git failed", 512)),
                     SyncStatus.FAILED);
         }
         return switch (uploaded.syncStatus()) {
             case SYNCED, NOT_CONFIGURED ->
                     local.withState(DestinationStatus.SUCCESS, Optional.empty(), uploaded.syncStatus());
-            case NOT_SYNCED, PENDING, FAILED -> pending(
-                    local, uploaded.message().orElse("Git synchronization must be retried"), uploaded.syncStatus());
+            case NOT_SYNCED, PENDING, FAILED -> local.withState(DestinationStatus.PENDING_SYNC,
+                    Optional.of(uploaded.message().orElse("Git synchronization must be retried")),
+                    uploaded.syncStatus());
         };
     }
 
@@ -245,10 +200,6 @@ final class RecoveryHealthOperations {
         return catalog.update(backupId, existing -> RecoverySupport.withDestinations(
                         existing, existing.result().destinations().stream().map(change).toList()))
                 .orElseThrow(() -> new BackupRecoveryException("This backup left the backup list while it was checked"));
-    }
-
-    private static DestinationResult pending(DestinationResult local, String message, SyncStatus status) {
-        return local.withState(DestinationStatus.PENDING_SYNC, Optional.of(message), status);
     }
 
     private static void report(
@@ -260,7 +211,7 @@ final class RecoveryHealthOperations {
             long completed,
             long total,
             String message) {
-        RecoverySupport.report(listener, RecoverySupport.progress(
-                operationId, record, operation, phase, completed, total, message));
+        RecoverySupport.report(listener, operationId, record.manifest().worldId(),
+                Optional.of(record.manifest().backupId()), operation, phase, completed, total, message);
     }
 }

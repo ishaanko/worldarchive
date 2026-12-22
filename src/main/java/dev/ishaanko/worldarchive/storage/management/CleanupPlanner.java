@@ -20,46 +20,28 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.Callable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/**
- * Builds a cleanup preview from a storage {@link Snapshot}. Every decision uses the copies that are
- * on disk, so a backup whose other copy is already gone is shown as losing its last restore point.
- */
 final class CleanupPlanner {
     private static final Logger LOGGER = LoggerFactory.getLogger("WorldArchive");
-
     private static final Duration CONFIRMATION_LIFETIME = Duration.ofMinutes(15);
 
-    /** Cleanup targets 90% of the budget, leaving room before the next review. */
     private static final long TARGET_PERCENT = 90;
 
     private final Clock clock;
-
     private final ZoneId zoneId;
 
     CleanupPlanner(Clock clock, ZoneId zoneId) {
-        this.clock = Objects.requireNonNull(clock, "clock");
-        this.zoneId = Objects.requireNonNull(zoneId, "zoneId");
+        this.clock = clock;
+        this.zoneId = zoneId;
     }
 
-    /** The world's remote Git copies: each backup's commit there, read only when a plan needs it. */
-    @FunctionalInterface
-    interface RemoteCopies {
-        Map<BackupId, String> commits() throws Exception;
-    }
-
-    /**
-     * Picks the lightest backups the keep settings do not protect and deletes every local copy of
-     * each. Only when that still leaves the world over its target does the plan delete the local
-     * Git copies of the rest, as one group, and only when every protected one keeps an intact ZIP
-     * or a copy on the remote. Copies on the remote are never touched.
-     */
-    CleanupPlan prepare(WorldId worldId, Snapshot snapshot, RemoteCopies remote) throws IOException {
+    CleanupPlan prepare(WorldId worldId, Snapshot snapshot, Callable<Map<BackupId, String>> remote)
+            throws IOException {
         BackupId safetyFloor = verifiedSafetyFloor(snapshot)
                 .orElseThrow(() -> new IOException("Verify at least one local backup before reviewing cleanup"));
         StoragePolicy policy = snapshot.world().storagePolicy();
@@ -99,19 +81,17 @@ final class CleanupPlanner {
                 snapshot.fingerprint());
     }
 
-    /** Deletes the backup's own local Git copy and its ZIP archive, whichever are on disk. */
     private static Optional<CleanupItem> deleteEveryLocalCopy(Snapshot snapshot, BackupRecord record, long gitShare) {
         BackupId backupId = record.manifest().backupId();
         boolean zip = ownZipOnDisk(snapshot, record);
-        boolean git = snapshot.localGitSnapshots().containsKey(backupId) && ManagedStorageSupport.ownGitSnapshot(record);
+        boolean git = snapshot.localGitSnapshots().containsKey(backupId) && Snapshot.ownGitSnapshot(record);
         if (!zip && !git) {
             return Optional.empty();
         }
-        return Optional.of(item(snapshot, record, git, zip, ManagedStorageSupport.synchronizedRemoteCopy(record),
+        return Optional.of(item(snapshot, record, git, zip, Snapshot.synchronizedRemoteCopy(record),
                 git ? gitShare : 0));
     }
 
-    /** Adds the local Git copy of every backup that still has one, as one group. */
     private static long deleteRemainingLocalGit(
             Snapshot snapshot,
             Set<BackupId> remoteCopies,
@@ -133,22 +113,16 @@ final class CleanupPlanner {
         return remaining;
     }
 
-    /**
-     * The protected backups whose local Git copy may go because the remote has the same commit;
-     * empty when the group cannot go. It cannot when a local snapshot belongs to no listed backup
-     * of WorldArchive's own, when the newest verified backup has no ZIP on disk, or when a
-     * protected backup would keep neither an intact ZIP nor a remote copy.
-     */
     private static Optional<Set<BackupId>> protectedRemoteCopies(
             Snapshot snapshot,
             Set<BackupId> protectedIds,
             BackupId safetyFloor,
-            RemoteCopies remote) {
+            Callable<Map<BackupId, String>> remote) {
         boolean foreignSnapshot = snapshot.localGitSnapshots().keySet().stream().anyMatch(backupId ->
-                snapshot.record(backupId).filter(ManagedStorageSupport::ownGitSnapshot).isEmpty());
+                snapshot.record(backupId).filter(Snapshot::ownGitSnapshot).isEmpty());
         boolean floorHasZip = snapshot.zipArchives().containsKey(safetyFloor)
                 && snapshot.record(safetyFloor)
-                        .flatMap(record -> ManagedStorageSupport.destination(record, DestinationType.ZIP))
+                        .flatMap(record -> Snapshot.destination(record, DestinationType.ZIP))
                         .filter(zip -> zip.verificationStatus() == VerificationStatus.VERIFIED)
                         .isPresent();
         if (foreignSnapshot || !floorHasZip) {
@@ -161,7 +135,7 @@ final class CleanupPlanner {
             if (!protectedIds.contains(local.getKey()) || keepsIntactZip(snapshot, record)) {
                 continue;
             }
-            if (!ManagedStorageSupport.synchronizedRemoteCopy(record)) {
+            if (!Snapshot.synchronizedRemoteCopy(record)) {
                 return Optional.empty();
             }
             if (remoteCommits == null) {
@@ -175,10 +149,9 @@ final class CleanupPlanner {
         return Optional.of(Set.copyOf(remoteCopies));
     }
 
-    /** The remote's commits, or none when it cannot be reached: the plan then keeps local Git copies. */
-    private static Map<BackupId, String> commitsOrNone(RemoteCopies remote) {
+    private static Map<BackupId, String> commitsOrNone(Callable<Map<BackupId, String>> remote) {
         try {
-            return remote.commits();
+            return remote.call();
         } catch (Exception failure) {
             if (failure instanceof InterruptedException) {
                 Thread.currentThread().interrupt();
@@ -189,19 +162,13 @@ final class CleanupPlanner {
         }
     }
 
-    /** True when the backup's own ZIP archive is on disk, damaged or not. */
     private static boolean ownZipOnDisk(Snapshot snapshot, BackupRecord record) {
         return snapshot.zipArchives().containsKey(record.manifest().backupId())
-                && ManagedStorageSupport.listsOwnZip(record);
+                && Snapshot.listsOwnZip(record);
     }
 
-    /**
-     * True when the backup's own ZIP archive is on disk and Verify has not found it damaged or
-     * unreadable. Only such a ZIP counts as a copy that keeps the backup restorable once its
-     * other copies go; a damaged one is deleted like any other copy.
-     */
     private static boolean keepsIntactZip(Snapshot snapshot, BackupRecord record) {
-        return ownZipOnDisk(snapshot, record) && ManagedStorageSupport.destination(record, DestinationType.ZIP)
+        return ownZipOnDisk(snapshot, record) && Snapshot.destination(record, DestinationType.ZIP)
                 .map(DestinationResult::verificationStatus)
                 .filter(status -> status != VerificationStatus.FAILED && status != VerificationStatus.UNAVAILABLE)
                 .isPresent();
@@ -225,10 +192,6 @@ final class CleanupPlanner {
                                 : snapshot.localGitSnapshots().containsKey(backupId)));
     }
 
-    /**
-     * One item. It removes the last restore point when no copy would be left: no local Git copy
-     * and no intact ZIP on disk that it keeps, and no copy on the remote.
-     */
     private static CleanupItem item(
             Snapshot snapshot,
             BackupRecord record,

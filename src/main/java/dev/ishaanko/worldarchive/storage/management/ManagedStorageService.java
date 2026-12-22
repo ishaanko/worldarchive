@@ -12,27 +12,17 @@ import dev.ishaanko.worldarchive.support.AsyncTasks;
 import java.io.IOException;
 import java.time.Clock;
 import java.time.ZoneId;
-import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executor;
 import java.util.function.Supplier;
 
-/**
- * Measures each world's managed storage, forecasts its growth, previews cleanup, and applies the
- * cleanup the player confirms. Nothing is deleted without a confirmed preview.
- */
 public final class ManagedStorageService {
     private final Executor executor;
-
     private final Clock clock;
-
     private final WorldGitSnapshotStore git;
-
     private final StorageOverviewBuilder overviewBuilder;
-
     private final CleanupPlanner cleanupPlanner;
-
     private final CleanupExecutor cleanupExecutor;
 
     private final ConfirmationLedger<WorldId, CleanupPlan> confirmations =
@@ -49,17 +39,15 @@ public final class ManagedStorageService {
             Executor executor,
             Clock clock,
             ZoneId zoneId) {
-        this.executor = Objects.requireNonNull(executor, "executor");
-        this.clock = Objects.requireNonNull(clock, "clock");
-        this.git = Objects.requireNonNull(git, "git");
+        this.executor = executor;
+        this.clock = clock;
+        this.git = git;
         this.overviewBuilder = new StorageOverviewBuilder(config, catalog, git, zipStores, history, clock, zoneId);
         this.cleanupExecutor = new CleanupExecutor(catalog, deletions, git, operationGate, overviewBuilder);
         this.cleanupPlanner = new CleanupPlanner(clock, zoneId);
     }
 
-    /** Measures the world now; with a budget, the measurement becomes today's forecast sample. */
     public CompletionStage<StorageOverview> overview(WorldId worldId) {
-        Objects.requireNonNull(worldId, "worldId");
         return AsyncTasks.supplyChecked(executor, () -> {
             Snapshot snapshot = overviewBuilder.snapshot(worldId);
             overviewBuilder.recordSample(worldId, snapshot.totalBytes());
@@ -68,7 +56,6 @@ public final class ManagedStorageService {
     }
 
     public CompletionStage<CleanupPlan> prepareCleanup(WorldId worldId) {
-        Objects.requireNonNull(worldId, "worldId");
         return AsyncTasks.supplyChecked(executor, () -> {
             Snapshot snapshot = overviewBuilder.snapshot(worldId);
             if (!snapshot.world().storagePolicy().budgetEnabled()) {
@@ -82,12 +69,7 @@ public final class ManagedStorageService {
         });
     }
 
-    /**
-     * Whether the Worlds screen should suggest a storage review for the world: its budget is on
-     * and cleanup is recommended. A world without a budget costs no disk access at all.
-     */
     public CompletionStage<Boolean> claimReviewNotice(WorldId worldId) {
-        Objects.requireNonNull(worldId, "worldId");
         boolean budgetEnabled = overviewBuilder.world(worldId)
                 .filter(world -> world.storagePolicy().budgetEnabled())
                 .isPresent();
@@ -99,7 +81,6 @@ public final class ManagedStorageService {
     }
 
     public CompletionStage<CleanupResult> applyCleanup(CleanupRequest request) {
-        Objects.requireNonNull(request, "request");
         return AsyncTasks.supplyChecked(executor, () -> {
             CleanupPlan plan = confirmations.claimMatching(
                             clock.instant(), candidate -> candidate.confirmationToken().equals(request.confirmationToken()))

@@ -5,30 +5,21 @@ import dev.ishaanko.worldarchive.model.BackupId;
 import dev.ishaanko.worldarchive.model.BackupRecord;
 import dev.ishaanko.worldarchive.model.BackupTrigger;
 import java.time.DayOfWeek;
-import java.time.LocalDate;
 import java.time.YearMonth;
 import java.time.ZoneId;
 import java.time.temporal.TemporalAdjusters;
-import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 
-/**
- * Which backups cleanup keeps: every labeled backup, the newest verified one, and one per period
- * for the most recent days, then weeks, then months that have backups. Within a period, a manual
- * backup and one with more changed files is the one kept. Cleanup takes the rest in reverse order
- * of that preference.
- */
-public final class RetentionPlanner {
+final class RetentionPlanner {
     private static final Comparator<BackupRecord> REPRESENTATIVE_ORDER = Comparator
-            .comparing((BackupRecord record) ->
-                    record.manifest().trigger() == BackupTrigger.MANUAL)
+            .comparing((BackupRecord record) -> record.manifest().trigger() == BackupTrigger.MANUAL)
             .thenComparingLong(record -> record.manifest().changedFileCount())
             .thenComparing(record -> record.manifest().createdAt())
             .thenComparing(record -> record.manifest().backupId());
@@ -36,92 +27,50 @@ public final class RetentionPlanner {
     private RetentionPlanner() {
     }
 
-    public static Set<BackupId> protectedBackups(
+    static Set<BackupId> protectedBackups(
             List<BackupRecord> records,
             StoragePolicy policy,
             ZoneId zoneId,
             BackupId verifiedSafetyFloor) {
-        Objects.requireNonNull(records, "records");
-        Objects.requireNonNull(policy, "policy");
-        Objects.requireNonNull(zoneId, "zoneId");
-        Objects.requireNonNull(verifiedSafetyFloor, "verifiedSafetyFloor");
-
         Set<BackupId> protectedIds = new HashSet<>();
         records.stream()
                 .filter(record -> record.manifest().label().isPresent())
-                .map(record -> record.manifest().backupId())
-                .forEach(protectedIds::add);
+                .forEach(record -> protectedIds.add(record.manifest().backupId()));
         protectedIds.add(verifiedSafetyFloor);
 
         List<BackupRecord> remaining = records.stream()
-                .sorted(Comparator
-                        .comparing((BackupRecord record) -> record.manifest().createdAt())
-                        .reversed()
-                        .thenComparing(
-                                record -> record.manifest().backupId(),
-                                Comparator.reverseOrder()))
+                .sorted(Comparator.comparing((BackupRecord record) -> record.manifest().createdAt())
+                        .thenComparing(record -> record.manifest().backupId())
+                        .reversed())
                 .toList();
-        remaining = protectBuckets(
-                remaining,
-                policy.dailyCopies(),
-                record -> record.manifest().createdAt().atZone(zoneId).toLocalDate(),
+        remaining = protectPeriods(remaining, policy.dailyCopies(),
+                record -> record.manifest().createdAt().atZone(zoneId).toLocalDate(), protectedIds);
+        remaining = protectPeriods(remaining, policy.weeklyCopies(),
+                record -> record.manifest().createdAt().atZone(zoneId).toLocalDate()
+                        .with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)),
                 protectedIds);
-        remaining = protectBuckets(
-                remaining,
-                policy.weeklyCopies(),
-                record -> week(record.manifest().createdAt().atZone(zoneId).toLocalDate()),
-                protectedIds);
-        protectBuckets(
-                remaining,
-                policy.monthlyCopies(),
-                record -> YearMonth.from(
-                        record.manifest().createdAt().atZone(zoneId)),
-                protectedIds);
+        protectPeriods(remaining, policy.monthlyCopies(),
+                record -> YearMonth.from(record.manifest().createdAt().atZone(zoneId)), protectedIds);
         return Set.copyOf(protectedIds);
     }
 
-    /** The unprotected backups, the ones cleanup should take first at the front. */
-    public static List<BackupRecord> cleanupOrder(
-            List<BackupRecord> records,
-            Set<BackupId> protectedBackups) {
-        Objects.requireNonNull(records, "records");
-        Objects.requireNonNull(protectedBackups, "protectedBackups");
+    static List<BackupRecord> cleanupOrder(List<BackupRecord> records, Set<BackupId> protectedBackups) {
         return records.stream()
                 .filter(record -> !protectedBackups.contains(record.manifest().backupId()))
                 .sorted(REPRESENTATIVE_ORDER)
                 .toList();
     }
 
-    private static <K> List<BackupRecord> protectBuckets(
-            List<BackupRecord> records,
-            int maximumBuckets,
-            Function<BackupRecord, K> key,
+    private static <K> List<BackupRecord> protectPeriods(
+            List<BackupRecord> newestFirst,
+            int periods,
+            Function<BackupRecord, K> period,
             Set<BackupId> protectedIds) {
-        if (maximumBuckets == 0 || records.isEmpty()) {
-            return records;
-        }
-        Map<K, List<BackupRecord>> buckets = new LinkedHashMap<>();
-        for (BackupRecord record : records) {
-            buckets.computeIfAbsent(key.apply(record), ignored -> new ArrayList<>())
-                    .add(record);
-        }
-        Set<K> selectedKeys = new HashSet<>();
-        for (Map.Entry<K, List<BackupRecord>> bucket : buckets.entrySet()) {
-            if (selectedKeys.size() == maximumBuckets) {
-                break;
-            }
-            selectedKeys.add(bucket.getKey());
-            BackupRecord representative = bucket.getValue().stream()
-                    .max(REPRESENTATIVE_ORDER)
-                    .orElseThrow();
-            protectedIds.add(representative.manifest().backupId());
-        }
-        return records.stream()
-                .filter(record -> !selectedKeys.contains(key.apply(record)))
-                .toList();
-    }
-
-    private static LocalDate week(LocalDate date) {
-        return date.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
+        Map<K, List<BackupRecord>> grouped = newestFirst.stream()
+                .collect(Collectors.groupingBy(period, LinkedHashMap::new, Collectors.toList()));
+        Set<K> taken = grouped.keySet().stream().limit(periods).collect(Collectors.toSet());
+        taken.forEach(key -> protectedIds.add(
+                grouped.get(key).stream().max(REPRESENTATIVE_ORDER).orElseThrow().manifest().backupId()));
+        return newestFirst.stream().filter(record -> !taken.contains(period.apply(record))).toList();
     }
 }

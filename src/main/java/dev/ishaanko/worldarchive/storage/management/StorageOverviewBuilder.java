@@ -32,34 +32,21 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/**
- * Measures a world's managed storage and builds the overview and forecast on top of it. ZIP sizes
- * come from file sizes alone, so a measurement never opens an archive; the Git size is the size
- * of the world's repository folder.
- */
 final class StorageOverviewBuilder {
     private static final Logger LOGGER = LoggerFactory.getLogger("WorldArchive");
-
     private static final long REVIEW_WINDOW_DAYS = 30;
 
     private final Supplier<WorldArchiveConfig> config;
-
     private final BackupCatalog catalog;
-
     private final WorldGitSnapshotStore git;
-
     private final ZipBackupStoreResolver zipStores;
-
     private final FileStorageHistoryStore history;
-
     private final Clock clock;
-
     private final ZoneId zoneId;
 
     StorageOverviewBuilder(
@@ -70,16 +57,15 @@ final class StorageOverviewBuilder {
             FileStorageHistoryStore history,
             Clock clock,
             ZoneId zoneId) {
-        this.config = Objects.requireNonNull(config, "config");
-        this.catalog = Objects.requireNonNull(catalog, "catalog");
-        this.git = Objects.requireNonNull(git, "git");
-        this.zipStores = Objects.requireNonNull(zipStores, "zipStores");
-        this.history = Objects.requireNonNull(history, "history");
-        this.clock = Objects.requireNonNull(clock, "clock");
-        this.zoneId = Objects.requireNonNull(zoneId, "zoneId");
+        this.config = config;
+        this.catalog = catalog;
+        this.git = git;
+        this.zipStores = zipStores;
+        this.history = history;
+        this.clock = clock;
+        this.zoneId = zoneId;
     }
 
-    /** The configured world, or empty when the world has no settings of its own. */
     Optional<WorldConfig> world(WorldId worldId) {
         return config.get().worlds().stream().filter(world -> world.worldId().equals(worldId)).findFirst();
     }
@@ -109,18 +95,17 @@ final class StorageOverviewBuilder {
                 fingerprint);
     }
 
-    /** The overview of a snapshot, with a forecast from the recorded history and this measurement. */
     StorageOverview build(Snapshot snapshot) {
         Instant now = clock.instant();
-        List<StorageSample> samples = new ArrayList<>();
+        List<StorageForecast.Sample> samples = new ArrayList<>();
         try {
             samples.addAll(history.load(snapshot.world().worldId()));
         } catch (IOException damaged) {
             LOGGER.warn("The storage history of world {} could not be read: {}", snapshot.world().worldId(),
                     SafeText.from(damaged, "it is damaged", 512));
         }
-        samples.add(new StorageSample(now, snapshot.totalBytes()));
-        StorageForecast forecast = StorageForecastCalculator.calculate(
+        samples.add(new StorageForecast.Sample(now, snapshot.totalBytes()));
+        StorageForecast forecast = StorageForecast.of(
                 snapshot.world().storagePolicy(), snapshot.totalBytes(), now, samples);
         boolean recommended = forecast.state() == StorageForecast.State.REACHED
                 || forecast.daysRemaining().stream().anyMatch(days -> days <= REVIEW_WINDOW_DAYS);
@@ -133,21 +118,19 @@ final class StorageOverviewBuilder {
                 recommended);
     }
 
-    /** Records today's storage of a world with a budget; the forecast works without it. */
     void recordSample(WorldId worldId, long totalBytes) {
         Optional<WorldConfig> world = world(worldId);
         if (world.isEmpty() || !world.get().storagePolicy().budgetEnabled()) {
             return;
         }
         try {
-            history.record(worldId, new StorageSample(clock.instant(), totalBytes), zoneId);
+            history.record(worldId, new StorageForecast.Sample(clock.instant(), totalBytes), zoneId);
         } catch (IOException failure) {
             LOGGER.warn("The storage history of world {} could not be saved: {}", worldId,
                     SafeText.from(failure, "it cannot be written", 512));
         }
     }
 
-    /** The size of the world's Git repository folder; links in it are refused. */
     long repositoryBytes(WorldId worldId) throws IOException {
         Path root = git.repositoryFor(worldId);
         if (!Files.exists(root, LinkOption.NOFOLLOW_LINKS)) {
