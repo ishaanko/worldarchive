@@ -13,21 +13,15 @@ import java.util.Set;
 import java.util.function.Consumer;
 
 /**
- * The backups the player deleted, one ID per line in {@code deleted-backups.txt}. The start-up
- * rebuild never lists a marked backup again, even when a crash left one of its files behind; an
- * explicit import unmarks what it imports. A delete marks its backups before it touches their
- * files and unmarks the ones that stay listed. Reads take no lock, like the catalog's, and a
- * damaged file is moved aside the same way.
+ * The IDs of the backups the player deleted, so a rebuild never lists one again, even when a crash left a file of it. A
+ * delete marks its backups before it touches their files and unmarks the ones that stay listed.
  */
 public final class FileBackupDeletionRegistry {
     private static final String HEADER_PREFIX = "worldarchive-deleted-backups-v";
-
     private static final String HEADER = HEADER_PREFIX + "1";
-
     private static final int MAXIMUM_FILE_BYTES = 64 * 1_024 * 1_024;
 
     private final LockedFile lock;
-
     private final Path file;
 
     public FileBackupDeletionRegistry(Path file) {
@@ -35,11 +29,10 @@ public final class FileBackupDeletionRegistry {
         this.file = lock.file();
     }
 
-    /** The marked backups. */
     public Set<BackupId> marked() throws IOException {
         try {
             return decode(DamagedFiles.read(file, MAXIMUM_FILE_BYTES));
-        } catch (DamagedFileException damaged) {
+        } catch (DamagedFiles.Damaged damaged) {
             return lock.withLock(this::readForChange);
         }
     }
@@ -58,7 +51,7 @@ public final class FileBackupDeletionRegistry {
         }
     }
 
-    /** Unmarks every backup outside {@code stored}, the backups that a complete scan found files of. */
+    /** {@code stored} must come from a complete scan: every other mark is dropped. */
     public void unmarkAllExcept(Set<BackupId> stored) throws IOException {
         Set<BackupId> kept = Set.copyOf(stored);
         if (!kept.containsAll(marked())) {
@@ -81,7 +74,7 @@ public final class FileBackupDeletionRegistry {
     private Set<BackupId> readForChange() throws IOException {
         try {
             return decode(DamagedFiles.read(file, MAXIMUM_FILE_BYTES));
-        } catch (DamagedFileException damaged) {
+        } catch (DamagedFiles.Damaged damaged) {
             DamagedFiles.moveAside(file, damaged);
             return new HashSet<>();
         }
@@ -99,7 +92,7 @@ public final class FileBackupDeletionRegistry {
                 throw new IOException("The deleted-backup list " + file + " was written by a newer version of"
                         + " WorldArchive. Update WorldArchive to use it.");
             }
-            throw new DamagedFileException("The deleted-backup list does not start with its header", null);
+            throw new DamagedFiles.Damaged("The deleted-backup list does not start with its header", null);
         }
         try {
             for (String line : lines.subList(1, lines.size())) {
@@ -108,7 +101,7 @@ public final class FileBackupDeletionRegistry {
                 }
             }
         } catch (IllegalArgumentException invalid) {
-            throw new DamagedFileException("The deleted-backup list holds an invalid backup ID", invalid);
+            throw new DamagedFiles.Damaged("The deleted-backup list holds an invalid backup ID", invalid);
         }
         return values;
     }

@@ -1,9 +1,6 @@
 package dev.ishaanko.worldarchive.model;
 
-/**
- * The phase of an operation's progress. Phases usually follow this order, but not always: a
- * backup that waits for another backup of its world reports QUEUED after its capture.
- */
+/** Phases usually come in this order; a backup that waits for another one reports QUEUED after its capture. */
 public enum OperationPhase {
     QUEUED,
     PREPARING,

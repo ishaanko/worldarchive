@@ -1,6 +1,5 @@
 package dev.ishaanko.worldarchive.model;
 
-/** Terminal status of one destination attempt. */
 public enum DestinationStatus {
     SUCCESS,
     PENDING_SYNC,

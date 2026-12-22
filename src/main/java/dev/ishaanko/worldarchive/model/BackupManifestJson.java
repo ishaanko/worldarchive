@@ -4,16 +4,11 @@ import com.google.gson.JsonObject;
 import dev.ishaanko.worldarchive.support.JsonFields;
 import java.util.Optional;
 
-/**
- * The JSON fields of a {@link BackupManifest}, in the order that the catalog, the Git snapshot
- * manifest and the ZIP manifest write them. The bytes of every stored manifest depend on the
- * names and the order, so change neither. Callers add their own fields before or after.
- */
+/** Persisted format: the catalog and both manifests depend on these names and their order. */
 public final class BackupManifestJson {
     private BackupManifestJson() {
     }
 
-    /** Appends the manifest fields to {@code target}; an absent label or game version is omitted. */
     public static void write(BackupManifest manifest, JsonObject target) {
         target.addProperty("formatVersion", manifest.formatVersion());
         target.addProperty("backupId", manifest.backupId().toString());
@@ -35,12 +30,8 @@ public final class BackupManifestJson {
         });
     }
 
-    /**
-     * Reads the fields that {@link #write} adds. A missing or mistyped field throws the
-     * caller's exception; a value the model rejects throws {@link IllegalArgumentException}.
-     */
-    public static <E extends Exception> BackupManifest read(JsonObject source, JsonFields<E> fields)
-            throws E {
+    /** A missing or mistyped field throws E; a value the model rejects throws IllegalArgumentException. */
+    public static <E extends Exception> BackupManifest read(JsonObject source, JsonFields<E> fields) throws E {
         Optional<JsonObject> version = fields.optionalObject(source, "gameVersion");
         Optional<GameVersionStamp> gameVersion = Optional.empty();
         if (version.isPresent()) {

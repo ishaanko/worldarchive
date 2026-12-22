@@ -5,33 +5,27 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
-import com.google.gson.JsonPrimitive;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.function.BiFunction;
+import java.util.function.Function;
+import java.util.function.Predicate;
 
 /**
- * Strict readers for the fields of a Gson {@link JsonObject}. A field of the wrong type is an
- * error, never a silent default, and numbers must be exact integers. Each store keeps its own
- * exception type: create one instance per exception factory, for example
- * {@code new JsonFields<>(IOException::new)}, and share it.
- *
- * @param <E> the exception thrown for missing or malformed fields
+ * Strict readers for Gson objects: a field of the wrong type is an error, never a default. An absent or null field is
+ * empty. Each store passes the factory of its own exception; the cause may be null.
  */
 public final class JsonFields<E extends Exception> {
     private final BiFunction<String, Throwable, ? extends E> errors;
 
-    /** The factory receives a message and the underlying cause, which may be null. */
     public JsonFields(BiFunction<String, Throwable, ? extends E> errors) {
-        this.errors = Objects.requireNonNull(errors, "errors");
+        this.errors = errors;
     }
 
-    /** Parses text that must hold one JSON object; the description names it in errors. */
     public JsonObject parseObject(String json, String description) throws E {
         JsonElement parsed;
         try {
@@ -49,113 +43,64 @@ public final class JsonFields<E extends Exception> {
         return optionalObject(object, name).orElseThrow(() -> missing("object", name));
     }
 
-    /** An absent or null field is empty; any other non-object value is an error. */
     public Optional<JsonObject> optionalObject(JsonObject object, String name) throws E {
-        JsonElement element = present(object, name);
-        if (element == null) {
-            return Optional.empty();
-        }
-        if (!element.isJsonObject()) {
-            throw invalid("an object", name);
-        }
-        return Optional.of(element.getAsJsonObject());
+        return optional(object, name, "an object", JsonElement::isJsonObject, JsonElement::getAsJsonObject);
     }
 
     public JsonArray requiredArray(JsonObject object, String name) throws E {
-        JsonElement element = present(object, name);
+        JsonElement element = object.get(name);
         if (element == null || !element.isJsonArray()) {
             throw missing("array", name);
         }
         return element.getAsJsonArray();
     }
 
-    /** An array whose every element must be an object. */
     public List<JsonObject> requiredObjects(JsonObject object, String name) throws E {
-        JsonArray array = requiredArray(object, name);
-        List<JsonObject> values = new ArrayList<>(array.size());
-        for (JsonElement element : array) {
-            if (!element.isJsonObject()) {
-                throw invalid("an array of objects", name);
-            }
-            values.add(element.getAsJsonObject());
-        }
-        return values;
+        return elements(object, name, "an array of objects", JsonElement::isJsonObject, JsonElement::getAsJsonObject);
     }
 
-    /** An array whose every element must be a string. */
     public List<String> requiredStrings(JsonObject object, String name) throws E {
-        JsonArray array = requiredArray(object, name);
-        List<String> values = new ArrayList<>(array.size());
-        for (JsonElement element : array) {
-            if (!isString(element)) {
-                throw invalid("an array of strings", name);
-            }
-            values.add(element.getAsString());
-        }
-        return values;
+        return elements(object, name, "an array of strings", JsonFields::isString, JsonElement::getAsString);
     }
 
     public String requiredString(JsonObject object, String name) throws E {
         return optionalString(object, name).orElseThrow(() -> missing("string", name));
     }
 
-    /** An absent or null field is empty; any other non-string value is an error. */
     public Optional<String> optionalString(JsonObject object, String name) throws E {
-        JsonElement element = present(object, name);
-        if (element == null) {
-            return Optional.empty();
-        }
-        if (!isString(element)) {
-            throw invalid("a string", name);
-        }
-        return Optional.of(element.getAsString());
+        return optional(object, name, "a string", JsonFields::isString, JsonElement::getAsString);
     }
 
     public boolean requiredBoolean(JsonObject object, String name) throws E {
         return optionalBoolean(object, name).orElseThrow(() -> missing("boolean", name));
     }
 
-    /** An absent or null field is empty; any other non-boolean value is an error. */
     public Optional<Boolean> optionalBoolean(JsonObject object, String name) throws E {
-        JsonElement element = present(object, name);
-        if (element == null) {
-            return Optional.empty();
-        }
-        if (!element.isJsonPrimitive() || !element.getAsJsonPrimitive().isBoolean()) {
-            throw invalid("a boolean", name);
-        }
-        return Optional.of(element.getAsBoolean());
+        return optional(object, name, "a boolean",
+                element -> element.isJsonPrimitive() && element.getAsJsonPrimitive().isBoolean(),
+                JsonElement::getAsBoolean);
     }
 
-    /** A number that is exactly a {@code long}: no fraction and no overflow. */
     public long requiredLong(JsonObject object, String name) throws E {
-        JsonElement element = present(object, name);
-        if (element == null) {
-            throw missing("integer", name);
-        }
-        return exactInteger(element, name).longValue();
+        return integer(object, name).orElseThrow(() -> missing("integer", name)).longValue();
     }
 
-    /** A number that is exactly an {@code int}: no fraction and no overflow. */
     public int requiredInt(JsonObject object, String name) throws E {
         return optionalInt(object, name).orElseThrow(() -> missing("integer", name));
     }
 
-    /** An absent or null field is empty; any other value must be an exact {@code int}. */
     public Optional<Integer> optionalInt(JsonObject object, String name) throws E {
-        JsonElement element = present(object, name);
-        if (element == null) {
+        Optional<BigDecimal> value = integer(object, name);
+        if (value.isEmpty()) {
             return Optional.empty();
         }
-        BigDecimal value = exactInteger(element, name);
-        if (value.compareTo(BigDecimal.valueOf(Integer.MIN_VALUE)) < 0
-                || value.compareTo(BigDecimal.valueOf(Integer.MAX_VALUE)) > 0) {
+        try {
+            return Optional.of(value.get().intValueExact());
+        } catch (ArithmeticException exception) {
             throw failure("Integer field is out of range: " + name, null);
         }
-        return Optional.of(value.intValue());
     }
 
-    /** An ISO-8601 instant such as {@code 2026-09-01T12:00:00Z}. */
     public Instant requiredInstant(JsonObject object, String name) throws E {
         String value = requiredString(object, name);
         try {
@@ -165,7 +110,6 @@ public final class JsonFields<E extends Exception> {
         }
     }
 
-    /** The exact name of one constant of the enum type. */
     public <T extends Enum<T>> T requiredEnum(JsonObject object, String name, Class<T> type) throws E {
         String value = requiredString(object, name);
         try {
@@ -175,23 +119,47 @@ public final class JsonFields<E extends Exception> {
         }
     }
 
-    private BigDecimal exactInteger(JsonElement element, String name) throws E {
-        if (!element.isJsonPrimitive() || !element.getAsJsonPrimitive().isNumber()) {
-            throw invalid("an integer", name);
+    /** A number that is exactly a {@code long}: no fraction and no overflow. */
+    private Optional<BigDecimal> integer(JsonObject object, String name) throws E {
+        Optional<String> number = optional(object, name, "an integer",
+                element -> element.isJsonPrimitive() && element.getAsJsonPrimitive().isNumber(),
+                JsonElement::getAsString);
+        if (number.isEmpty()) {
+            return Optional.empty();
         }
-        JsonPrimitive primitive = element.getAsJsonPrimitive();
         try {
-            BigDecimal value = new BigDecimal(primitive.getAsString());
+            BigDecimal value = new BigDecimal(number.get());
             value.longValueExact();
-            return value;
+            return Optional.of(value);
         } catch (ArithmeticException | NumberFormatException exception) {
             throw failure("Field is not an exact integer: " + name, exception);
         }
     }
 
-    private static JsonElement present(JsonObject object, String name) {
-        JsonElement element = Objects.requireNonNull(object, "object").get(name);
-        return element == null || element.isJsonNull() ? null : element;
+    private <T> Optional<T> optional(
+            JsonObject object, String name, String type, Predicate<JsonElement> typed, Function<JsonElement, T> read)
+            throws E {
+        JsonElement element = object.get(name);
+        if (element == null || element.isJsonNull()) {
+            return Optional.empty();
+        }
+        if (!typed.test(element)) {
+            throw invalid(type, name);
+        }
+        return Optional.of(read.apply(element));
+    }
+
+    private <T> List<T> elements(
+            JsonObject object, String name, String type, Predicate<JsonElement> typed, Function<JsonElement, T> read)
+            throws E {
+        List<T> values = new ArrayList<>();
+        for (JsonElement element : requiredArray(object, name)) {
+            if (!typed.test(element)) {
+                throw invalid(type, name);
+            }
+            values.add(read.apply(element));
+        }
+        return values;
     }
 
     private static boolean isString(JsonElement element) {
