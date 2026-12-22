@@ -105,7 +105,9 @@ record ManagedZipArchive(WorldId worldId, BackupId backupId, Path archive) {
         if (sanitized.isBlank() || SensitiveDataRedactor.containsSensitiveData(sanitized)) {
             return fallback;
         }
-        sanitized = truncateUtf8(sanitized).replaceAll("[. ]+$", "");
+        if (sanitized.getBytes(StandardCharsets.UTF_8).length > MAXIMUM_NAME_SEGMENT_BYTES) {
+            sanitized = truncateUtf8(sanitized).replaceAll("[. ]+$", "");
+        }
         return sanitized.isBlank() ? fallback : sanitized;
     }
 
