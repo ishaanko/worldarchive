@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 (2026-12-21)
 
 ### Changed
 
@@ -9,12 +9,12 @@
 - **Backups, checks, and restores are much faster.** They use several processor cores and read
   each file fewer times. On an 870 MB world, against 0.5.0:
 
-  | | 0.5.0 | Now |
+  | | 0.5.0 | 0.6.0 |
   | --- | --- | --- |
   | First Git backup | 9.9 s | 3.4 s |
   | Next Git backup | 1.1 s | 0.8 s |
   | Git verify | 1.1 s | 0.2 s |
-  | Git restore | 1.5 s | 0.3 s |
+  | Git restore | 1.5 s | 0.2 s |
   | ZIP backup | 14.8 s | 2.5 s |
   | ZIP verify | 2.6 s | 0.7 s |
   | ZIP restore | 3.1 s | 0.8 s |
