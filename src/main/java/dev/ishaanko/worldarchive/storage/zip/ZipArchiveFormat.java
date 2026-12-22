@@ -13,31 +13,17 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 
-/**
- * The layout every WorldArchive ZIP has had since 0.1.0, and the JSON of its two metadata
- * entries. The manifest is the first entry, the world follows under {@code world/} with an
- * entry for every folder, and the inventory, with the size and SHA-256 of each file, is the last
- * entry. Stored archives depend on the names and on the JSON bytes, so change neither.
- */
+/** Stored archives depend on these names, on the entry order (manifest, world, inventory) and on the JSON bytes. */
 final class ZipArchiveFormat {
     static final String MANIFEST_ENTRY = "META-INF/worldarchive/manifest.json";
-
     static final String INVENTORY_ENTRY = "META-INF/worldarchive/inventory.json";
-
     static final String WORLD_PREFIX = "world/";
-
-    /** Far above any real manifest; bounds what a damaged archive can make a reader load. */
+    /** Limits what a damaged archive can make a reader load. */
     static final int MAXIMUM_MANIFEST_BYTES = 1 << 20;
-
-    /** A world at the {@link WorldInventory#MAXIMUM_FILES} limit needs about 100 MiB of JSON. */
     static final int MAXIMUM_INVENTORY_BYTES = 256 << 20;
-
     private static final int INVENTORY_FORMAT_VERSION = 1;
-
     private static final String DIGEST_ALGORITHM = "SHA-256";
-
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
-
     private static final JsonFields<IOException> JSON = new JsonFields<>(IOException::new);
 
     private ZipArchiveFormat() {
@@ -88,7 +74,6 @@ final class ZipArchiveFormat {
         return encode(root);
     }
 
-    /** Decodes an inventory whose entries are sorted, portable, and agree with its own totals. */
     static WorldInventory decodeInventory(byte[] encoded) throws ZipArchiveDamagedException {
         try {
             JsonObject root = JSON.parseObject(new String(encoded, StandardCharsets.UTF_8), "ZIP inventory");
@@ -116,7 +101,6 @@ final class ZipArchiveFormat {
         }
     }
 
-    /** True when the inventory holds exactly the files that the manifest's counts and digests describe. */
     static boolean matches(WorldInventory inventory, BackupManifest manifest) {
         return inventory.fileCount() == manifest.sourceFileCount()
                 && inventory.byteCount() == manifest.sourceByteCount()

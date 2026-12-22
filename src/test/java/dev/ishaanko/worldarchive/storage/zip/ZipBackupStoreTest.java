@@ -80,7 +80,9 @@ class ZipBackupStoreTest {
     @Test
     void roundTripKeepsBytesUnicodeCompressibleFilesAndEmptyFolders() throws Exception {
         Map<String, byte[]> worldFiles = new TreeMap<>();
-        worldFiles.put("level.dat", bytes(ZipArchiveReader.BUFFER_BYTES * 2 + 37, 1));
+        worldFiles.put("level.dat", bytes(ParallelZipOutput.CHUNK_BYTES * 2 + 37, 1));
+        worldFiles.put("whole-chunks.dat", bytes(ParallelZipOutput.CHUNK_BYTES * 2, 2));
+        worldFiles.put("empty.dat", new byte[0]);
         worldFiles.put("région-世界/данные.txt", "héllo 世界\n".getBytes(StandardCharsets.UTF_8));
         worldFiles.put("region/r.0.0.mca", new byte[4 * 1_024 * 1_024]);
         worldFiles.put("data/session.lock", "only the one next to level.dat is left out".getBytes(StandardCharsets.UTF_8));
