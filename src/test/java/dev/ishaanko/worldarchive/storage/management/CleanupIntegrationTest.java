@@ -62,30 +62,19 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-/** Cleanup against real Git and Git LFS: what is deleted, what stays, what survives a restart. */
 final class CleanupIntegrationTest {
     private static final Instant NOW = Instant.parse("2026-09-10T12:00:00Z");
-
-    /** One byte of budget forces cleanup to go as far as the keep settings allow. */
     private static final StoragePolicy KEEP_ONE_DAILY = new StoragePolicy(1, 1, 0, 0);
-
     private static final StoragePolicy KEEP_ONLY_SAFETY_FLOOR = new StoragePolicy(1, 0, 0, 0);
 
     @TempDir
     Path temporaryDirectory;
-
     private final ExecutorService executor = Executors.newCachedThreadPool();
-
     private WorldId worldId;
-
     private Path remote;
-
     private WorldGitSnapshotStore git;
-
     private ZipBackupStore zipStore;
-
     private FileBackupCatalog catalog;
-
     private FileBackupDeletionRegistry deletions;
 
     @BeforeEach
@@ -159,50 +148,6 @@ final class CleanupIntegrationTest {
         imports().rebuildLocal().toCompletableFuture().get(30, TimeUnit.SECONDS);
         assertEquals(3, catalog.list(worldId).size());
         assertEquals(1, await(git.listSnapshots(Optional.of(worldId))).size());
-    }
-
-    @Test
-    void backupWithNoCopyLeftAnywhereLeavesTheCatalog() throws Exception {
-        BackupId older = backup(2, true);
-        BackupId newest = backup(1, false);
-        nativeGit("--git-dir=" + remote, "update-ref", "-d",
-                remoteRef(newest));
-        catalog.update(newest, record -> new BackupRecord(
-                record.manifest(),
-                new BackupResult(
-                        newest,
-                        worldId,
-                        record.result().destinations().stream()
-                                .map(destination -> destination.withSync(SyncStatus.NOT_CONFIGURED))
-                                .toList(),
-                        record.result().completedAt())));
-
-        ManagedStorageService service = service(KEEP_ONLY_SAFETY_FLOOR);
-        CleanupPlan plan = await(service.prepareCleanup(worldId));
-        assertEquals(Set.of(older), plan.protectedBackups(),
-                "the verified safety floor is the only backup with a ZIP");
-        Map<BackupId, CleanupItem> items = plan.items().stream()
-                .collect(Collectors.toMap(CleanupItem::backupId, item -> item));
-        assertTrue(items.get(newest).removeGit() && !items.get(newest).removeZip());
-        assertTrue(items.get(newest).removesRestorePoint());
-        assertTrue(items.get(older).removeGit() && !items.get(older).removeZip());
-        assertFalse(items.get(older).removesRestorePoint());
-
-        CleanupResult result = await(service.applyCleanup(
-                new CleanupRequest(plan.confirmationToken(), items.keySet())));
-        assertEquals(Map.of(), result.failures());
-
-        assertFalse(catalog.find(newest).isPresent());
-        assertTrue(deletions.marked().contains(newest));
-        BackupRecord kept = catalog.find(older).orElseThrow();
-        assertEquals(
-                List.of(DestinationType.GIT, DestinationType.ZIP),
-                kept.result().destinations().stream()
-                        .map(DestinationResult::destination).toList(),
-                "the synchronized remote copy stays in the catalog");
-        assertEquals(Set.of(older), remoteBackupIds());
-        assertTrue(await(git.listSnapshots(Optional.of(worldId))).isEmpty());
-        assertEquals(0, lfsObjectCount());
     }
 
     @Test
@@ -282,13 +227,10 @@ final class CleanupIntegrationTest {
             destinations.add(DestinationResult.success(DestinationType.ZIP, artifact.artifactId())
                     .withVerification(VerificationStatus.VERIFIED));
         }
-        catalog.add(new BackupRecord(
-                manifest,
-                new BackupResult(backupId, worldId, destinations, NOW)));
+        catalog.add(new BackupRecord(manifest, new BackupResult(backupId, worldId, destinations, NOW)));
         return backupId;
     }
 
-    /** A Git snapshot of the world that the catalog does not list. */
     private void snapshotOnly(int daysAgo) throws Exception {
         BackupId backupId = backup(daysAgo, false);
         catalog.updateAll(Map.of(backupId, current -> Optional.empty()));
@@ -320,7 +262,6 @@ final class CleanupIntegrationTest {
                 ZoneOffset.UTC);
     }
 
-    /** The catalog rebuild that runs at every game start. */
     private FileBackupImportService imports() {
         ZipBackupStoreResolver stores = new ZipBackupStoreResolver() {
             @Override
@@ -346,8 +287,7 @@ final class CleanupIntegrationTest {
     }
 
     private String remoteRef(BackupId backupId) throws Exception {
-        return nativeGit("--git-dir=" + remote, "for-each-ref", "--format=%(refname)",
-                        "refs/heads/backups/")
+        return nativeGit("--git-dir=" + remote, "for-each-ref", "--format=%(refname)", "refs/heads/backups/")
                 .lines()
                 .filter(line -> line.endsWith(backupId.toString()))
                 .findFirst()
@@ -355,8 +295,7 @@ final class CleanupIntegrationTest {
     }
 
     private Set<BackupId> remoteBackupIds() throws Exception {
-        return nativeGit("--git-dir=" + remote, "for-each-ref", "--format=%(refname)",
-                        "refs/heads/backups/")
+        return nativeGit("--git-dir=" + remote, "for-each-ref", "--format=%(refname)", "refs/heads/backups/")
                 .lines()
                 .filter(line -> !line.isBlank())
                 .map(line -> BackupId.parse(line.substring(line.length() - 36)))

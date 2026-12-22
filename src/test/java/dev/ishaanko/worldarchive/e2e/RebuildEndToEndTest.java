@@ -36,11 +36,9 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-/** The rebuild of the backup list at every start: a damaged list, a broken repository, and a backup running meanwhile. */
 class RebuildEndToEndTest {
     @TempDir
     Path root;
-
     private Engine engine;
 
     @AfterEach
@@ -75,11 +73,6 @@ class RebuildEndToEndTest {
         }
     }
 
-    /**
-     * One record of the backup list is damaged. The records that still read stay listed, among
-     * them a backup whose only copy is on the remote, and the rebuild asks the remote which of the
-     * copies it finds here are there, so the rebuilt record stays synced.
-     */
     @Test
     void aBackupListDamagedInOneRecordKeepsTheOthersAndTheSyncState() throws Exception {
         Path remote = Files.createDirectories(root.resolve("remote.git"));
@@ -123,11 +116,7 @@ class RebuildEndToEndTest {
         assertEquals(Set.of(DestinationType.GIT, DestinationType.ZIP), copies(healthyBackup));
     }
 
-    /**
-     * A stray archive the catalog does not list is read at every start, but the archives it lists
-     * are not opened: in a synced folder, opening one can download it. Reads are seen in the
-     * files' access times, so the test is skipped on a drive that does not record them.
-     */
+    // Reads show in access times, so the test is skipped on a drive that does not record them.
     @Test
     void aStrayArchiveOpensNoListedArchive() throws Exception {
         WorldArchiveConfig config = Engine.onlyDestination(DestinationType.ZIP);
@@ -161,7 +150,6 @@ class RebuildEndToEndTest {
         }
     }
 
-    /** Whether reading a file whose access time lies in the past moves that time. */
     private static boolean readsAreRecorded(Path probe) throws Exception {
         Files.writeString(probe, "probe");
         Files.setAttribute(probe, "lastAccessTime", FileTime.fromMillis(0));
@@ -169,7 +157,6 @@ class RebuildEndToEndTest {
         return !Files.getAttribute(probe, "lastAccessTime").equals(FileTime.fromMillis(0));
     }
 
-    /** The rebuild waits for the world, so the backup records its own result, sync status included. */
     @Test
     void aBackupThatFinishesDuringTheRebuildKeepsItsOwnRecord() throws Exception {
         Path remote = Files.createDirectories(root.resolve("slow.git"));
@@ -203,7 +190,6 @@ class RebuildEndToEndTest {
         assertEquals(SyncStatus.SYNCED, git.syncStatus());
     }
 
-    /** Gives the record of the backup a sync status that no version of WorldArchive writes. */
     private static void damage(Path catalog, BackupId backupId) throws Exception {
         JsonObject list = JsonParser.parseString(Files.readString(catalog)).getAsJsonObject();
         for (JsonElement record : list.getAsJsonArray("records")) {

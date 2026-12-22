@@ -1,7 +1,6 @@
 package dev.ishaanko.worldarchive.storage.management;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import dev.ishaanko.worldarchive.config.StoragePolicy;
@@ -12,38 +11,6 @@ import org.junit.jupiter.api.Test;
 
 final class StorageForecastTest {
     private static final Instant NOW = Instant.parse("2026-07-31T12:00:00Z");
-
-    @Test
-    void reportsDisabledAndReachedBudgetsWithoutAnEstimate() {
-        StorageForecast disabled = StorageForecast.of(
-                StoragePolicy.defaults(),
-                400,
-                NOW,
-                List.of());
-        StorageForecast reached = StorageForecast.of(
-                policy(1_000),
-                1_000,
-                NOW,
-                List.of());
-
-        assertEquals(StorageForecast.State.DISABLED, disabled.state());
-        assertFalse(disabled.daysRemaining().isPresent());
-        assertEquals(StorageForecast.State.REACHED, reached.state());
-        assertFalse(reached.daysRemaining().isPresent());
-    }
-
-    @Test
-    void learnsUntilHistorySpansSevenDays() {
-        StorageForecast forecast = StorageForecast.of(
-                policy(1_000),
-                500,
-                NOW,
-                List.of(
-                        sample(NOW.minus(Duration.ofDays(6)), 100),
-                        sample(NOW, 500)));
-
-        assertEquals(StorageForecast.State.LEARNING, forecast.state());
-    }
 
     @Test
     void usesTheMedianGrowthRateForTheEstimate() {

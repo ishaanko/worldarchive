@@ -339,7 +339,7 @@ public final class FileBackupImportService implements BackupImportService, AutoC
                 connections);
     }
 
-    static boolean connectableRemote(String remote) {
+    private static boolean connectableRemote(String remote) {
         try {
             RemoteUrlPolicy.validateConfiguredPlain(remote);
             return true;

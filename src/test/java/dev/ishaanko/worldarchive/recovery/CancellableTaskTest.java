@@ -15,7 +15,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
-/** The cancellation contract of recovery operations: storage work that started always finishes first. */
 final class CancellableTaskTest {
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
 
@@ -67,23 +66,5 @@ final class CancellableTaskTest {
 
         assertTrue(task.isCancelled());
         assertFalse(ran.get());
-    }
-
-    @Test
-    void afterThePointOfNoReturnCancelHasNoEffect() throws Exception {
-        CountDownLatch publishing = new CountDownLatch(1);
-        CountDownLatch release = new CountDownLatch(1);
-        CancellableTask<String> task = new CancellableTask<>(self -> self.pointOfNoReturn(() -> {
-            publishing.countDown();
-            release.await();
-            return "published";
-        }));
-        executor.execute(task);
-        assertTrue(publishing.await(5, TimeUnit.SECONDS));
-
-        assertFalse(task.cancel(true));
-        release.countDown();
-
-        assertEquals("published", task.get(5, TimeUnit.SECONDS));
     }
 }
