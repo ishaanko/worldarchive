@@ -5,10 +5,8 @@ import dev.ishaanko.worldarchive.model.OperationId;
 import dev.ishaanko.worldarchive.model.WorldId;
 import java.time.Instant;
 import java.util.List;
-import java.util.Objects;
 import java.util.Set;
 
-/** Short-lived, fingerprint-bound preview for an explicit cleanup confirmation. */
 public record CleanupPlan(
         OperationId confirmationToken,
         WorldId worldId,
@@ -21,21 +19,10 @@ public record CleanupPlan(
         boolean targetReachable,
         String fingerprint) {
     public CleanupPlan {
-        Objects.requireNonNull(confirmationToken, "confirmationToken");
-        Objects.requireNonNull(worldId, "worldId");
-        Objects.requireNonNull(expiresAt, "expiresAt");
-        if (currentBytes < 0 || targetBytes < 0) {
-            throw new IllegalArgumentException("Cleanup plan sizes must not be negative");
-        }
-        items = List.copyOf(Objects.requireNonNull(items, "items"));
-        protectedBackups = Set.copyOf(Objects.requireNonNull(protectedBackups, "protectedBackups"));
-        Objects.requireNonNull(verifiedSafetyFloor, "verifiedSafetyFloor");
+        items = List.copyOf(items);
+        protectedBackups = Set.copyOf(protectedBackups);
         if (!protectedBackups.contains(verifiedSafetyFloor)) {
             throw new IllegalArgumentException("Verified safety floor must be protected");
-        }
-        fingerprint = Objects.requireNonNull(fingerprint, "fingerprint");
-        if (fingerprint.isBlank()) {
-            throw new IllegalArgumentException("Cleanup fingerprint must not be blank");
         }
     }
 }

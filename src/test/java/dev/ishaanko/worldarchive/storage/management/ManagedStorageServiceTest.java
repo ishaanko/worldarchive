@@ -159,11 +159,11 @@ final class ManagedStorageServiceTest {
         Instant morning = Instant.parse("2026-07-31T13:00:00Z");
         Instant evening = Instant.parse("2026-08-01T02:00:00Z");
 
-        history.record(worldId, new StorageSample(eveningBefore, 10), newYork);
-        history.record(worldId, new StorageSample(morning, 20), newYork);
-        history.record(worldId, new StorageSample(evening, 30), newYork);
+        history.record(worldId, new StorageForecast.Sample(eveningBefore, 10), newYork);
+        history.record(worldId, new StorageForecast.Sample(morning, 20), newYork);
+        history.record(worldId, new StorageForecast.Sample(evening, 30), newYork);
 
-        assertEquals(List.of(new StorageSample(eveningBefore, 10), new StorageSample(evening, 30)),
+        assertEquals(List.of(new StorageForecast.Sample(eveningBefore, 10), new StorageForecast.Sample(evening, 30)),
                 history.load(worldId));
     }
 

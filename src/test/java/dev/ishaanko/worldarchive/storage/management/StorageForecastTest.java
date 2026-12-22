@@ -10,17 +10,17 @@ import java.time.Instant;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
-final class StorageForecastCalculatorTest {
+final class StorageForecastTest {
     private static final Instant NOW = Instant.parse("2026-07-31T12:00:00Z");
 
     @Test
     void reportsDisabledAndReachedBudgetsWithoutAnEstimate() {
-        StorageForecast disabled = StorageForecastCalculator.calculate(
+        StorageForecast disabled = StorageForecast.of(
                 StoragePolicy.defaults(),
                 400,
                 NOW,
                 List.of());
-        StorageForecast reached = StorageForecastCalculator.calculate(
+        StorageForecast reached = StorageForecast.of(
                 policy(1_000),
                 1_000,
                 NOW,
@@ -34,7 +34,7 @@ final class StorageForecastCalculatorTest {
 
     @Test
     void learnsUntilHistorySpansSevenDays() {
-        StorageForecast forecast = StorageForecastCalculator.calculate(
+        StorageForecast forecast = StorageForecast.of(
                 policy(1_000),
                 500,
                 NOW,
@@ -47,7 +47,7 @@ final class StorageForecastCalculatorTest {
 
     @Test
     void usesTheMedianGrowthRateForTheEstimate() {
-        StorageForecast forecast = StorageForecastCalculator.calculate(
+        StorageForecast forecast = StorageForecast.of(
                 policy(1_000),
                 700,
                 NOW,
@@ -62,7 +62,7 @@ final class StorageForecastCalculatorTest {
 
     @Test
     void reportsStableStorageWhenTheMedianDoesNotGrow() {
-        StorageForecast forecast = StorageForecastCalculator.calculate(
+        StorageForecast forecast = StorageForecast.of(
                 policy(1_000),
                 400,
                 NOW,
@@ -77,7 +77,7 @@ final class StorageForecastCalculatorTest {
 
     @Test
     void ignoresSamplesOutsideTheForecastWindow() {
-        StorageForecast forecast = StorageForecastCalculator.calculate(
+        StorageForecast forecast = StorageForecast.of(
                 policy(1_000),
                 400,
                 NOW,
@@ -94,7 +94,7 @@ final class StorageForecastCalculatorTest {
         return new StoragePolicy(budgetBytes, 7, 4, 12);
     }
 
-    private static StorageSample sample(Instant measuredAt, long bytes) {
-        return new StorageSample(measuredAt, bytes);
+    private static StorageForecast.Sample sample(Instant measuredAt, long bytes) {
+        return new StorageForecast.Sample(measuredAt, bytes);
     }
 }

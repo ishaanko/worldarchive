@@ -4,29 +4,31 @@ import dev.ishaanko.worldarchive.catalog.BackupCatalog;
 import dev.ishaanko.worldarchive.catalog.FileBackupDeletionRegistry;
 import dev.ishaanko.worldarchive.core.DeleteBackupRequest;
 import dev.ishaanko.worldarchive.core.WorldOperationGate;
+import dev.ishaanko.worldarchive.model.ArtifactOwnership;
 import dev.ishaanko.worldarchive.model.BackupId;
-import dev.ishaanko.worldarchive.model.BackupManifest;
 import dev.ishaanko.worldarchive.model.BackupOperation;
 import dev.ishaanko.worldarchive.model.BackupRecord;
 import dev.ishaanko.worldarchive.model.BackupResult;
 import dev.ishaanko.worldarchive.model.DestinationResult;
 import dev.ishaanko.worldarchive.model.DestinationStatus;
 import dev.ishaanko.worldarchive.model.DestinationType;
+import dev.ishaanko.worldarchive.model.ImportSourceId;
 import dev.ishaanko.worldarchive.model.OperationId;
 import dev.ishaanko.worldarchive.model.OperationPhase;
 import dev.ishaanko.worldarchive.model.ProgressListener;
 import dev.ishaanko.worldarchive.model.SafeText;
+import dev.ishaanko.worldarchive.model.SyncStatus;
 import dev.ishaanko.worldarchive.model.WorldId;
 import java.io.IOException;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.UnaryOperator;
@@ -34,15 +36,6 @@ import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/**
- * Deletes confirmed backups with every copy they have. The backups of one world are deleted
- * together inside that world's gate: one Git operation for their snapshots, their ZIP archives
- * one by one, and one catalog write. Each backup gets its own result. A backup whose listed copies
- * are no longer the ones the player confirmed is left alone; a copy that could not be deleted
- * stays listed, and a backup with no copy left leaves the catalog. Cancel stops the delete before
- * the next world; a world that started finishes, so the list matches the files unless the list
- * could not be saved, which the results of that world then say.
- */
 final class RecoveryDeleteOperation {
     private static final Logger LOGGER = LoggerFactory.getLogger("WorldArchive");
 
@@ -51,13 +44,9 @@ final class RecoveryDeleteOperation {
     private static final String CHANGED = "This backup changed after you confirmed the delete. Select Delete again.";
 
     private final BackupCatalog catalog;
-
     private final Map<DestinationType, RecoveryDestination> destinations;
-
     private final FileBackupDeletionRegistry deletions;
-
     private final WorldOperationGate operationGate;
-
     private final Clock clock;
 
     RecoveryDeleteOperation(
@@ -66,22 +55,15 @@ final class RecoveryDeleteOperation {
             FileBackupDeletionRegistry deletions,
             WorldOperationGate operationGate,
             Clock clock) {
-        this.catalog = Objects.requireNonNull(catalog, "catalog");
-        this.destinations = new EnumMap<>(destinations);
-        this.deletions = Objects.requireNonNull(deletions, "deletions");
-        this.operationGate = Objects.requireNonNull(operationGate, "operationGate");
-        this.clock = Objects.requireNonNull(clock, "clock");
+        this.catalog = catalog;
+        this.destinations = destinations;
+        this.deletions = deletions;
+        this.operationGate = operationGate;
+        this.clock = clock;
     }
 
-    /**
-     * Deletes the confirmed backups, world by world. A world whose backup list cannot be read, or
-     * whose backups cannot be marked deleted, fails its own backups with nothing deleted, and the
-     * next world still runs. Results come back in request order.
-     */
-    List<BackupResult> delete(
-            List<DeleteBackupRequest> requests,
-            ProgressListener listener,
-            CancellableTask<?> task) throws Exception {
+    List<BackupResult> delete(List<DeleteBackupRequest> requests, ProgressListener listener, CancellableTask<?> task)
+            throws Exception {
         task.checkpoint();
         if (requests.isEmpty()) {
             throw new BackupRecoveryException("Select at least one backup to delete");
@@ -89,10 +71,8 @@ final class RecoveryDeleteOperation {
         if (requests.stream().map(DeleteBackupRequest::backupId).distinct().count() != requests.size()) {
             throw new BackupRecoveryException("The same backup was selected twice");
         }
-        Map<WorldId, List<DeleteBackupRequest>> byWorld = new LinkedHashMap<>();
-        requests.forEach(request -> byWorld
-                .computeIfAbsent(request.worldId(), ignored -> new ArrayList<>())
-                .add(request));
+        Map<WorldId, List<DeleteBackupRequest>> byWorld = requests.stream().collect(
+                Collectors.groupingBy(DeleteBackupRequest::worldId, LinkedHashMap::new, Collectors.toList()));
         Progress progress = new Progress(listener, requests.size());
         Map<BackupId, BackupResult> results = new HashMap<>();
         for (Map.Entry<WorldId, List<DeleteBackupRequest>> world : byWorld.entrySet()) {
@@ -110,13 +90,12 @@ final class RecoveryDeleteOperation {
         return requests.stream().map(request -> results.get(request.backupId())).toList();
     }
 
-    /** Deletes one world's confirmed backups; a backup that changed since it was confirmed is left alone. */
     private Map<BackupId, BackupResult> deleteWorld(
             WorldId worldId,
             List<DeleteBackupRequest> confirmed,
             Progress progress,
             CancellableTask<?> task) throws Exception {
-        try (WorldOperationGate.Permit ignored = operationGate.enter(worldId)) {
+        try (WorldOperationGate.Permit _ = operationGate.enter(worldId)) {
             progress.report(worldId, OperationPhase.PREPARING, "Deleting " + confirmed.size() + " backups");
             Map<BackupId, BackupRecord> listed = new HashMap<>();
             catalog.list(worldId).forEach(record -> listed.put(record.manifest().backupId(), record));
@@ -126,7 +105,8 @@ final class RecoveryDeleteOperation {
                 BackupRecord record = listed.get(request.backupId());
                 if (record == null) {
                     results.put(request.backupId(), failed(request, GONE));
-                } else if (!DeleteConfirmation.of(request.copies()).matches(record)) {
+                } else if (!confirmedCopies(request.copies())
+                        .equals(confirmedCopies(record.result().destinations()))) {
                     results.put(request.backupId(), failed(request, CHANGED));
                 } else {
                     matched.add(record);
@@ -140,10 +120,7 @@ final class RecoveryDeleteOperation {
         }
     }
 
-    /**
-     * Marks the backups deleted before any file changes, deletes every copy, and then updates the
-     * catalog and the marks once each: a backup that keeps a copy stays listed and unmarked.
-     */
+    // Marked deleted before any file changes; a backup that keeps a copy stays listed and is unmarked.
     private Map<BackupId, BackupResult> deleteMatched(WorldId worldId, List<BackupRecord> records, Progress progress)
             throws IOException {
         List<BackupId> backupIds = records.stream().map(record -> record.manifest().backupId()).toList();
@@ -154,7 +131,8 @@ final class RecoveryDeleteOperation {
                     .filter(record -> RecoverySupport.copy(record, destination.type()).isPresent())
                     .toList();
             if (!holding.isEmpty()) {
-                progress.report(worldId, OperationPhase.WRITING, "Deleting " + label(destination.type()) + " copies");
+                String label = RecoverySupport.label(destination.type());
+                progress.report(worldId, OperationPhase.WRITING, "Deleting " + label + " copies");
                 outcomes.put(destination.type(), destination.delete(worldId, holding));
             }
         }
@@ -167,19 +145,18 @@ final class RecoveryDeleteOperation {
         }
         Map<BackupId, BackupResult> results = new LinkedHashMap<>();
         for (BackupRecord record : records) {
+            BackupId backupId = record.manifest().backupId();
             List<DestinationResult> attempts = RecoverySupport.copies(record).stream()
-                    .map(copy -> outcomes.get(copy.destination()).get(record.manifest().backupId()))
+                    .map(copy -> outcomes.get(copy.destination()).get(backupId))
                     .toList();
-            results.put(record.manifest().backupId(), result(record.manifest(), attempts));
+            Instant now = clock.instant();
+            Instant created = record.manifest().createdAt();
+            results.put(backupId, new BackupResult(backupId, worldId, attempts, now.isBefore(created) ? created : now));
         }
         return results;
     }
 
-    /**
-     * Removes the deleted copies from the catalog in one write, and each backup with no copy left.
-     * Returns the backups that stay listed. When the write fails, every backup stays listed, so
-     * each deleted copy is reported as failed with the reason.
-     */
+    // When the catalog cannot be saved, every backup stays listed, so each deleted copy is reported as failed.
     private Set<BackupId> unlist(
             List<BackupRecord> records,
             Map<DestinationType, Map<BackupId, DestinationResult>> outcomes) {
@@ -220,33 +197,37 @@ final class RecoveryDeleteOperation {
                 .toList());
     }
 
-    /** The result of a delete that did not start: each confirmed copy failed with the reason. */
     private BackupResult failed(DeleteBackupRequest request, String reason) {
-        return new BackupResult(request.backupId(), request.worldId(), DeleteConfirmation.of(request.copies())
-                .copyTypes().stream()
+        List<DestinationResult> failures = confirmedCopies(request.copies()).stream()
+                .map(ConfirmedCopy::type)
+                .distinct()
                 .sorted()
                 .map(type -> DestinationResult.failed(type, reason))
-                .toList(), clock.instant());
+                .toList();
+        return new BackupResult(request.backupId(), request.worldId(), failures, clock.instant());
     }
 
-    private BackupResult result(BackupManifest manifest, List<DestinationResult> attempts) {
-        Instant now = clock.instant();
-        return new BackupResult(manifest.backupId(), manifest.worldId(), attempts,
-                now.isBefore(manifest.createdAt()) ? manifest.createdAt() : now);
+    private static Set<ConfirmedCopy> confirmedCopies(Collection<DestinationResult> destinations) {
+        return destinations.stream()
+                .filter(DestinationResult::isDurable)
+                .map(result -> new ConfirmedCopy(result.destination(), result.artifactId().orElseThrow(),
+                        result.ownership(), result.importSourceId(), result.syncStatus()))
+                .collect(Collectors.toUnmodifiableSet());
     }
 
-    private static String label(DestinationType type) {
-        return type == DestinationType.ZIP ? "ZIP" : "Git";
+    // The prompt names a remote copy only for a synced backup, so a copy synced since is not the confirmed one.
+    private record ConfirmedCopy(
+            DestinationType type,
+            String artifactId,
+            ArtifactOwnership ownership,
+            Optional<ImportSourceId> importSourceId,
+            SyncStatus syncStatus) {
     }
 
-    /** Progress of one delete, counted in backups. */
     private static final class Progress {
         private final ProgressListener listener;
-
         private final OperationId operationId = OperationId.create();
-
         private final int total;
-
         private int finished;
 
         private Progress(ProgressListener listener, int total) {
@@ -255,8 +236,8 @@ final class RecoveryDeleteOperation {
         }
 
         private void report(WorldId worldId, OperationPhase phase, String message) {
-            RecoverySupport.report(listener, RecoverySupport.worldProgress(
-                    operationId, worldId, BackupOperation.DELETE, phase, finished, total, message));
+            RecoverySupport.report(listener, operationId, worldId, Optional.empty(), BackupOperation.DELETE, phase,
+                    finished, total, message);
         }
 
         private void finished(WorldId worldId, int backups) {

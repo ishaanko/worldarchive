@@ -23,7 +23,6 @@ import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletionException;
@@ -33,25 +32,15 @@ import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/**
- * Applies a confirmed {@link CleanupPlan}. Cleanup frees space on this computer only: it never
- * changes the world's remote, but asks it once whether each synchronized snapshot is still there
- * before the local copy goes. The catalog changes first, in one write; then the local Git
- * snapshots and ZIP archives go, and one more write lists again any copy that could not be
- * deleted. A backup that keeps a copy on the remote stays listed as a remote-only entry, and a
- * backup with no copy left leaves the catalog.
- */
+// Cleanup never changes the remote. The catalog changes first, in one write; then the local copies go, and one
+// more write lists again any copy that could not be deleted.
 final class CleanupExecutor {
     private static final Logger LOGGER = LoggerFactory.getLogger("WorldArchive");
 
     private final BackupCatalog catalog;
-
     private final FileBackupDeletionRegistry deletions;
-
     private final WorldGitSnapshotStore git;
-
     private final WorldOperationGate operationGate;
-
     private final StorageOverviewBuilder overviewBuilder;
 
     CleanupExecutor(
@@ -60,17 +49,17 @@ final class CleanupExecutor {
             WorldGitSnapshotStore git,
             WorldOperationGate operationGate,
             StorageOverviewBuilder overviewBuilder) {
-        this.catalog = Objects.requireNonNull(catalog, "catalog");
-        this.deletions = Objects.requireNonNull(deletions, "deletions");
-        this.git = Objects.requireNonNull(git, "git");
-        this.operationGate = Objects.requireNonNull(operationGate, "operationGate");
-        this.overviewBuilder = Objects.requireNonNull(overviewBuilder, "overviewBuilder");
+        this.catalog = catalog;
+        this.deletions = deletions;
+        this.git = git;
+        this.operationGate = operationGate;
+        this.overviewBuilder = overviewBuilder;
     }
 
     CleanupResult apply(CleanupPlan plan, CleanupRequest request) throws Exception {
         List<CleanupItem> selected = selection(plan, request);
         WorldId worldId = plan.worldId();
-        try (WorldOperationGate.Permit ignored = operationGate.enter(worldId)) {
+        try (WorldOperationGate.Permit _ = operationGate.enter(worldId)) {
             Snapshot before = overviewBuilder.snapshot(worldId);
             if (!before.fingerprint().equals(plan.fingerprint())) {
                 throw new IOException("Storage changed after the preview; review cleanup again");
@@ -94,11 +83,6 @@ final class CleanupExecutor {
         }
     }
 
-    /**
-     * The selected items, which must come from the plan. The protected backups whose local Git
-     * copies the plan groups together are selected all at once or not at all, so the space the
-     * preview promised is what the group frees.
-     */
     private static List<CleanupItem> selection(CleanupPlan plan, CleanupRequest request) throws IOException {
         Set<BackupId> planned = plan.items().stream().map(CleanupItem::backupId).collect(Collectors.toSet());
         if (!planned.containsAll(request.selectedBackups())) {
@@ -115,7 +99,6 @@ final class CleanupExecutor {
         return plan.items().stream().filter(item -> request.selectedBackups().contains(item.backupId())).toList();
     }
 
-    /** The newest verified backup must still verify before anything goes. */
     private void requireVerifiedSafetyFloor(Snapshot snapshot, BackupId safetyFloor) throws Exception {
         BackupRecord record = snapshot.record(safetyFloor).orElseThrow(() -> unverifiedFloor());
         ZipArchiveSize archive = snapshot.zipArchives().get(safetyFloor);
@@ -125,7 +108,6 @@ final class CleanupExecutor {
                     return;
                 }
             } catch (IOException unreadable) {
-                // The Git copy may still prove the backup below.
             }
         }
         if (snapshot.localGitSnapshots().containsKey(safetyFloor) && verified(record, DestinationType.GIT)
@@ -135,10 +117,7 @@ final class CleanupExecutor {
         throw unverifiedFloor();
     }
 
-    /**
-     * Keeps the items whose promised remote copy the remote still has, with one listing. An item
-     * whose remote copy is gone, or cannot be checked, fails with nothing of it deleted.
-     */
+    // An item whose promised remote copy is gone, or cannot be checked, loses nothing.
     private List<CleanupItem> withRemoteCopies(
             WorldId worldId,
             Snapshot snapshot,
@@ -175,7 +154,6 @@ final class CleanupExecutor {
         return confirmed;
     }
 
-    /** The catalog first, in one write; backups that leave it are marked deleted. */
     private void unlist(Snapshot snapshot, List<CleanupItem> items) throws IOException {
         Map<BackupId, UnaryOperator<Optional<BackupRecord>>> changes = new LinkedHashMap<>();
         items.forEach(item -> changes.put(item.backupId(), current -> current
@@ -188,10 +166,6 @@ final class CleanupExecutor {
                 .toList());
     }
 
-    /**
-     * The record without the copies that the item deletes, and without copies whose files were
-     * already gone; a Git copy that the remote still has stays listed.
-     */
     private static BackupRecord withoutCopies(Snapshot snapshot, BackupRecord record, CleanupItem item) {
         BackupId backupId = record.manifest().backupId();
         boolean zipOnDisk = snapshot.zipArchives().containsKey(backupId) && !item.removeZip();
@@ -207,11 +181,7 @@ final class CleanupExecutor {
                 backupId, record.manifest().worldId(), kept, record.result().completedAt()));
     }
 
-    /**
-     * Deletes each item's copies; returns, per backup, the kinds of copy that could not be deleted.
-     * A failed delete keeps its copy even when the file seems gone: a drive that is away cannot
-     * show that it is.
-     */
+    // A failed delete keeps its copy even when the file seems gone: a drive that is away cannot show that it is.
     private Map<BackupId, Set<DestinationType>> deleteCopies(
             WorldId worldId,
             Snapshot snapshot,
@@ -249,11 +219,7 @@ final class CleanupExecutor {
                 first + " " + second);
     }
 
-    /**
-     * Lists again, in one write, each copy that could not be deleted, and unmarks its backup. Each
-     * write is tried even when the other fails: an unmarked backup comes back with Find Stored
-     * Backups, and a listed one stays listed.
-     */
+    // Each write is tried even when the other fails.
     private void relist(Snapshot snapshot, Map<BackupId, Set<DestinationType>> kept, List<String> warnings) {
         if (kept.isEmpty()) {
             return;
@@ -276,7 +242,6 @@ final class CleanupExecutor {
         }
     }
 
-    /** Unmarks the backups that keep a copy; false when they stay marked, which the log then names. */
     private boolean unmark(Set<BackupId> backupIds) {
         try {
             deletions.unmark(backupIds);
@@ -288,7 +253,6 @@ final class CleanupExecutor {
         }
     }
 
-    /** The record as listed now, or none, with the given kinds of copy as they were listed before cleanup. */
     private static BackupRecord withCopiesOf(
             Optional<BackupRecord> current,
             BackupRecord previous,
@@ -303,7 +267,6 @@ final class CleanupExecutor {
                 previous.manifest().worldId(), List.copyOf(destinations.values()), previous.result().completedAt()));
     }
 
-    /** Frees the space of the deleted snapshots once; a failure is a warning, the backups are gone. */
     private void compact(WorldId worldId, List<String> warnings) {
         try {
             join(git.compactCurrentStorage(worldId));
@@ -313,7 +276,6 @@ final class CleanupExecutor {
         }
     }
 
-    /** The storage after cleanup: the ZIP sizes known before minus what went, and the repository measured again. */
     private long measureAfter(
             Snapshot before,
             List<CleanupItem> items,
@@ -335,13 +297,12 @@ final class CleanupExecutor {
         return Math.max(0, zipBytes) + gitBytes;
     }
 
-    /** True when the backup's own Git snapshot is on the remote, so its entry stays listed without a local copy. */
     private static boolean keepsRemoteCopy(Snapshot snapshot, BackupId backupId) {
-        return snapshot.record(backupId).filter(ManagedStorageSupport::synchronizedRemoteCopy).isPresent();
+        return snapshot.record(backupId).filter(Snapshot::synchronizedRemoteCopy).isPresent();
     }
 
     private static boolean verified(BackupRecord record, DestinationType type) {
-        return ManagedStorageSupport.destination(record, type)
+        return Snapshot.destination(record, type)
                 .filter(destination -> destination.verificationStatus() == VerificationStatus.VERIFIED)
                 .isPresent();
     }
@@ -351,7 +312,7 @@ final class CleanupExecutor {
                 + " Verify it, then review cleanup again.");
     }
 
-    /** Waits for Git work without being interruptible, so a started delete always reports its outcome. */
+    // Not interruptible, so a started delete always reports its outcome.
     private static <T> T join(CompletionStage<T> stage) throws Exception {
         try {
             return stage.toCompletableFuture().join();
