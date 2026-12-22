@@ -204,6 +204,26 @@ class CleanupEndToEndTest {
     }
 
     @Test
+    void cleanupDeletesNothingWhenTheNewestVerifiedBackupWasDamagedSinceThePreview() throws Exception {
+        TestWorld world = TestWorld.create(root.resolve("saves"), "Rotted");
+        engine = start(Engine.onlyDestination(
+                DestinationType.ZIP, Engine.world(world.id(), world.path(), Optional.empty(), TIGHT)));
+        List<BackupId> days = backupOnFourDays(world, Optional.empty());
+        CleanupPlan plan = await(engine.cleanup.prepareCleanup(world.id()));
+        Path newest = archiveOf(world, days.getLast());
+        byte[] damaged = Files.readAllBytes(newest);
+        damaged[damaged.length / 2] ^= 0x10;
+        Files.write(newest, damaged);
+
+        ExecutionException refused = assertThrows(ExecutionException.class, () -> await(engine.cleanup.applyCleanup(
+                new CleanupRequest(plan.confirmationToken(), Set.of(days.getFirst())))));
+
+        assertTrue(refused.getCause().getMessage().contains("nothing was deleted"), refused.toString());
+        assertEquals(Set.copyOf(days), backupIds(world));
+        assertEquals(4, zipArchives(world));
+    }
+
+    @Test
     void cleanupNeverLeavesARecordWhoseCopiesAreAllGone() throws Exception {
         TestWorld world = TestWorld.create(root.resolve("saves"), "Phantom");
         engine = start(Engine.defaultConfig(Engine.world(world.id(), world.path(), Optional.empty(), TIGHT)));
