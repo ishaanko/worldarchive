@@ -87,6 +87,7 @@ final class RecoveryHealthOperations {
             OperationId operationId = OperationId.create();
             report(listener, operationId, current, BackupOperation.SYNC, OperationPhase.PREPARING, 0, 1,
                     "Preparing Git synchronization");
+            task.checkpoint();
             DestinationResult synced = upload(current, local.get());
             BackupRecord updated = task.mandatoryCommit(() -> update(backupId, existing ->
                     existing.destination() == DestinationType.GIT && existing.isDurable() ? synced : existing));
