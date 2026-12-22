@@ -20,13 +20,8 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 
-/**
- * One world's storage use, limit and keep counts, the way into a cleanup that the player reviews, and, while Git backups
- * in the old format remain, the way into converting them.
- */
 final class StorageScreen extends ColumnScreen {
     private static final int CONVERSION_ROW_Y = 214;
-    // The shortest screen on which the convert row clears the status line above the bottom buttons.
     private static final int CONVERSION_ROW_SCREEN_HEIGHT = CONVERSION_ROW_Y + 20 + 48;
 
     private final BackupWorldContext world;
@@ -40,7 +35,6 @@ final class StorageScreen extends ColumnScreen {
     private String monthly = Integer.toString(StoragePolicy.DEFAULT_MONTHLY_COPIES);
     private boolean busy = true;
     private int oldGitBackups;
-    /** The fields differ from the saved policy, which is the one a cleanup would use. */
     private boolean edited;
 
     StorageScreen(Screen parent, BackupWorldContext world, BackupClientFacade facade) {
@@ -72,7 +66,6 @@ final class StorageScreen extends ColumnScreen {
         addActions(oldGitBackups > 0 && !conversionRow);
     }
 
-    // A screen too short for this row gets the button in the bottom row, with the line as its tooltip.
     private void addConversion() {
         int buttonWidth = 80;
         Component line = conversionLine();
@@ -184,7 +177,6 @@ final class StorageScreen extends ColumnScreen {
         addLine(status, y - 20, 16).setTooltip(Tooltip.create(status));
     }
 
-    // Only Esc waits: the Back button shown while loading stays usable.
     @Override
     public boolean shouldCloseOnEsc() {
         return !busy;
@@ -232,7 +224,6 @@ final class StorageScreen extends ColumnScreen {
         }, this::showFailure);
     }
 
-    // A prepared plan that is left unused expires by itself.
     private void review() {
         work(gray("screen.worldarchive.storage.preparing"));
         calls.start(() -> facade.prepareCleanup(world.worldId()), this::showPlan, this::showFailure);

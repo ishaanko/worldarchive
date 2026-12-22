@@ -16,7 +16,6 @@ import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 
-/** Adds the WorldArchive shortcut at the right end of the square-icon row on the title and pause screens. */
 public final class IconRowBackupIntegration {
     private static final int SIZE = 20;
     private static final Identifier SPRITE = Identifier.fromNamespaceAndPath("worldarchive", "world_backups");
@@ -24,7 +23,6 @@ public final class IconRowBackupIntegration {
     private IconRowBackupIntegration() {
     }
 
-    /** {@code openLiveWorld} opens the loaded world's backups over a screen and reports whether it did. */
     public static void register(BackupClientFacade facade, Predicate<Screen> openLiveWorld) {
         ScreenEvents.AFTER_INIT.register((minecraft, screen, width, height) -> {
             if (screen instanceof TitleScreen) {
@@ -42,7 +40,6 @@ public final class IconRowBackupIntegration {
     private static void install(Screen screen, int width, Runnable action) {
         List<Button> iconRow = iconRow(screen);
         if (iconRow.isEmpty()) {
-            // No icon row to join; stay out rather than guess a spot.
             return;
         }
         int size = Math.max(SIZE, iconRow.getFirst().getHeight());
@@ -57,11 +54,9 @@ public final class IconRowBackupIntegration {
         Button last = iconRow.getLast();
         int centerX = (iconRow.getFirst().getX() + last.getX() + last.getWidth()) / 2;
         layoutRow(screen, backups, centerX, width);
-        // Other mods may add or move icons after this hook ran; laying out every tick keeps the shortcut last.
         ScreenEvents.afterTick(screen).register(current -> layoutRow(current, backups, centerX, width));
     }
 
-    /** Puts the shortcut after the other icons on its row and recenters only that row. */
     private static void layoutRow(Screen screen, Button backups, int centerX, int screenWidth) {
         int y = backups.getY();
         List<Button> row = Stream.concat(
@@ -79,7 +74,6 @@ public final class IconRowBackupIntegration {
         }
     }
 
-    /** The row with the Friends button, or else the widest one; any mod's square button counts. */
     private static List<Button> iconRow(Screen screen) {
         return squareIcons(screen)
                 .collect(Collectors.groupingBy(Button::getY))

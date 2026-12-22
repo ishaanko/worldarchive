@@ -11,7 +11,6 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 
-/** A screen laid out in one centered column that returns to the screen it came from. */
 abstract class ColumnScreen extends Screen {
     static final int ROW_HEIGHT = 24;
 
@@ -69,14 +68,12 @@ abstract class ColumnScreen extends Screen {
         buttons.forEach(this::addRenderableWidget);
     }
 
-    /** A confirm button and Cancel, side by side. */
     final void addChoice(Component confirmLabel, Runnable confirm, int y) {
         int buttonWidth = Math.min(150, Math.max(80, (contentWidth() - 6) / 2));
         addButton(confirmLabel, width / 2 - buttonWidth - 3, y, buttonWidth, confirm);
         addButton(CommonComponents.GUI_CANCEL, width / 2 + 3, y, buttonWidth, this::onClose);
     }
 
-    /** Adds the requested page of rows from {@code top} down and returns the page that was shown. */
     final <T> Paging addPage(
             List<T> items, int requestedPage, int fitting, int top, int step, ObjIntConsumer<T> addRow) {
         Paging paging = Paging.of(items.size(), fitting, requestedPage);
@@ -98,7 +95,6 @@ abstract class ColumnScreen extends Screen {
         }
     }
 
-    /** False while leaving would abandon work that must finish. */
     boolean closable() {
         return true;
     }

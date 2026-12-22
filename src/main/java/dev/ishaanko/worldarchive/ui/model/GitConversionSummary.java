@@ -6,7 +6,6 @@ import dev.ishaanko.worldarchive.storage.git.GitConversion;
 import java.util.Comparator;
 import java.util.List;
 
-/** What the result screen of a conversion to the bucket format shows. */
 public record GitConversionSummary(
         BackupStatus status,
         int converted,
@@ -14,7 +13,6 @@ public record GitConversionSummary(
         String freed,
         List<Failure> shown,
         int more) {
-    // Three failures with their reasons fit the screen's seven rows beside the counts.
     public static final int MAXIMUM_SHOWN = 3;
     private static final int MAXIMUM_REASON_LENGTH = 120;
 

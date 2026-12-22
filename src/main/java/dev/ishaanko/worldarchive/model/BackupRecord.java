@@ -4,7 +4,6 @@ import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
 
-/** One catalog entry. */
 public record BackupRecord(BackupManifest manifest, BackupResult result) {
     public BackupRecord {
         if (!manifest.backupId().equals(result.backupId())) {

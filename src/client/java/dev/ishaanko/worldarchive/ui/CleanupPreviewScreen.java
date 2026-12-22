@@ -16,7 +16,6 @@ import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
 
-/** Lets the player choose which backups of a cleanup plan to delete. Nothing changes on this screen. */
 final class CleanupPreviewScreen extends ColumnScreen {
     private final BackupWorldContext world;
     private final BackupClientFacade facade;
@@ -76,7 +75,6 @@ final class CleanupPreviewScreen extends ColumnScreen {
         addButtonRow(height - 28, buttons);
     }
 
-    // The preview and the confirmation show the same text, so the player can match each row.
     static String row(CleanupPlan plan, CleanupItem item) {
         return BackupText.name(item.createdAt(), item.label())
                 + BackupText.SEPARATOR + action(plan, item)

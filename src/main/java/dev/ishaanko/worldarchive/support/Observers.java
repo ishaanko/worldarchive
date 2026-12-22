@@ -8,7 +8,6 @@ public final class Observers {
         try {
             observer.run();
         } catch (RuntimeException ignored) {
-            // An observer never changes the outcome of the work it is told about.
         }
     }
 }

@@ -3,14 +3,11 @@ package dev.ishaanko.worldarchive.ui.model;
 import dev.ishaanko.worldarchive.model.GameVersionStamp;
 import java.util.Optional;
 
-/** What the restore screen says about the Minecraft version a backup was made with. */
 public record GameVersionNotice(Level level, String message) {
     public enum Level {
         UNKNOWN,
         MATCHED,
-        /** Minecraft upgrades the restored copy when it opens. */
         UPGRADE,
-        /** The backup is newer than the running game; the copy may not open. */
         DOWNGRADE
     }
 

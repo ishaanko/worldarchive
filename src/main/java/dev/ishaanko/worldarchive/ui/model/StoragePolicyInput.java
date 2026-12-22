@@ -5,10 +5,6 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.Optional;
 
-/**
- * The Storage screen's text fields. The limit is in GiB with a dot or a comma as the decimal mark, and blank means no
- * limit.
- */
 public final class StoragePolicyInput {
     private static final BigDecimal GIBIBYTE = BigDecimal.valueOf(1_073_741_824L);
 

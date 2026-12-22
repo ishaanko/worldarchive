@@ -12,12 +12,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.function.UnaryOperator;
 
-/**
- * The persistent list of backups. Each change reads and writes it once with nothing in between, and it never deletes a
- * backup's files. Lists are newest first.
- */
+/** The persistent list of backups. It never deletes a backup's files. */
 public interface BackupCatalog {
-    /** Adds a finished backup, keeping listed copies it lacks. A different manifest for the same ID is refused. */
     void add(BackupRecord record) throws IOException;
 
     Optional<BackupRecord> find(BackupId backupId) throws IOException;
@@ -26,17 +22,11 @@ public interface BackupCatalog {
 
     List<BackupRecord> list(WorldId worldId) throws IOException;
 
-    /**
-     * Each change receives the listed record and returns the one to keep, or empty to have none. A record keeps its
-     * backup and world IDs. Returns what each ID has afterwards.
-     */
     Map<BackupId, Optional<BackupRecord>> updateAll(Map<BackupId, UnaryOperator<Optional<BackupRecord>>> changes)
             throws IOException;
 
-    /** True after a damaged file was set aside: a rebuild then asks each world's remote which copies are there. */
     boolean lostRecords();
 
-    /** Returns empty and changes nothing when the backup is not listed. */
     default Optional<BackupRecord> update(BackupId backupId, UnaryOperator<BackupRecord> update) throws IOException {
         return updateAll(Map.of(backupId, current -> current.map(update))).get(backupId);
     }

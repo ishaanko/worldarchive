@@ -5,7 +5,6 @@ import dev.ishaanko.worldarchive.support.PortablePath;
 import java.time.LocalDate;
 import java.util.Optional;
 
-/** The folder name of a restored world copy: one folder that Windows, macOS and Linux can create. */
 public final class RestoreName {
     private static final String UNSAFE_CHARACTERS = "<>:\"/\\|?*";
     private static final String SUFFIX = " - Restored ";
@@ -33,7 +32,6 @@ public final class RestoreName {
         }
     }
 
-    /** Names the backup's date so copies of different backups differ, and is never the original world's folder. */
     public static String suggest(String displayName, String originalFolder, LocalDate backupDate) {
         String dated = SUFFIX + backupDate;
         String world = replaceUnsafe(displayName);

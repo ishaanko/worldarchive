@@ -33,7 +33,6 @@ public record SyncBatch(List<BackupRow> rows) {
         return rows.stream().map(BackupRow::backupId).toList();
     }
 
-    /** One backup's progress event, measured over the whole batch; empty for a backup outside it. */
     public Optional<OperationProgress> inBatch(OperationProgress update, IntFunction<String> message) {
         int index = update.backupId().map(backupIds()::indexOf).orElse(-1);
         if (index < 0) {
@@ -92,7 +91,6 @@ public record SyncBatch(List<BackupRow> rows) {
     }
 
     public record Summary(int uploaded, int total, List<Failure> failures) {
-        // Three names with the end of each reason fit the screen's seven rows.
         public static final int MAXIMUM_SHOWN = 3;
 
         public BackupStatus status() {

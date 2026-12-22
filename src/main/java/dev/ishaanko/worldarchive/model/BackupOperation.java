@@ -6,6 +6,5 @@ public enum BackupOperation {
     SYNC,
     DELETE,
     RESTORE,
-    /** Rewrites a world's old Git backups in the bucket format. */
     CONVERT
 }

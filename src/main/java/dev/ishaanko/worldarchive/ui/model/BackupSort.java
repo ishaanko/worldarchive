@@ -4,7 +4,6 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 
-/** The browser's sort orders, and the filter box that goes with them. */
 public enum BackupSort {
     NEWEST("screen.worldarchive.browser.sort.newest", Order.NEWEST_FIRST),
     OLDEST("screen.worldarchive.browser.sort.oldest", Comparator.comparing(BackupRow::createdAt)),
@@ -28,10 +27,6 @@ public enum BackupSort {
         return key;
     }
 
-    /**
-     * The rows whose label contains the text, whose trigger reads like it (such as {@code world exit}) or whose ID
-     * starts with it, in this order. Case and surrounding spaces do not count.
-     */
     public List<BackupRow> apply(List<BackupRow> rows, String filter) {
         String text = filter.strip().toLowerCase(Locale.ROOT);
         return rows.stream()

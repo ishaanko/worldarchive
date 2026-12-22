@@ -9,7 +9,6 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.network.chat.Component;
 
-/** Asks for an optional label before a manual backup. Enter in the label box creates it. */
 final class BackupCreateScreen extends ColumnScreen {
     private final Consumer<Optional<String>> confirmed;
     private String label = "";

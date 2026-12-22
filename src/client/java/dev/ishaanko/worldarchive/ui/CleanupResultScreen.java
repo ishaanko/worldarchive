@@ -14,7 +14,6 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 
-/** What a cleanup did: the space it freed, what it could not delete and why, or why it failed as a whole. */
 final class CleanupResultScreen extends ColumnScreen {
     private static final int MAXIMUM_NAMED = 5;
     private static final int REASON_LIMIT = 160;

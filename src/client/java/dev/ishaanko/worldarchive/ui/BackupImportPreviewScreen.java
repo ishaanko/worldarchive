@@ -19,10 +19,6 @@ import net.minecraft.network.chat.Component;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/**
- * Lets the player choose which found backups to import. The import runs from the preview that the service pinned, so it
- * imports exactly what this screen showed; leaving without importing discards it.
- */
 public final class BackupImportPreviewScreen extends ColumnScreen {
     private static final Logger LOGGER = LoggerFactory.getLogger("WorldArchive");
 
@@ -37,7 +33,6 @@ public final class BackupImportPreviewScreen extends ColumnScreen {
     private enum State {
         CHOOSING,
         IMPORTING,
-        /** The preview is used up. */
         FINISHED
     }
 

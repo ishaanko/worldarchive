@@ -12,7 +12,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 
-/** The WorldArchive buttons on a vanilla world screen, which act on the world picked there. Render thread only. */
+/** Render thread only. */
 abstract class WorldScreenButtons<S extends Screen> {
     protected final Minecraft minecraft;
     protected final S screen;
@@ -20,7 +20,6 @@ abstract class WorldScreenButtons<S extends Screen> {
     private final String noWorldKey;
     private final ScreenCalls calls;
     private boolean layoutPending;
-    /** The picked world's identity; null until it is resolved. */
     protected BackupWorldContext world;
 
     WorldScreenButtons(Minecraft minecraft, S screen, BackupClientFacade facade, String noWorldKey) {
@@ -77,7 +76,6 @@ abstract class WorldScreenButtons<S extends Screen> {
     void tick() {
     }
 
-    /** Resolves the picked world's identity; the answer for an earlier pick is dropped. */
     final void pick(Optional<BackupWorldSelection> selection) {
         world = null;
         calls.dropPending();

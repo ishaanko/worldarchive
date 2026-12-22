@@ -5,7 +5,6 @@ import net.minecraft.client.gui.components.MultiLineTextWidget;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 
-/** Asks once before an action; the action runs at most once. */
 final class BackupConfirmationScreen extends ColumnScreen {
     private final Component prompt;
     private final Component confirmLabel;

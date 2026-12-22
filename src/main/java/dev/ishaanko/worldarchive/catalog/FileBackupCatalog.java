@@ -39,11 +39,7 @@ import java.util.function.UnaryOperator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/**
- * The catalog in one JSON file. Reads take no lock, because every change publishes a whole new file by atomic rename. A
- * damaged file is moved aside and the records that still read are kept; a file of a newer schema is refused, so nothing
- * it holds is dropped.
- */
+// Reads take no lock: every change publishes a whole new file by atomic rename.
 public final class FileBackupCatalog implements BackupCatalog {
     public static final int CURRENT_SCHEMA_VERSION = 3;
     // 0.1.0 wrote schema 2; schema 3 added imported artifacts.
@@ -143,7 +139,6 @@ public final class FileBackupCatalog implements BackupCatalog {
         return added.withDestinations(destinations.values(), added.result().completedAt());
     }
 
-    /** The backup's own outcome of a copy, keeping the upload and the check that the listed copy already has. */
     private static DestinationResult finished(DestinationResult listed, DestinationResult own) {
         if (!listed.isDurable() || !own.isDurable()) {
             return own;
@@ -199,7 +194,6 @@ public final class FileBackupCatalog implements BackupCatalog {
         return salvaged;
     }
 
-    // A record that does not decode is skipped; damage to the JSON itself ends the reading.
     private static Map<BackupId, BackupRecord> salvage(String json) {
         Map<BackupId, BackupRecord> records = new LinkedHashMap<>();
         try (JsonReader reader = new JsonReader(new StringReader(json))) {
@@ -217,7 +211,6 @@ public final class FileBackupCatalog implements BackupCatalog {
                 }
             }
         } catch (IOException | RuntimeException damaged) {
-            // The rest of the file cannot be read; what was read before the damage is kept.
         }
         return records;
     }
@@ -233,7 +226,6 @@ public final class FileBackupCatalog implements BackupCatalog {
                     records.putIfAbsent(record.manifest().backupId(), record);
                 }
             } catch (DamagedFiles.Damaged | RuntimeException unreadable) {
-                // This record is lost; the next one may still read.
             }
         }
         reader.endArray();

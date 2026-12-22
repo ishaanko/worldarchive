@@ -8,10 +8,6 @@ import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.StreamSupport;
 
-/**
- * Relative {@code /}-separated paths that every backup format can store and that Windows, macOS and Linux can all
- * restore. Every rejection is an {@link IllegalArgumentException} that names the path.
- */
 public final class PortablePath {
     public static final int MAXIMUM_PATH_BYTES = 4_096;
     public static final int MAXIMUM_SEGMENT_BYTES = 255;
@@ -47,7 +43,6 @@ public final class PortablePath {
         return path;
     }
 
-    /** A ZIP directory entry such as {@code region/}; returns it without the slash. */
     public static String validateDirectoryEntry(String entry) {
         if (!entry.endsWith("/")) {
             throw rejected(entry, "is a directory entry without a trailing slash");
@@ -61,7 +56,6 @@ public final class PortablePath {
                 .collect(Collectors.joining("/")));
     }
 
-    /** Equal for two paths that collide on a file system that ignores case or Unicode normalization. */
     public static String collisionKey(String path) {
         return Normalizer.normalize(validate(path), Normalizer.Form.NFC).toLowerCase(Locale.ROOT);
     }

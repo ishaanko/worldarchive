@@ -7,7 +7,6 @@ import java.time.format.FormatStyle;
 import java.util.Locale;
 import java.util.Optional;
 
-/** Names a backup and formats sizes the same way on every screen. */
 public final class BackupText {
     public static final String SEPARATOR = " · ";
     private static final DateTimeFormatter DATE_TIME = DateTimeFormatter

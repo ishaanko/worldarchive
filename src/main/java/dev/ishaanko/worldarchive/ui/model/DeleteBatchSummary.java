@@ -12,10 +12,7 @@ import java.util.Map;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
-/**
- * What a delete of one or more backups did, naming them as the browser does. A backup counts as deleted only when no
- * copy of it is left, because until then it stays listed.
- */
+// A backup counts as deleted only when no copy of it is left, because until then it stays listed.
 public record DeleteBatchSummary(
         BackupStatus status,
         String headline,
@@ -23,7 +20,6 @@ public record DeleteBatchSummary(
     private static final int MAXIMUM_DETAIL_LINES = 6;
     private static final int MAXIMUM_REASON_LENGTH = 160;
 
-    /** {@code rows} are the browser rows that were confirmed. */
     public static DeleteBatchSummary from(List<BackupResult> results, List<BackupRow> rows) {
         Map<BackupId, BackupRow> confirmed = rows.stream()
                 .collect(Collectors.toMap(BackupRow::backupId, Function.identity(), (first, second) -> first));
@@ -65,7 +61,6 @@ public record DeleteBatchSummary(
                 details);
     }
 
-    // A copy the delete kept: it failed, or its remote deletion still waits.
     private static boolean leftBehind(DestinationResult destination) {
         return destination.status() == DestinationStatus.FAILED
                 || destination.status() == DestinationStatus.PENDING_SYNC;

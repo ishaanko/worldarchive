@@ -7,11 +7,7 @@ import java.util.HashSet;
 import java.util.Set;
 import java.util.stream.Collectors;
 
-/**
- * The backups kept selected on the cleanup preview; all start selected. Protected backups give up their local Git copies
- * as one group, because the space only comes back once none of them keeps the shared history. Cleanup refuses a
- * selection that splits the group.
- */
+// Protected backups give up their local Git copies as one group: cleanup refuses a selection that splits it.
 public final class CleanupSelection {
     private final CleanupPlan plan;
     private final Set<BackupId> protectedGitGroup;
@@ -20,7 +16,6 @@ public final class CleanupSelection {
     public enum Coverage {
         REACHES_TARGET,
         SELECT_MORE,
-        /** Even every item would not reach the limit; the rest is protected. */
         REST_PROTECTED
     }
 

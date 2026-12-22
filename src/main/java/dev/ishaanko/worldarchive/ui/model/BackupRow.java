@@ -13,7 +13,6 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
 
-/** One backup as the browser shows it; a delete request names {@code copies}, so it deletes only what was shown. */
 public record BackupRow(
         BackupId backupId,
         Instant createdAt,
@@ -34,7 +33,6 @@ public record BackupRow(
                 manifest.gameVersion());
     }
 
-    /** True when the destination holds a copy that can be restored. */
     public boolean stored(DestinationType destination) {
         return copies.stream().anyMatch(copy -> copy.destination() == destination && copy.isDurable());
     }
@@ -43,7 +41,6 @@ public record BackupRow(
         return copies.stream().anyMatch(DestinationResult::isDurable);
     }
 
-    /** NOT_CONFIGURED when Git wrote nothing. */
     public SyncStatus gitSync() {
         return copies.stream()
                 .filter(copy -> copy.destination() == DestinationType.GIT)

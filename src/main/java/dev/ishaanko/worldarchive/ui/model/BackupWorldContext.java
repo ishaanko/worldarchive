@@ -4,10 +4,7 @@ import dev.ishaanko.worldarchive.model.SafeText;
 import dev.ishaanko.worldarchive.model.WorldId;
 import java.nio.file.Path;
 
-/**
- * A world whose backups the screens show. {@code worldDirectory} has any link above or at it resolved, because the
- * settings and the capture key the world by it; {@code storageName} keeps the name the game lists, even for a link.
- */
+// worldDirectory has links resolved, as settings and capture key the world; storageName is the listed name.
 public record BackupWorldContext(
         WorldId worldId,
         Path worldDirectory,

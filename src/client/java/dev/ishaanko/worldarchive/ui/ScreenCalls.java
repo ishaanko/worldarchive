@@ -7,11 +7,7 @@ import java.util.function.Supplier;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
 
-/**
- * Hands each facade outcome to the screen on the render thread, and drops it when the screen is no longer showing or
- * {@link #dropPending} was called meanwhile. A dropped result goes to the release action, so a held plan or preview can
- * be given back. An outcome never arrives before {@code start} returns.
- */
+// An outcome whose screen is gone goes to release, so a held plan or preview is given back.
 final class ScreenCalls {
     private final Screen screen;
     /** Render thread only. */

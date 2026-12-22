@@ -15,10 +15,6 @@ import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Predicate;
 
-/**
- * Strict readers for Gson objects: a field of the wrong type is an error, never a default. An absent or null field is
- * empty. Each store passes the factory of its own exception; the cause may be null.
- */
 public final class JsonFields<E extends Exception> {
     private final BiFunction<String, Throwable, ? extends E> errors;
 
@@ -119,7 +115,6 @@ public final class JsonFields<E extends Exception> {
         }
     }
 
-    /** A number that is exactly a {@code long}: no fraction and no overflow. */
     private Optional<BigDecimal> integer(JsonObject object, String name) throws E {
         Optional<String> number = optional(object, name, "an integer",
                 element -> element.isJsonPrimitive() && element.getAsJsonPrimitive().isNumber(),

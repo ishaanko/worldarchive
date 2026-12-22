@@ -25,7 +25,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import net.minecraft.client.gui.screens.Screen;
 
-/** What the screens ask of the runtime. Every call returns at once; a backup problem arrives as a failed stage. */
 public interface BackupClientFacade {
     BackupService backupService();
 
@@ -33,10 +32,8 @@ public interface BackupClientFacade {
 
     CompletionStage<List<BackupWorldEntry>> backupWorlds();
 
-    /** Fails with the reason when WorldArchive does not back the world up. */
     CompletionStage<BackupWorldContext> resolveWorld(BackupWorldSelection selection);
 
-    // Screens never capture a live world themselves. Cancelling stops the backup and removes its partial files.
     CompletionStage<BackupResult> createManualBackup(
             BackupWorldContext world, Optional<String> label, ProgressListener progressListener);
 
@@ -54,14 +51,12 @@ public interface BackupClientFacade {
 
     CompletionStage<Integer> oldFormatGitBackups(WorldId worldId);
 
-    /** Cancelling stops between backups; the ones converted until then stay converted. */
     CompletionStage<GitConversion> convertGitBackups(WorldId worldId, ProgressListener progressListener);
 
     CompletionStage<Void> openManagedFolder(BackupWorldContext world, Optional<BackupId> selectedBackup);
 
     void openSettings(Screen returnTo);
 
-    /** Cancelling the result only ignores the choice. */
     CompletableFuture<FolderSelectionResult> pickFolder(String title);
 
     Optional<GameVersionStamp> runningGameVersion();

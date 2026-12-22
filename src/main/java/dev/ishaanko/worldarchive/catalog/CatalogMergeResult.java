@@ -8,7 +8,6 @@ import java.util.EnumMap;
 import java.util.Map;
 import java.util.Optional;
 
-/** A merge only adds a missing backup or a missing copy; a discovered record that disagrees is a conflict. */
 public record CatalogMergeResult(CatalogMergeStatus status, BackupRecord record) {
     public static CatalogMergeResult merge(Optional<BackupRecord> existing, BackupRecord discovered) {
         if (existing.isEmpty()) {

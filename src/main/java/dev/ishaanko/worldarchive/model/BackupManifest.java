@@ -6,7 +6,6 @@ import java.time.ZoneOffset;
 import java.util.Optional;
 import java.util.regex.Pattern;
 
-/** The portable description of what a backup captured. */
 public record BackupManifest(
         int formatVersion,
         BackupId backupId,

@@ -16,7 +16,6 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 
-/** Lists every backup a cleanup will delete; it deletes only after the player checks that they reviewed them. */
 final class CleanupConfirmationScreen extends ColumnScreen {
     private final Screen returnTo;
     private final BackupWorldContext world;

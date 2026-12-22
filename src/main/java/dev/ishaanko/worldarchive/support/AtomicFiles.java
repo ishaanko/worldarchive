@@ -16,7 +16,6 @@ import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.UUID;
 
-/** Bounded reads and atomic writes of small UTF-8 metadata files. */
 public final class AtomicFiles {
     private static final int MAXIMUM_METADATA_BYTES = 64 * 1_024 * 1_024;
     // Windows refuses a replace while an antivirus or sync client holds the target open.
@@ -55,7 +54,6 @@ public final class AtomicFiles {
         writeUtf8(target, content, MAXIMUM_METADATA_BYTES);
     }
 
-    /** A failed write or replace leaves the previous file as it was. */
     public static void writeUtf8(Path target, String content, int maximumBytes) throws IOException {
         Path file = target.toAbsolutePath().normalize();
         byte[] encoded = content.getBytes(StandardCharsets.UTF_8);
@@ -108,12 +106,11 @@ public final class AtomicFiles {
         }
     }
 
-    /** Best effort: Windows cannot open a directory as a channel, and the rename already succeeded. */
+    // Best effort: Windows cannot open a directory as a channel, and the rename already succeeded.
     public static void flushDirectory(Path directory) {
         try (FileChannel channel = FileChannel.open(directory, StandardOpenOption.READ)) {
             channel.force(true);
         } catch (IOException | UnsupportedOperationException ignored) {
-            // Nothing to do where the platform cannot sync a directory.
         }
     }
 }

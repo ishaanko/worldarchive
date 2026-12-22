@@ -16,14 +16,12 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
 
-/** The worlds that have backups, including archived ones whose save is gone. */
 public final class BackupWorldsScreen extends ColumnScreen {
     private static final int MAXIMUM_FOOTER_BUTTON_WIDTH = 82;
 
     private final BackupClientFacade facade;
     private final ScreenCalls loads = new ScreenCalls(this);
     private final ScreenCalls notices = new ScreenCalls(this);
-    /** A claim scans the world's storage, so each world is claimed once, not on every return to this screen. */
     private final Set<WorldId> claimed = new HashSet<>();
     private final Set<WorldId> storageReviews = new HashSet<>();
     private List<BackupWorldEntry> worlds = List.of();
@@ -43,7 +41,6 @@ public final class BackupWorldsScreen extends ColumnScreen {
         loading = true;
         loads.dropPending();
         loads.start(facade::backupWorlds, this::showWorlds, failure -> {
-            // Unreadable settings, for one, say why and that Settings can fix or reset them.
             loading = false;
             worlds = List.of();
             status = FailureMessages.status(failure);
@@ -74,7 +71,6 @@ public final class BackupWorldsScreen extends ColumnScreen {
         for (BackupWorldEntry entry : worlds) {
             WorldId worldId = entry.context().worldId();
             if (claimed.add(worldId)) {
-                // A notice that arrives while another screen is open is kept for the next showing.
                 notices.start(
                         () -> facade.claimStorageReviewNotice(worldId),
                         recommended -> {

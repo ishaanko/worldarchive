@@ -23,10 +23,6 @@ import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
 
-/**
- * Asks for the folder name of the new world copy and whether to play it. A restore never replaces the world the backup
- * came from.
- */
 final class BackupRestoreScreen extends ColumnScreen {
     private final Screen selectWorldParent;
     private final BackupWorldContext world;
@@ -121,7 +117,6 @@ final class BackupRestoreScreen extends ColumnScreen {
         MutableComponent prompt = Component.translatable(
                 "screen.worldarchive.restore.prompt", BackupRowText.title(row), restoredName);
         if (minecraft.level != null || minecraft.hasSingleplayerServer()) {
-            // The runtime leaves the running world before it shows or opens the restored copy.
             prompt.append("\n").append(Component.translatable("screen.worldarchive.restore.leaves_world"));
         }
         show(new BackupConfirmationScreen(

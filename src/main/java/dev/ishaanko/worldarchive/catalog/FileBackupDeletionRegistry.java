@@ -12,10 +12,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
 
-/**
- * The IDs of the backups the player deleted, so a rebuild never lists one again, even when a crash left a file of it. A
- * delete marks its backups before it touches their files and unmarks the ones that stay listed.
- */
+// A delete marks its backups before it touches their files, so a rebuild never lists one again.
 public final class FileBackupDeletionRegistry {
     private static final String HEADER_PREFIX = "worldarchive-deleted-backups-v";
     private static final String HEADER = HEADER_PREFIX + "1";

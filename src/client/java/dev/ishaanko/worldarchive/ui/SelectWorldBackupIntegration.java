@@ -15,7 +15,6 @@ import net.minecraft.client.gui.screens.worldselection.SelectWorldScreen;
 import net.minecraft.client.gui.screens.worldselection.WorldSelectionList;
 import net.minecraft.network.chat.Component;
 
-/** Adds a Backups button to vanilla's Select World screen and records the selected world for Edit World. */
 public final class SelectWorldBackupIntegration {
     private static volatile BackupWorldSelection lastSelection;
 
@@ -42,7 +41,6 @@ public final class SelectWorldBackupIntegration {
             super(minecraft, screen, facade, "screen.worldarchive.select_world.no_world");
         }
 
-        // The button of an earlier init is removed before the new one is added.
         @Override
         void install(int width, int height) {
             if (backups != null) {
@@ -102,7 +100,6 @@ public final class SelectWorldBackupIntegration {
             backups.setTooltip(Tooltip.create(reason));
         }
 
-        /** Puts the button into vanilla's bottom row, before its last button, at equal widths. */
         @Override
         void layout() {
             List<Button> vanilla = Screens.getWidgets(screen).stream()

@@ -14,7 +14,6 @@ import net.minecraft.network.chat.Component;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/** Where an import starts: each source finds backups and opens a preview; nothing is imported before that. */
 public final class BackupImportScreen extends ColumnScreen {
     private static final Logger LOGGER = LoggerFactory.getLogger("WorldArchive");
 
@@ -24,7 +23,6 @@ public final class BackupImportScreen extends ColumnScreen {
     private String remote = "";
     private Component status = defaultStatus();
     private boolean busy;
-    /** The open folder picker; cancelling it only ignores its answer. */
     private CompletableFuture<FolderSelectionResult> picker;
 
     public BackupImportScreen(Screen parent, BackupClientFacade facade) {

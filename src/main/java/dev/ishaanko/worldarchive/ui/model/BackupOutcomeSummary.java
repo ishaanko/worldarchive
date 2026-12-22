@@ -12,7 +12,6 @@ import dev.ishaanko.worldarchive.model.VerificationStatus;
 import java.util.List;
 import java.util.function.Function;
 
-/** What a create, sync or verify of one backup did: a headline and one line per copy that it touched. */
 public record BackupOutcomeSummary(
         BackupStatus status,
         String headline,

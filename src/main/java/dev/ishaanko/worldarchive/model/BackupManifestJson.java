@@ -30,7 +30,6 @@ public final class BackupManifestJson {
         });
     }
 
-    /** A missing or mistyped field throws E; a value the model rejects throws IllegalArgumentException. */
     public static <E extends Exception> BackupManifest read(JsonObject source, JsonFields<E> fields) throws E {
         Optional<JsonObject> version = fields.optionalObject(source, "gameVersion");
         Optional<GameVersionStamp> gameVersion = Optional.empty();

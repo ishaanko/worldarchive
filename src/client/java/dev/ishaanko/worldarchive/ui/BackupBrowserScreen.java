@@ -30,10 +30,7 @@ import net.minecraft.client.input.InputWithModifiers;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 
-/**
- * The backups of one world, with a filter, a sort order and pages. Actions and the selected count cover only the
- * selected backups that match the filter: a backup the filter hides is never acted on.
- */
+/** Actions cover only the selected backups that match the filter: a hidden backup is never acted on. */
 public final class BackupBrowserScreen extends ColumnScreen {
     private static final int BACKUP_ROW_HEIGHT = 38;
     private static final int BACKUP_ROW_STEP = BACKUP_ROW_HEIGHT + 2;
@@ -50,9 +47,7 @@ public final class BackupBrowserScreen extends ColumnScreen {
     private final ScreenCalls polls = new ScreenCalls(this);
     private final BackupSelection selection = new BackupSelection();
     private List<BackupRow> rows = List.of();
-    /** The rows that match the filter, in sort order. */
     private List<BackupRow> matching = List.of();
-    /** The backups on the current page, for Shift click ranges. */
     private List<BackupId> page = List.of();
     private BackupBrowserCapabilities capabilities =
             new BackupBrowserCapabilities(false, true, Optional.empty(), false, false, Optional.empty());
@@ -80,7 +75,6 @@ public final class BackupBrowserScreen extends ColumnScreen {
         reload();
     }
 
-    /** Polls once a second; a backup of this world that finished meanwhile, as at world exit, reloads the list. */
     @Override
     public void tick() {
         super.tick();
@@ -236,7 +230,6 @@ public final class BackupBrowserScreen extends ColumnScreen {
         return button;
     }
 
-    // The selection keeps the browser's order, so a delete prompt lists the backups as the browser does.
     private void run(BackupAction action) {
         List<BackupRow> selected = selection.rows(matching);
         Runnable run = switch (action) {
@@ -358,7 +351,6 @@ public final class BackupBrowserScreen extends ColumnScreen {
         });
     }
 
-    // Rows are built on the thread that loaded the records, off the render thread.
     private CompletionStage<BrowserLoad> load() {
         return service.listBackups(Optional.of(world.worldId()))
                 .thenApply(records -> records.stream().map(BackupRow::from).toList())
@@ -375,7 +367,6 @@ public final class BackupBrowserScreen extends ColumnScreen {
         refresh();
     }
 
-    /** Lays the screen out again; a focused filter box keeps its focus and cursor. */
     private void refresh() {
         if (width == 0 || height == 0) {
             return;
@@ -394,7 +385,6 @@ public final class BackupBrowserScreen extends ColumnScreen {
         return Component.translatable("screen.worldarchive.browser.loading").withStyle(ChatFormatting.GRAY);
     }
 
-    /** The rows below the list keep their distance from the bottom edge, down to a minimum on a short screen. */
     private record Layout(int paginationY, int warningY, int statusY, int primaryActionsY, int secondaryActionsY) {
         private static Layout of(int height, boolean warning) {
             return new Layout(

@@ -11,7 +11,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.locks.ReentrantLock;
 
-/** Serializes read-modify-write access to one file across threads and processes. */
 public final class LockedFile {
     // An OS file lock is held per process, so threads of this JVM need their own lock per path.
     private static final ConcurrentMap<Path, ReentrantLock> JVM_LOCKS = new ConcurrentHashMap<>();

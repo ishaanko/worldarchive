@@ -10,7 +10,6 @@ import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.StringWidget;
 import net.minecraft.network.chat.Component;
 
-/** Widget factories shared with the settings screens. */
 public final class Widgets {
     static final int GAP = 4;
 
@@ -29,7 +28,6 @@ public final class Widgets {
         return Button.builder(label, _ -> onPress.run()).build();
     }
 
-    /** Places the widgets left to right at equal widths across {@code width}. */
     static void row(int x, int y, int width, List<? extends AbstractWidget> widgets) {
         int each = Math.max(1, (width - GAP * (widgets.size() - 1)) / widgets.size());
         int left = x;
@@ -39,7 +37,6 @@ public final class Widgets {
         }
     }
 
-    /** Previous and Next. */
     static List<Button> pageButtons(Paging paging, IntConsumer showPage) {
         Button previous = button(Component.translatable("screen.worldarchive.page.previous"),
                 () -> showPage.accept(paging.pageIndex() - 1));

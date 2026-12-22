@@ -3,7 +3,6 @@ package dev.ishaanko.worldarchive.ui.model;
 import java.util.List;
 
 public record Paging(int pageIndex, int pageCount, int pageSize) {
-    /** The requested page, moved to the last page when it is past the end. */
     public static Paging of(int itemCount, int pageSize, int requestedPage) {
         int size = Math.max(1, pageSize);
         int count = Math.max(1, Math.ceilDiv(itemCount, size));

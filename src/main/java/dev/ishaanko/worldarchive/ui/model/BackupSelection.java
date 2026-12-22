@@ -5,13 +5,8 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 
-/**
- * The backups selected in the browser. The selection survives paging and filtering; only the selected backups that
- * match the filter are ever acted on.
- */
 public final class BackupSelection {
     private final Set<BackupId> selected = new LinkedHashSet<>();
-    /** Where an extend click starts from. */
     private BackupId anchor;
 
     public enum Click {
@@ -20,7 +15,6 @@ public final class BackupSelection {
         EXTEND
     }
 
-    /** An extend click whose start is not on {@code page} adds only the clicked backup. */
     public void click(BackupId clicked, Click click, List<BackupId> page) {
         if (click == Click.EXTEND && anchor != null) {
             selected.addAll(range(page, anchor, clicked));

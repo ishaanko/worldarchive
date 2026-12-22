@@ -9,7 +9,6 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.function.Supplier;
 
-/** Starts asynchronous work; a rejecting executor fails the returned stage instead of throwing. */
 public final class AsyncTasks {
     private AsyncTasks() {
     }
@@ -51,7 +50,6 @@ public final class AsyncTasks {
         return result;
     }
 
-    /** Waits for a stage and rethrows the cause of its failure as it was thrown. */
     public static <T> T await(CompletionStage<T> stage) throws Exception {
         try {
             return stage.toCompletableFuture().get();
@@ -82,20 +80,15 @@ public final class AsyncTasks {
         T run() throws Exception;
     }
 
-    /**
-     * A future whose worker can be interrupted without discarding its outcome, so a backend that had already
-     * published a durable artifact still reports it.
-     */
+    /** Interrupting keeps the outcome, so a backend that already published a durable artifact still reports it. */
     public static final class InterruptibleFuture<T> extends CompletableFuture<T> {
         private final Object lock = new Object();
-        // Guarded by lock.
         private Thread worker;
         private boolean stopRequested;
 
         private InterruptibleFuture() {
         }
 
-        /** An operation that has not started never runs; a running one still completes with its own outcome. */
         public void stop(boolean mayInterruptIfRunning) {
             synchronized (lock) {
                 stopRequested = true;

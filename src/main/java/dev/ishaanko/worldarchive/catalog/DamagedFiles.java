@@ -24,7 +24,6 @@ final class DamagedFiles {
     private DamagedFiles() {
     }
 
-    /** Empty when there is no file. */
     static Optional<String> read(Path file, int maximumBytes) throws IOException {
         try {
             return Optional.of(AtomicFiles.readUtf8(file, maximumBytes));
@@ -59,7 +58,6 @@ final class DamagedFiles {
         }
     }
 
-    /** Unlike other I/O failures, reading the file again will not help. */
     static final class Damaged extends IOException {
         Damaged(String message, Throwable cause) {
             super(message, cause);

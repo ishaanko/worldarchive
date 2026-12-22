@@ -2,10 +2,7 @@ package dev.ishaanko.worldarchive.model;
 
 import java.util.Optional;
 
-/**
- * The outcome of one destination. The constructor also decodes catalog records, so it does not redact: the factories
- * redact where a message is created.
- */
+// The constructor also decodes catalog records, so only the factories redact.
 public record DestinationResult(
         DestinationType destination,
         DestinationStatus status,

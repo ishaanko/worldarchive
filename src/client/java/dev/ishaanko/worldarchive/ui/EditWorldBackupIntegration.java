@@ -13,10 +13,6 @@ import net.minecraft.client.gui.screens.worldselection.EditWorldScreen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.contents.TranslatableContents;
 
-/**
- * Replaces the Make Backup and Backups Folder buttons of vanilla's Edit World screen. That screen does not expose its
- * world, so the world is the one last selected on Select World.
- */
 public final class EditWorldBackupIntegration {
     private static final String NO_WORLD_KEY = "screen.worldarchive.edit_world.no_world";
 
@@ -28,7 +24,6 @@ public final class EditWorldBackupIntegration {
                 (minecraft, screen) -> new Buttons(minecraft, screen, facade));
     }
 
-    /** A vanilla button and the WorldArchive button shown in its place. */
     private record Slot(Button vanillaButton, Button replacement) {
         private static final Slot EMPTY = new Slot(null, null);
 

@@ -3,7 +3,6 @@ package dev.ishaanko.worldarchive.model;
 import java.util.Optional;
 import java.util.OptionalDouble;
 
-/** A zero total means that the total is not yet known. */
 public record OperationProgress(
         OperationId operationId,
         WorldId worldId,

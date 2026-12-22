@@ -2,7 +2,6 @@ package dev.ishaanko.worldarchive.ui.model;
 
 import java.util.List;
 
-/** What a delete confirmation says before anything is deleted. A label does not protect a backup from Delete. */
 public record DeletePrompt(List<BackupRow> rows) {
     public static final int MAXIMUM_SHOWN = 5;
 
@@ -18,7 +17,6 @@ public record DeletePrompt(List<BackupRow> rows) {
         return rows.size() - shown().size();
     }
 
-    /** Delete also removes these backups' copies on the Git remote. */
     public int onRemote() {
         return (int) rows.stream().filter(BackupRow::onRemote).count();
     }

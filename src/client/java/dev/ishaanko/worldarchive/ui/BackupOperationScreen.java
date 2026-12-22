@@ -31,15 +31,10 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 
-/**
- * Runs one backup operation and shows its progress and outcome. A backup that failed because the world changed while it
- * was copied offers Retry.
- */
 final class BackupOperationScreen<T> extends ColumnScreen {
     private static final int BAR_BACKGROUND = 0xFF303030;
     private static final int BAR_PROGRESS = 0xFF5AAE61;
     private static final int BAR_BORDER = 0xFFA0A0A0;
-    // Shown before the first progress event, so the bar never looks stuck at zero.
     private static final double STARTING_FRACTION = 0.05;
 
     private final OperationStarter<T> starter;
@@ -48,7 +43,6 @@ final class BackupOperationScreen<T> extends ColumnScreen {
     private final Consumer<T> finished;
     private final ScreenCalls calls = new ScreenCalls(this);
     private CompletableFuture<T> attempt;
-    /** The newest progress event of the running attempt, until the render thread reads it. */
     private AtomicReference<OperationProgress> pendingProgress;
     private OperationProgress progress;
     private State state = State.RUNNING;
@@ -272,7 +266,6 @@ final class BackupOperationScreen<T> extends ColumnScreen {
                 .toCompletableFuture();
     }
 
-    // The outcome is then a cancellation, or the real result when the work had passed the point where it can stop.
     private void cancel() {
         if (state != State.RUNNING) {
             return;

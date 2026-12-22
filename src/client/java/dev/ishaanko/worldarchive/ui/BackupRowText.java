@@ -6,7 +6,6 @@ import dev.ishaanko.worldarchive.ui.model.BackupText;
 import java.util.Optional;
 import net.minecraft.network.chat.Component;
 
-/** The text of one backup row, so every screen names a backup as the browser does. */
 final class BackupRowText {
     private BackupRowText() {
     }
@@ -57,7 +56,6 @@ final class BackupRowText {
         return text(inZip ? zip : none);
     }
 
-    /** The state of the Git copy on the remote; empty without a Git copy or a remote. */
     private static Optional<String> remote(BackupRow row) {
         if (!row.stored(DestinationType.GIT)) {
             return Optional.empty();

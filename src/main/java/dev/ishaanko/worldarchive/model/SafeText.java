@@ -4,13 +4,9 @@ import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 
-/**
- * Sanitizes text for players and logs. {@link #of} and {@link #from} redact secrets and belong where a message is
- * created; {@link #clean} does not, for text that was redacted when it was made.
- */
+// of and from redact; clean does not, for text that was redacted when it was made.
 public final class SafeText {
     private static final String ELLIPSIS = "…";
-    // The redactor replaces longer text wholesale, and callers keep far less than this.
     private static final int REDACTION_WINDOW = 2_048;
 
     private SafeText() {
@@ -38,7 +34,6 @@ public final class SafeText {
         return current;
     }
 
-    /** One line without invisible characters, cut with an ellipsis; may be empty. */
     public static String clean(String text, int maxCodePoints) {
         StringBuilder cleaned = new StringBuilder(text.length());
         text.codePoints().forEach(codePoint -> appendClean(cleaned, codePoint));
@@ -67,7 +62,6 @@ public final class SafeText {
         cleaned.appendCodePoint(type == Character.SURROGATE ? '\uFFFD' : codePoint);
     }
 
-    /** For text stored as it is: not blank, bounded in UTF-16 units, no control characters, valid Unicode. */
     public static String require(String text, String name, int maxLength) {
         if (text.isBlank() || text.length() > maxLength) {
             throw new IllegalArgumentException(name + " must contain between 1 and " + maxLength + " characters");

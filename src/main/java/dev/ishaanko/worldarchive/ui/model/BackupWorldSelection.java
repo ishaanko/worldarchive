@@ -3,7 +3,6 @@ package dev.ishaanko.worldarchive.ui.model;
 import dev.ishaanko.worldarchive.model.SafeText;
 import java.nio.file.Path;
 
-/** A world as the game lists it, before WorldArchive knows its identity. Links in the paths are not resolved. */
 public record BackupWorldSelection(
         Path worldDirectory,
         Path worldsDirectory,

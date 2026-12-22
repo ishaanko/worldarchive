@@ -34,7 +34,6 @@ public final class SensitiveDataRedactor {
             return REDACTED;
         }
         String direct = redactDirect(value);
-        // Every round that changes the text shortens it, so this ends.
         for (String decoded = direct; ; ) {
             if (ENCODED_CREDENTIAL_HINT.matcher(decoded).find()) {
                 return REDACTED;

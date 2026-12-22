@@ -4,7 +4,6 @@ import dev.ishaanko.worldarchive.model.DestinationType;
 import java.util.List;
 import java.util.Optional;
 
-/** The buttons of the backup browser. */
 public enum BackupAction {
     CREATE("screen.worldarchive.browser.action.create"),
     RESTORE("screen.worldarchive.browser.action.restore"),
@@ -25,7 +24,6 @@ public enum BackupAction {
         return key;
     }
 
-    /** The lang key that says why the action cannot run on the selected backups; empty when it can. */
     public Optional<String> disabledReason(BackupBrowserCapabilities capabilities, List<BackupRow> selection) {
         if (capabilities.operationInProgress()) {
             return Optional.of("screen.worldarchive.browser.disabled.busy");
