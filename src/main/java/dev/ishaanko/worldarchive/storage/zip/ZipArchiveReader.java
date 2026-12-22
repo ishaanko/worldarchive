@@ -24,6 +24,8 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.LongConsumer;
 import java.util.function.UnaryOperator;
+import java.util.zip.CRC32;
+import java.util.zip.CheckedInputStream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipException;
 import java.util.zip.ZipFile;
@@ -92,14 +94,14 @@ final class ZipArchiveReader {
         List<? extends ZipEntry> entries = zip.stream().toList();
         ZipEntry first = entries.isEmpty() ? null : entries.getFirst();
         BackupManifest manifest;
-        try (InputStream data = first == null ? InputStream.nullInputStream() : zip.getInputStream(first)) {
+        try (InputStream data = first == null ? InputStream.nullInputStream() : open(zip, first)) {
             manifest = leadingManifest(first, data);
         }
         target.start(manifest);
         Pass pass = new Pass(manifest, target, progress);
         Map<String, ZipEntry> files = new HashMap<>();
         for (ZipEntry entry : entries.subList(1, entries.size())) {
-            try (InputStream data = zip.getInputStream(entry)) {
+            try (InputStream data = open(zip, entry)) {
                 String file = pass.accept(entry, data);
                 if (file != null) {
                     files.put(file, entry);
@@ -107,12 +109,26 @@ final class ZipArchiveReader {
             }
         }
         ParallelWork.<Map.Entry<String, ZipEntry>, RuntimeException>forEach(files.entrySet(), ParallelWork.CPU_WORKERS, file -> {
-            try (InputStream data = zip.getInputStream(file.getValue())) {
+            try (InputStream data = open(zip, file.getValue())) {
                 pass.extract(file.getKey(), data);
             }
         });
         pass.finish();
         return manifest;
+    }
+
+    /** Unlike {@link ZipFile}, refuses an entry whose CRC is wrong, as every other ZIP program does. */
+    private static InputStream open(ZipFile zip, ZipEntry entry) throws IOException {
+        return new CheckedInputStream(zip.getInputStream(entry), new CRC32()) {
+            @Override
+            public int read(byte[] buffer, int offset, int length) throws IOException {
+                int read = super.read(buffer, offset, length);
+                if (read < 0 && getChecksum().getValue() != entry.getCrc()) {
+                    throw new ZipException("Wrong CRC of " + entry.getName());
+                }
+                return read;
+            }
+        };
     }
 
     /** Saves the world of an archive that lost its end: its entries can still be read from the front. */

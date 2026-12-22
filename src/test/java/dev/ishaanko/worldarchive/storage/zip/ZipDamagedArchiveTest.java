@@ -90,6 +90,20 @@ class ZipDamagedArchiveTest {
                 return archive;
             }
         },
+        WRONG_CRC_IN_ITS_TABLE_OF_CONTENTS {
+            @Override
+            Path archive(Path root, Path world) throws IOException {
+                BackupManifest manifest = manifest(ZipTestFixtures.inventory(FILES));
+                Path archive = ZipTestFixtures.writeArchive(root, manifest,
+                        ZipTestFixtures.wellFormedEntries(manifest, FILES));
+                byte[] bytes = Files.readAllBytes(archive);
+                int name = new String(bytes, StandardCharsets.ISO_8859_1).lastIndexOf("world/level.dat");
+                bytes[name - CENTRAL_NAME_OFFSET + CENTRAL_CRC_OFFSET] ^= 1;
+                Files.write(archive, bytes);
+                ZipTestFixtures.writeChecksum(archive);
+                return archive;
+            }
+        },
         CUT_SHORT {
             @Override
             Path archive(Path root, Path world) throws IOException {
@@ -183,6 +197,9 @@ class ZipDamagedArchiveTest {
                 return ZipTestFixtures.writeArchive(root, manifest, entries);
             }
         };
+
+        private static final int CENTRAL_NAME_OFFSET = 46;
+        private static final int CENTRAL_CRC_OFFSET = 16;
 
         /** Builds the archive in the store root; the world folder is free for a real backup. */
         abstract Path archive(Path root, Path world) throws IOException;

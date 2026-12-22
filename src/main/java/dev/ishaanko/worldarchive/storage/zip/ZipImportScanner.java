@@ -52,6 +52,8 @@ public final class ZipImportScanner {
 
     private void inspect(Path file) {
         try {
+            // Refuses another program's ZIP file after its first entry instead of reading all of it.
+            ZipArchiveReader.readManifest(file);
             Contents contents = ZipArchiveReader.read(file, Target.NONE, _ -> { });
             Optional<String> recorded = ZipFolder.readChecksum(
                     file.resolveSibling(file.getFileName() + ManagedZipArchive.CHECKSUM_SUFFIX));
