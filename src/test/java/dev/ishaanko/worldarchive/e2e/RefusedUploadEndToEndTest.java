@@ -71,9 +71,7 @@ class RefusedUploadEndToEndTest {
     @ParameterizedTest
     @CsvSource({"422, 0", "400, 0", "422, 450"})
     void aDamagedBackupIsNotSyncedAndANewBackupRepairsIt(int answer, int moreFiles) throws Exception {
-        for (int file = 0; file < moreFiles; file++) {
-            world.write("region/r." + file + ".9.mca", bytes(100, 1_000 + file));
-        }
+        moreFiles(moreFiles);
         List<BackupId> made = backups(4);
         BackupId damaged = made.get(1);
         damage(2);
@@ -121,24 +119,32 @@ class RefusedUploadEndToEndTest {
         assertEquals(SyncStatus.SYNCED, listed(made.get(1)).syncStatus());
     }
 
-    /** Left to its defaults, Git LFS hangs when a file is missing on both sides and there are hundreds of others. */
+    /** The file's name looks like the count that Git LFS prints, and Git LFS also prints the names of missing files. */
     @ParameterizedTest
-    @ValueSource(ints = {0, 450})
-    void aFileThatIsGoneHereMattersOnlyWhenTheRemoteLacksItToo(int moreFiles) throws Exception {
-        for (int file = 0; file < moreFiles; file++) {
-            world.write("region/r." + file + ".9.mca", bytes(100, 1_000 + file));
+    @CsvSource({"0, false", "450, false", "0, true"})
+    void aFileThatIsGoneHereComesBackFromTheRemoteOrKeepsTheBackupOffIt(int moreFiles, boolean chained)
+            throws Exception {
+        moreFiles(moreFiles);
+        List<BackupId> made = new ArrayList<>();
+        List<Path> gone = new ArrayList<>();
+        for (int seed = 1; seed <= 2; seed++) {
+            world.write("data/x% (3/3) y.dat", bytes(3_000, seed));
+            made.add(backup(seed));
+            gone.add(GitCli.lfsObject(engine.git.repositoryFor(world.id()), bytes(3_000, seed)));
         }
-        List<BackupId> made = backups(2);
+        if (chained) {
+            nameEachAsParentOfTheNext(made);
+        }
         sync(made.subList(0, 1));
-        assertEquals(SyncStatus.SYNCED, listed(made.get(0)).syncStatus());
-        Files.delete(object(1));
-        Files.delete(object(2));
+        Files.delete(gone.get(0));
+        Files.delete(gone.get(1));
 
         sync(made.subList(0, 1));
         sync(made.subList(1, 2));
         sync(made);
 
         assertEquals(SyncStatus.SYNCED, listed(made.get(0)).syncStatus());
+        assertTrue(Files.exists(gone.get(0)), "the file is back");
         assertDamagedHere(made.get(1));
         assertEquals(made.subList(0, 1), List.copyOf(remoteBranches(remote).keySet()));
     }
@@ -162,19 +168,12 @@ class RefusedUploadEndToEndTest {
     }
 
     /** Up to 0.3.1 a backup had the one before it as parent, and a push of its branch sends the objects of both. */
-    @Test
-    void aDamagedBackupDoesNotHoldBackALaterOneThatNamesItAsParent() throws Exception {
+    @ParameterizedTest
+    @ValueSource(ints = {0, 450})
+    void aDamagedBackupDoesNotHoldBackALaterOneThatNamesItAsParent(int moreFiles) throws Exception {
+        moreFiles(moreFiles);
         List<BackupId> made = backups(3);
-        Path repository = engine.git.repositoryFor(world.id());
-        for (int backup = 1; backup < 3; backup++) {
-            String child = "refs/heads/worldarchive/" + world.id() + "/" + made.get(backup);
-            String parent = git(repository, "rev-parse", child.replace(made.get(backup).toString(),
-                    made.get(backup - 1).toString())).strip();
-            String commit = git(repository, "cat-file", "commit", child)
-                    .replaceFirst("\n", "\nparent " + parent + "\n");
-            git(repository, "update-ref", child, git(repository, commit.getBytes(StandardCharsets.UTF_8), Map.of(),
-                    "hash-object", "-t", "commit", "-w", "--stdin").strip());
-        }
+        nameEachAsParentOfTheNext(made);
         damage(2);
 
         sync(List.of(made.get(2)));
@@ -207,6 +206,25 @@ class RefusedUploadEndToEndTest {
 
         assertEquals(SyncStatus.SYNCED, listed(withoutLargeFiles).syncStatus());
         assertEquals(2 * uploads, server.named.size(), "there was nothing to ask about");
+    }
+
+    private void moreFiles(int count) throws IOException {
+        for (int file = 0; file < count; file++) {
+            world.write("region/r." + file + ".9.mca", bytes(100, 1_000 + file));
+        }
+    }
+
+    private void nameEachAsParentOfTheNext(List<BackupId> made) throws Exception {
+        Path repository = engine.git.repositoryFor(world.id());
+        String refs = "refs/heads/worldarchive/" + world.id() + "/";
+        for (int backup = 1; backup < made.size(); backup++) {
+            String parent = git(repository, "rev-parse", refs + made.get(backup - 1)).strip();
+            String commit = git(repository, "cat-file", "commit", refs + made.get(backup))
+                    .replaceFirst("\n", "\nparent " + parent + "\n");
+            git(repository, "update-ref", refs + made.get(backup), git(repository,
+                    commit.getBytes(StandardCharsets.UTF_8), Map.of(),
+                    "hash-object", "-t", "commit", "-w", "--stdin").strip());
+        }
     }
 
     private void assertDamagedHere(BackupId backupId) throws Exception {

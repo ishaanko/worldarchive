@@ -172,7 +172,10 @@ class ParallelLfsUploadTest {
             assertEquals(DestinationStatus.SUCCESS, local.createBackup(capture, ProgressListener.NO_OP).status());
         }
         for (String report : List.of("", "Uploading LFS objects: done.", "Git LFS: (130 of 130 files) 25 KB / 25 KB",
-                "Uploading LFS objects: 100% (130/130), done. Uploading LFS objects:  99% (129/130)")) {
+                "Uploading LFS objects: 100% (130/130), done.\rUploading LFS objects:  99% (129/130)",
+                "Uploading LFS objects:  99% (129/130)\n  (missing) data/x% (130/130) y.dat (ab12)",
+                "Uploading LFS objects:  99% (129/130)\n  (missing) data/a: 100% (130/130) (ab12)",
+                "Uploading LFS objects:  99% (129/130)\n* data/a: 100% (130/130)")) {
             assertEquals(Set.of(), syncTogether(backups, report), report);
             assertEquals("", git("for-each-ref"), report);
         }

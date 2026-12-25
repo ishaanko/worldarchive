@@ -34,6 +34,7 @@ public final class LfsTestServer implements AutoCloseable {
     final List<String> uploads = new CopyOnWriteArrayList<>();
     /** Every object that a client asked about, once per question. */
     public final List<String> named = new CopyOnWriteArrayList<>();
+    private final Map<String, byte[]> contents = new ConcurrentHashMap<>();
     private final Map<String, Integer> refusals = new ConcurrentHashMap<>();
     private final CountDownLatch closed = new CountDownLatch(1);
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
@@ -49,7 +50,7 @@ public final class LfsTestServer implements AutoCloseable {
         server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
         server.setExecutor(executor);
         server.createContext("/objects/batch", this::batch);
-        server.createContext("/object/", this::upload);
+        server.createContext("/object/", this::transfer);
         server.start();
     }
 
@@ -116,12 +117,18 @@ public final class LfsTestServer implements AutoCloseable {
             JsonObject object = element.getAsJsonObject();
             String id = object.get("oid").getAsString();
             named.add(id);
-            if (!stored.contains(id)) {
+            boolean download = request.get("operation").getAsString().equals("download");
+            if (stored.contains(id) == download) {
                 JsonObject target = new JsonObject();
                 target.addProperty("href", url() + "/object/" + id);
                 JsonObject actions = new JsonObject();
-                actions.add("upload", target);
+                actions.add(download ? "download" : "upload", target);
                 object.add("actions", actions);
+            } else if (download) {
+                JsonObject error = new JsonObject();
+                error.addProperty("code", 404);
+                error.addProperty("message", "Object does not exist");
+                object.add("error", error);
             }
             objects.add(object);
         }
@@ -132,9 +139,13 @@ public final class LfsTestServer implements AutoCloseable {
         reply(exchange, 200, response.toString().getBytes(StandardCharsets.UTF_8));
     }
 
-    private void upload(HttpExchange exchange) throws IOException {
+    private void transfer(HttpExchange exchange) throws IOException {
         byte[] received = exchange.getRequestBody().readAllBytes();
         String id = exchange.getRequestURI().getPath().substring("/object/".length());
+        if (exchange.getRequestMethod().equals("GET")) {
+            reply(exchange, 200, contents.get(id));
+            return;
+        }
         if (!Digests.hex(Digests.sha256().digest(received)).equals(id)) {
             // With a message, Git LFS leaves out which object it was.
             refuse(exchange, damagedAnswer, "content does not match");
@@ -160,6 +171,7 @@ public final class LfsTestServer implements AutoCloseable {
         try {
             if (answered) {
                 closed.await(delay.toMillis(), TimeUnit.MILLISECONDS);
+                contents.put(id, received);
                 stored.add(id);
                 reply(exchange, 200, new byte[0]);
                 return;
