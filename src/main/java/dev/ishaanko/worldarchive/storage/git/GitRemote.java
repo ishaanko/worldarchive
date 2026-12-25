@@ -39,6 +39,7 @@ import org.slf4j.LoggerFactory;
 
 final class GitRemote {
     private static final Logger LOGGER = LoggerFactory.getLogger("WorldArchive");
+    private static final String COPY_IS_SAFE = "This computer's Git copy is safe.";
     // Persisted: remote backups depend on these names. main follows the newest backup.
     private static final String MAIN = "refs/heads/main";
     private static final String BRANCHES = "refs/heads/backups/";
@@ -378,15 +379,20 @@ final class GitRemote {
             return DestinationResult.success(DestinationType.GIT, snapshot.refName()).withSync(SyncStatus.SYNCED);
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
-            return pending(snapshot, "the upload was cancelled");
+            return pending(snapshot, "The upload was cancelled");
         } catch (GitDamagedObjectException damage) {
             LOGGER.warn("Backup {} of world {} was not uploaded: {}", snapshot.backupId(), worldId, damage.getMessage());
             return damaged(snapshot, DAMAGED_HERE);
         } catch (IOException | GitStorageException exception) {
-            String reason = SafeText.from(exception, "the upload failed", 900);
-            return lost(objects).isEmpty()
-                    ? pending(snapshot, reason)
-                    : damaged(snapshot, DAMAGED_HERE + " The upload failed because: " + reason);
+            String reason = SafeText.from(exception, "The upload failed", 700);
+            LOGGER.warn("Backup {} of world {} was not uploaded: {}", snapshot.backupId(), worldId, reason);
+            if (!lost(objects).isEmpty()) {
+                return damaged(snapshot, DAMAGED_HERE + " The upload failed because: " + reason);
+            }
+            return exception instanceof GitRemoteFailure known
+                    ? DestinationResult.pendingSync(
+                            DestinationType.GIT, snapshot.refName(), known.afterUpload(COPY_IS_SAFE))
+                    : pending(snapshot, reason);
         }
     }
 
@@ -395,9 +401,11 @@ final class GitRemote {
                 .withSync(SyncStatus.FAILED);
     }
 
+    // The cause comes first: a list of backups shows only the start.
     private static DestinationResult pending(GitSnapshot snapshot, String reason) {
         return DestinationResult.pendingSync(DestinationType.GIT, snapshot.refName(),
-                "This computer's Git copy is safe; " + reason + ". Sync the backup to try the upload again.");
+                reason + (reason.endsWith(".") ? " " : ". ") + COPY_IS_SAFE
+                        + " Sync the backup to try the upload again.");
     }
 
     private Optional<String> lastUpload() {
@@ -454,13 +462,13 @@ final class GitRemote {
                 if (publications.size() > 1 && tookBranches(outcome, publications)) {
                     GitCommandResult main = tryPush(leases, List.of(newest.refName() + ":" + MAIN));
                     if (!refOutcomes(main.standardOutput()).containsKey(MAIN)) {
-                        throw new GitStorageException(GitRepository.failureMessage(main));
+                        throw GitRemoteFailure.of(main);
                     }
                 }
             }
         }
         if (!tookBranches(outcome, publications)) {
-            throw new GitStorageException(GitRepository.failureMessage(result));
+            throw GitRemoteFailure.of(result);
         }
         List<Change> oldNames = publications.stream().flatMap(done -> done.oldNames().stream()).toList();
         if (!oldNames.isEmpty()) {
@@ -495,7 +503,7 @@ final class GitRemote {
     void sendMissing(Set<GitLfsPointer> objects) throws IOException, InterruptedException, GitStorageException {
         int refused = refusedOf(objects);
         if (refused > 0) {
-            throw new GitStorageException("the Git remote did not take " + refused + " of " + objects.size()
+            throw new GitStorageException("The Git remote did not take " + refused + " of " + objects.size()
                     + " large files, so the backup is not complete there. Check the remote's limits and its log");
         }
     }

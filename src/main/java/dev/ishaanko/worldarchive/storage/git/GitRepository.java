@@ -18,7 +18,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
-import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 // Callers hold the repository lock for everything except reads.
@@ -155,7 +154,7 @@ final class GitRepository {
         GitCommandResult result = runner.stream(
                 command(directory, Map.of(), input, Optional.empty(), false, inRepository(arguments)), reader);
         if (!result.successful()) {
-            throw new GitStorageException(failureMessage(result));
+            throw GitRemoteFailure.of(result);
         }
     }
 
@@ -165,7 +164,7 @@ final class GitRepository {
             return Optional.empty();
         }
         if (!result.successful()) {
-            throw new GitStorageException(failureMessage(result));
+            throw GitRemoteFailure.of(result);
         }
         return Optional.of(objectId(result.standardOutput()));
     }
@@ -224,13 +223,18 @@ final class GitRepository {
         return SHA256.matcher(value).matches();
     }
 
-    static String failureMessage(GitCommandResult result) {
+    // Git LFS repeats the answer of the server for every request it made.
+    static List<String> failureLines(GitCommandResult result) {
         String text = result.standardError().isBlank() ? result.standardOutput() : result.standardError();
-        String detail = text.lines()
+        return text.lines()
                 .map(String::strip)
                 .filter(line -> !line.isEmpty() && !PROGRESS.matcher(line).matches())
-                .collect(Collectors.joining(" "));
-        String safe = SafeText.of(detail, "", 1_024);
+                .distinct()
+                .toList();
+    }
+
+    static String failureMessage(GitCommandResult result) {
+        String safe = SafeText.of(String.join(" ", failureLines(result)), "", 1_024);
         return safe.isEmpty()
                 ? "Git command failed with exit code " + result.exitCode()
                 : "Git command failed: " + safe;
@@ -280,7 +284,7 @@ final class GitRepository {
 
     private String checked(GitCommandResult result) throws GitStorageException {
         if (!result.successful()) {
-            throw new GitStorageException(failureMessage(result));
+            throw GitRemoteFailure.of(result);
         }
         if (result.standardOutputTruncated()) {
             throw new GitStorageException("Git printed more output than WorldArchive accepts");

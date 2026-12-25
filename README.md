@@ -65,7 +65,36 @@ into **Git remote**. These forms work:
 
 The address can't hold a password or token. Git signs in with its credential
 helper or your SSH key, and WorldArchive never stores credentials. A failed
-push leaves the backup marked **pending sync** until you retry.
+push leaves the backup marked **Remote sync pending** until you retry. Point at
+the backup in the list to read why, or choose **Sync** for the next step too.
+
+### Sign in to the remote
+
+Git cannot ask for a password while the game runs, so sign in once before the
+first upload to an `https://` address. Run this line in a terminal (on Windows,
+in Command Prompt or PowerShell), with your server in place of `github.com`:
+
+```
+echo url=https://github.com/ | git credential fill | git credential approve
+```
+
+Git for Windows opens a sign-in window. Elsewhere, Git may ask in the terminal;
+GitHub then wants a personal access token as the password. The token needs write
+access to the repository: `repo` for a classic token, or **Contents: Read and
+write** for a fine-grained one.
+
+If Git still cannot sign in, or the server refuses the sign-in:
+
+- **Linux:** Git forgets the answer without a credential helper. Set one up
+  first, such as [Git Credential
+  Manager](https://github.com/git-ecosystem/git-credential-manager), and run the
+  line again.
+- **Two accounts on one server:** name the one to use, with
+  `git config --global credential.https://github.com.username YOUR-NAME`.
+- **GitHub CLI:** if `gh` keeps the sign-in for Git, run `gh auth login`.
+- **Azure DevOps:** run `git ls-remote` with your repository's address instead.
+
+### When backups upload
 
 Backups upload as they are made. To upload less often, set **Upload to remote**
 on the Git settings tab to **Once a day** or **Only with Sync**; **Sync** then

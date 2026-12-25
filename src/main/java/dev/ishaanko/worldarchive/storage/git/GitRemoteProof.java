@@ -66,6 +66,8 @@ final class GitRemoteProof {
     private GitRemote.Branches branches() throws InterruptedException, GitStorageException {
         try {
             return remote.branches();
+        } catch (GitRemoteFailure known) {
+            throw known;
         } catch (IOException | GitStorageException unreachable) {
             throw new GitStorageException("The Git remote could not be reached (" + SafeText.from(unreachable, "no answer",
                     300) + "). Connect to the network and review cleanup again.", unreachable);

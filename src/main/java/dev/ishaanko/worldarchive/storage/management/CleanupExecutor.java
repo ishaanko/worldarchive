@@ -38,6 +38,7 @@ import org.slf4j.LoggerFactory;
 // write lists again any copy that could not be deleted.
 final class CleanupExecutor {
     private static final Logger LOGGER = LoggerFactory.getLogger("WorldArchive");
+    private static final int REASON_LENGTH = 700;
 
     private final BackupCatalog catalog;
     private final FileBackupDeletionRegistry deletions;
@@ -174,7 +175,7 @@ final class CleanupExecutor {
         } catch (InterruptedException interrupted) {
             throw interrupted;
         } catch (Exception failure) {
-            reason = SafeText.from(failure, "The Git remote could not be reached", 500);
+            reason = SafeText.from(failure, "There was no answer.", REASON_LENGTH);
         }
         Map<BackupId, String> problems = new LinkedHashMap<>();
         for (BackupManifest backup : backups) {
@@ -182,7 +183,7 @@ final class CleanupExecutor {
             if (result.filter(GitVerification::valid).isEmpty()) {
                 problems.put(backup.backupId(), "The copy on the Git remote could not be confirmed as complete, so nothing"
                         + " of this backup was deleted. " + SafeText.of(
-                                result.map(GitVerification::message).orElse(reason), "Git did not say why.", 500));
+                                result.map(GitVerification::message).orElse(reason), "There was no answer.", REASON_LENGTH));
             }
         }
         return problems;
@@ -199,7 +200,7 @@ final class CleanupExecutor {
         } catch (InterruptedException interrupted) {
             throw interrupted;
         } catch (Exception failure) {
-            reason = SafeText.from(failure, "Git failed", 500);
+            reason = SafeText.from(failure, "Git failed", REASON_LENGTH);
         }
         return Optional.of("The local Git copy of this backup could not be verified, so its ZIP was not deleted. " + reason);
     }
@@ -232,8 +233,8 @@ final class CleanupExecutor {
         } catch (InterruptedException interrupted) {
             throw interrupted;
         } catch (Exception unreachable) {
-            String reason = "The Git remote could not be reached, so nothing of this backup was deleted ("
-                    + SafeText.from(unreachable, "no answer", 300) + "). Connect to the network and review cleanup again.";
+            String reason = "The backups on the Git remote could not be listed, so nothing of this backup was deleted. "
+                    + SafeText.from(unreachable, "There was no answer.", REASON_LENGTH);
             relying.forEach(item -> failures.put(item.backupId(), reason));
             return selected.stream().filter(item -> !relying.contains(item)).toList();
         }

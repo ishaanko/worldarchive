@@ -15,6 +15,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -46,13 +47,18 @@ public final class LfsTestServer implements AutoCloseable {
     private final AtomicInteger room = new AtomicInteger(Integer.MAX_VALUE);
     private volatile Duration delay = Duration.ZERO;
     private volatile int damagedAnswer = 422;
-    private volatile boolean budgetUsedUp;
+    private volatile Optional<Refusal> question = Optional.empty();
+    private volatile Refusal repository = new Refusal(404, "Repository not found.");
+
+    private record Refusal(int status, String message) {
+    }
 
     public LfsTestServer() throws IOException {
         server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
         server.setExecutor(executor);
         server.createContext("/objects/batch", this::batch);
         server.createContext("/object/", this::transfer);
+        server.createContext("/world.git/", exchange -> refuse(exchange, repository.status(), repository.message()));
         server.start();
     }
 
@@ -65,9 +71,14 @@ public final class LfsTestServer implements AutoCloseable {
         damagedAnswer = status;
     }
 
-    /** From now on GitHub's answer when its storage budget is used up: it refuses the question about the objects. */
-    public void useUpBudget() {
-        budgetUsedUp = true;
+    /** From now on the answer to every question about the objects. */
+    public void refuseQuestions(int status, String message) {
+        question = Optional.of(new Refusal(status, message));
+    }
+
+    /** What Git itself gets at {@link #url} + "/world.git"; there is never a repository. */
+    public void refuseGit(int status, String message) {
+        repository = new Refusal(status, message);
     }
 
     /** Answers the next uploads of this object with HTTP 422, which Git LFS does not report as a failure. */
@@ -114,8 +125,8 @@ public final class LfsTestServer implements AutoCloseable {
             }
             return;
         }
-        if (budgetUsedUp) {
-            refuse(exchange, 403, "This repository exceeded its LFS budget.");
+        if (question.isPresent()) {
+            refuse(exchange, question.get().status(), question.get().message());
             return;
         }
         JsonObject request = JsonParser.parseReader(
@@ -195,6 +206,9 @@ public final class LfsTestServer implements AutoCloseable {
         JsonObject body = new JsonObject();
         body.addProperty("message", message);
         exchange.getResponseHeaders().set("Content-Type", "application/vnd.git-lfs+json");
+        if (status == 401) {
+            exchange.getResponseHeaders().set("WWW-Authenticate", "Basic realm=\"test\"");
+        }
         reply(exchange, status, body.toString().getBytes(StandardCharsets.UTF_8));
     }
 
