@@ -51,6 +51,9 @@ final class GitRemote {
     private static final int LFS_PUSHES = 4;
     /** The Git LFS default for one push, shared by the pushes that run at once. */
     private static final int LFS_TRANSFERS = 8;
+    // A share of a slow line can need more than the default 30 seconds to drain the send buffer, and Git LFS then sends
+    // the object again. A much higher limit would hold the upload longer when a server stops answering.
+    private static final int LFS_ACTIVITY_SECONDS = 60;
     private final GitRepository repository;
     private final WorldId worldId;
 
@@ -319,10 +322,11 @@ final class GitRemote {
             shares.add(objects.subList(start, Math.min(start + share, objects.size())));
         }
         String transfers = "lfs.concurrenttransfers=" + LFS_TRANSFERS / LFS_PUSHES;
+        String patience = "lfs.activitytimeout=" + LFS_ACTIVITY_SECONDS;
         try {
             ParallelWork.<List<String>, GitStorageException>forEach(shares, LFS_PUSHES, ids ->
                     repository.network(GitCommand.Input.utf8(String.join("\n", ids) + "\n"),
-                            "-c", transfers, "lfs", "push", "--object-id", remoteName(), "--stdin"));
+                            "-c", transfers, "-c", patience, "lfs", "push", "--object-id", remoteName(), "--stdin"));
         } catch (GitStorageException exception) {
             // An older Git LFS takes object IDs only as arguments, and Windows limits how long those may be.
             if (!exception.getMessage().contains("unknown flag: --stdin")) {
