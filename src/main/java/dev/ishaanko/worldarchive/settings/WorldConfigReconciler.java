@@ -64,6 +64,7 @@ public final class WorldConfigReconciler {
         return known != null && folders.contains(known.path()) ? Optional.of(known.path()) : Optional.empty();
     }
 
+    // A world's settings lead to its backups, so they outlive its folder even when another world takes that folder.
     private static void keepUnmatched(List<WorldConfig> stored, List<WorldConfig> worlds) {
         Set<WorldId> usedIds = new HashSet<>();
         Set<Path> usedPaths = new HashSet<>();
@@ -72,10 +73,16 @@ public final class WorldConfigReconciler {
             usedPaths.add(world.path());
         });
         for (WorldConfig world : stored) {
-            if (!usedIds.contains(world.worldId()) && !usedPaths.contains(world.path())) {
-                worlds.add(world);
+            if (!usedIds.contains(world.worldId())) {
+                worlds.add(usedPaths.contains(world.path()) ? world.withPath(missingFolder(world)) : world);
             }
         }
+    }
+
+    // Settings hold one world per path. This one never exists, and its last name is the one the screens show.
+    private static Path missingFolder(WorldConfig world) {
+        Path folder = world.path();
+        return folder.resolveSibling(".worldarchive-missing-" + world.worldId()).resolve(folder.getFileName());
     }
 
     private static Map<WorldId, WorldConfig> byId(List<WorldConfig> stored) {
