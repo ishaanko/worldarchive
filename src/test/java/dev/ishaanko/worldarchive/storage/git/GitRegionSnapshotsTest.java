@@ -36,6 +36,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
@@ -221,6 +222,87 @@ class GitRegionSnapshotsTest {
         Path staging = restore(older);
         assertEquals(older.inventory(), TestCaptures.inventoryOf(staging));
         assertArrayEquals(Files.readAllBytes(world.resolve(REGION)), Files.readAllBytes(staging.resolve(REGION)));
+    }
+
+    /** Without this the list would keep showing the backup as synced, although the remote holds its old form. */
+    @Test
+    void aBackupWhoseRefMovedIsReportedAsConvertedWhateverHappensNext() throws Exception {
+        GitConversion cancelled = convertTwo("Cancelled", commandsAfterTheMove -> {
+            if (commandsAfterTheMove == 1) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        assertTrue(cancelled.cancelled());
+        assertEquals(List.of(), cancelled.failures());
+
+        GitConversion closed = convertTwo("Closed", commandsAfterTheMove -> {
+            if (commandsAfterTheMove == 0) {
+                throw new InterruptedException("before the answer of Git arrived");
+            }
+            if (commandsAfterTheMove == 1) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        assertTrue(closed.cancelled());
+        assertEquals(List.of(), closed.failures());
+
+        GitConversion failed = convertTwo("Failed", commandsAfterTheMove -> {
+            if (commandsAfterTheMove > 0) {
+                throw new IOException("The temporary folder is full");
+            }
+        });
+        assertFalse(failed.cancelled());
+        assertEquals(2, failed.failures().size(), "the two later backups, one old and one new, could not be read");
+        assertTrue(failed.bytesFreed().isEmpty());
+    }
+
+    private interface Fault {
+        /** @param commandsAfterTheMove 0 for the command that moved the ref, once it is done */
+        void hit(int commandsAfterTheMove) throws IOException, InterruptedException;
+    }
+
+    /** Converts two old backups, beside a new one, with a fault after the first one's ref moved, and checks that only it is reported. */
+    private GitConversion convertTwo(String name, Fault fault) throws Exception {
+        Path world = world(name);
+        WorldId worldId = WorldId.create();
+        backup(world, worldId, START);
+        BackupCapture first = capture(world, worldId, START.minusSeconds(120));
+        BackupCapture second = capture(world, worldId, START.minusSeconds(60));
+        writeVersionOneSnapshot(first);
+        writeVersionOneSnapshot(second);
+        SystemGitCommandRunner system = new SystemGitCommandRunner();
+        AtomicInteger commandsAfterTheMove = new AtomicInteger(-1);
+        WorldGitSnapshotStore faulty = new WorldGitSnapshotStore(settings(), Map.of(), new GitCommandRunner() {
+            @Override
+            public GitCommandResult run(GitCommand command) throws IOException, InterruptedException {
+                hitAfterTheMove();
+                GitCommandResult result = system.run(command);
+                if (command.arguments().containsAll(List.of("update-ref", "--stdin"))
+                        && commandsAfterTheMove.compareAndSet(-1, 0)) {
+                    fault.hit(0);
+                }
+                return result;
+            }
+
+            @Override
+            public GitCommandResult stream(GitCommand command, OutputReader reader)
+                    throws IOException, InterruptedException, GitStorageException {
+                hitAfterTheMove();
+                return system.stream(command, reader);
+            }
+
+            private void hitAfterTheMove() throws IOException, InterruptedException {
+                if (commandsAfterTheMove.get() >= 0) {
+                    fault.hit(commandsAfterTheMove.incrementAndGet());
+                }
+            }
+        }, executor);
+
+        GitConversion conversion = await(faulty.convertSnapshots(worldId, ProgressListener.NO_OP));
+
+        assertEquals(List.of(first.manifest().backupId()), conversion.converted());
+        assertTrue(await(store.verifyCurrentSnapshot(worldId, first.manifest().backupId())).valid());
+        return conversion;
     }
 
     @Test
