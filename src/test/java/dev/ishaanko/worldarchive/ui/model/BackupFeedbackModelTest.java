@@ -127,7 +127,8 @@ class BackupFeedbackModelTest {
                         + " 'https://github.com': terminal prompts disabled",
                 damaged + " Verify shows which other backups are damaged.");
         List<BackupId> ids = IntStream.range(0, 5).mapToObj(_ -> BackupId.create()).toList();
-        SyncBatch batch = SyncBatch.of(IntStream.range(0, 5).mapToObj(index -> row(ids.get(index), "B" + index)).toList());
+        SyncBatch batch = SyncBatch.of(
+                IntStream.range(0, 5).mapToObj(index -> row(ids.get(index), "B" + index)).toList());
 
         SyncBatch.Summary summary = batch.summarize(IntStream.range(0, 5).mapToObj(index -> result(ids.get(index),
                 DestinationResult.pendingSync(DestinationType.GIT, "git", reasons.get(index == 1 ? 1 : 0)))).toList());

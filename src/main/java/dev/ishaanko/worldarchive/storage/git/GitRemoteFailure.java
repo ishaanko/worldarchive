@@ -18,7 +18,8 @@ final class GitRemoteFailure extends GitStorageException {
     private static final List<Known> KNOWN = List.of(
             new Known("^(batch response|LFS): (.*exceeded its LFS budget|.*quota exceeded"
                     + "|Insufficient server storage: |Bandwidth limit exceeded: )",
-                    "The remote's storage or bandwidth for large files is used up. Free space or raise the limit there"),
+                    "The remote's storage or bandwidth for large files is used up. Free space or raise the"
+                            + " limit there"),
             new Known("could not read (Username|Password) for .*terminal prompts disabled$"
                     + "|Git credentials for .* not found",
                     "Git could not sign in to {host} on its own. " + SIGN_IN),
@@ -39,7 +40,8 @@ final class GitRemoteFailure extends GitStorageException {
             new Known("requested URL returned error: 429$|Rate limit exceeded: ",
                     "The remote got too many requests and asks Git to wait. Wait a while"),
             new Known("^fatal: unable to access .*: (Could not resolve host: |Failed to connect to )|\": dial tcp",
-                    "This computer could not reach {host}. Check the internet connection and the Git remote's address"));
+                    "This computer could not reach {host}. Check the internet connection and the Git remote's"
+                            + " address"));
     private final Known known;
     private final String reported;
 
@@ -55,7 +57,8 @@ final class GitRemoteFailure extends GitStorageException {
         }
 
         Known at(String scheme, String host) {
-            return new Known(printed, advice.replace("{host}", host).replace("{server}", scheme + host), syncAfterwards);
+            String filled = advice.replace("{host}", host).replace("{server}", scheme + host);
+            return new Known(printed, filled, syncAfterwards);
         }
     }
 
