@@ -336,6 +336,7 @@
     "screen.worldarchive.notice.exit_started": "Creating backup... Keep Minecraft open until it finishes.",
     "screen.worldarchive.notice.exit_done": "Backup finished. You can safely quit Minecraft.",
     "screen.worldarchive.notice.exit_warnings": "Backup made, but a destination had a problem. Open Backups to see which.",
+    "screen.worldarchive.notice.exit_failed": "Backup failed. Your world was saved.",
     "screen.worldarchive.notice.exit_skipped": "Backup skipped. Your world was saved.",
     "screen.worldarchive.notice.exit_cancelled": "Backup cancelled. Your world was saved. A destination that already finished keeps its copy.",
     "screen.worldarchive.notice.not_listed": "%s",
