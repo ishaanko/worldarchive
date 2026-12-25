@@ -23,6 +23,8 @@
 - The ZIP folder can be changed to a folder that already holds all the listed ZIP backups, for
   example after the settings were reset or a drive got a new letter. If only some of them are
   there, WorldArchive says how many and changes nothing.
+- Importing many Git backups of one world is faster: files that the backups share are looked up
+  and checked once instead of once per backup.
 
 ### Fixed
 

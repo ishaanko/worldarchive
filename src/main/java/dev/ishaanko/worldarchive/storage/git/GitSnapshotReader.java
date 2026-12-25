@@ -31,6 +31,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.SortedMap;
 import java.util.TreeMap;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
@@ -72,11 +73,31 @@ final class GitSnapshotReader {
             }
             return contents;
         }
-        ParallelWork.<GitLfsPointer, GitStorageException>forEach(contents.lfsFiles().values(), ParallelWork.CPU_WORKERS,
-                pointer -> lfs.copyTo(pointer, OutputStream.nullOutputStream()));
-        ParallelWork.<GitRegionFile, GitStorageException>forEach(contents.regions(), ParallelWork.CPU_WORKERS,
-                region -> rebuild(region, file -> { }));
+        prove(contents.lfsFiles().values(), contents.regions());
         return contents;
+    }
+
+    /**
+     * Checks a snapshot as {@link LfsCheck#CONTENT} does, except for the bytes it shares with {@code proven}. Only for
+     * one that passed under the same lock with no failure since: a failure may have set a shared object aside.
+     */
+    Contents verifyAfter(Contents proven, GitSnapshot snapshot)
+            throws IOException, InterruptedException, GitStorageException {
+        Contents contents = read(snapshot, Optional.empty());
+        Set<GitLfsPointer> files = new HashSet<>(contents.lfsFiles().values());
+        files.removeAll(new HashSet<>(proven.lfsFiles().values()));
+        Set<GitRegionFile> regions = new HashSet<>(contents.regions());
+        regions.removeAll(new HashSet<>(proven.regions()));
+        prove(files, regions);
+        return contents;
+    }
+
+    private void prove(Collection<GitLfsPointer> files, Collection<GitRegionFile> regions)
+            throws IOException, InterruptedException, GitStorageException {
+        ParallelWork.<GitLfsPointer, GitStorageException>forEach(files, ParallelWork.CPU_WORKERS,
+                pointer -> lfs.copyTo(pointer, OutputStream.nullOutputStream()));
+        ParallelWork.<GitRegionFile, GitStorageException>forEach(regions, ParallelWork.CPU_WORKERS,
+                region -> rebuild(region, file -> { }));
     }
 
     /** Requires every file to equal the captured one. The writer has already proven the LFS objects it made. */
@@ -212,9 +233,14 @@ final class GitSnapshotReader {
         if (!unlisted.isEmpty()) {
             throw unreadable(unlisted.iterator().next());
         }
-        Set<String> referenced = new HashSet<>();
+        return pointers(smallBlobs).stream().map(GitLfsPointer::sha256).collect(Collectors.toSet());
+    }
+
+    /** The pointers among these blobs, each smaller than {@link GitLfsPointer#MAXIMUM_BYTES}. */
+    Set<GitLfsPointer> pointers(List<String> smallBlobs) throws IOException, InterruptedException, GitStorageException {
+        Set<GitLfsPointer> pointers = new HashSet<>();
         if (smallBlobs.isEmpty()) {
-            return referenced;
+            return pointers;
         }
         repository.stream(GitCommand.Input.utf8(String.join("\n", smallBlobs) + "\n"), output -> {
             GitObjectStream objects = new GitObjectStream(output);
@@ -223,11 +249,10 @@ final class GitSnapshotReader {
                 if (header.missing()) {
                     throw unreadable(blob);
                 }
-                pointerOrEmpty(objects.bytes(header, GitLfsPointer.MAXIMUM_BYTES))
-                        .ifPresent(pointer -> referenced.add(pointer.sha256()));
+                pointerOrEmpty(objects.bytes(header, GitLfsPointer.MAXIMUM_BYTES)).ifPresent(pointers::add);
             }
         }, "cat-file", "--batch");
-        return referenced;
+        return pointers;
     }
 
     private static GitStorageException unreadable(String objectId) {
