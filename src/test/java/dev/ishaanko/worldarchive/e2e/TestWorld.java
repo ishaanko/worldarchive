@@ -2,9 +2,11 @@ package dev.ishaanko.worldarchive.e2e;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import dev.ishaanko.worldarchive.config.WorldIdentityStore;
 import dev.ishaanko.worldarchive.model.WorldId;
+import dev.ishaanko.worldarchive.support.FileSystemSafety;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -41,6 +43,12 @@ record TestWorld(WorldId id, Path path, String name) {
 
     void delete(String relative) throws IOException {
         Files.delete(path.resolve(relative));
+    }
+
+    /** As a player deletes a folder by hand; Git's read-only files are no obstacle on Windows. */
+    static void deleteTree(Path folder) throws IOException {
+        assertTrue(Files.isDirectory(folder), folder + " is there to delete");
+        FileSystemSafety.deleteTree(folder);
     }
 
     Map<String, byte[]> files() throws IOException {

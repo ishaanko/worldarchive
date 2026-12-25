@@ -17,6 +17,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 /** How the runner starts, feeds, limits, reads and stops real processes. */
@@ -184,7 +185,7 @@ class SystemGitCommandRunnerTest {
     }
 
     private static List<String> fixture(List<String> fixtureArguments) {
-        String program = System.getProperty("os.name").startsWith("Windows") ? "java.exe" : "java";
+        String program = OS.WINDOWS.isCurrentOs() ? "java.exe" : "java";
         List<String> arguments = new ArrayList<>(List.of(
                 Path.of(System.getProperty("java.home"), "bin", program).toString(),
                 "-cp",

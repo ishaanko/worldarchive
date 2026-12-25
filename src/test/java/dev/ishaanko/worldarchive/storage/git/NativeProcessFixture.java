@@ -5,6 +5,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.List;
+import org.junit.jupiter.api.condition.OS;
 
 /** A separate JVM that the runner tests start in place of Git. */
 public final class NativeProcessFixture {
@@ -85,7 +86,7 @@ public final class NativeProcessFixture {
 
     /** Starts a sleeping child that shares this process's output, then sleeps itself. */
     private static void spawnInherited(String[] arguments) throws Exception {
-        Path java = Path.of(System.getProperty("java.home"), "bin", isWindows() ? "java.exe" : "java");
+        Path java = Path.of(System.getProperty("java.home"), "bin", OS.WINDOWS.isCurrentOs() ? "java.exe" : "java");
         Process child = new ProcessBuilder(List.of(
                         java.toString(),
                         "-cp",
@@ -98,9 +99,5 @@ public final class NativeProcessFixture {
                 .start();
         Files.writeString(Path.of(arguments[1]), Long.toString(child.pid()));
         Thread.sleep(Long.parseLong(arguments[3]));
-    }
-
-    private static boolean isWindows() {
-        return System.getProperty("os.name").startsWith("Windows");
     }
 }
