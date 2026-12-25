@@ -20,6 +20,7 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
@@ -100,13 +101,22 @@ final class CaptureWorkspaceTest {
         Path legacy = Files.createDirectories(captures.resolve(".capture-" + id).resolve("region"));
         Path copied = Files.write(legacy.resolve("r.0.0.mca"), new byte[16]);
         Path marker = Files.writeString(captures.resolve(".capture-" + id + ".worldarchive-owner"), "owner");
-        assertTrue(copied.toFile().setReadOnly());
-        assertTrue(legacy.toFile().setReadOnly());
+        makeReadOnly(copied);
+        makeReadOnly(legacy);
 
         removeAbandonedCaptures();
 
         assertFalse(Files.exists(captures.resolve(".capture-" + id)));
         assertFalse(Files.exists(marker));
+    }
+
+    private static void makeReadOnly(Path path) throws IOException {
+        if (OS.WINDOWS.isCurrentOs()) {
+            // As 0.3.9 did it; File.setReadOnly refuses folders here.
+            Files.setAttribute(path, "dos:readonly", true);
+        } else {
+            assertTrue(path.toFile().setReadOnly());
+        }
     }
 
     /** Starts the other instance and returns the capture folder it holds open. */
