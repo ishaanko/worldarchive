@@ -62,11 +62,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: small, forks: 1, args: "--tests *RemoteUrlPolicyTest --tests *CaptureWorkspaceTest --tests *ZipGoldenArchiveTest --tests *ZipEndToEndTest --tests *BackupRestoreEndToEndTest --tests *DeleteEndToEndTest" }
-          - { name: storage, forks: 1, args: "--tests *CleanupEndToEndTest --tests *GitConversionEndToEndTest --tests *GitStorageEndToEndTest" }
-          - { name: upload, forks: 1, args: "--tests *RemoteUploadEndToEndTest" }
-          - { name: full2, forks: 2, args: "" }
-          - { name: full4, forks: 4, args: "" }
+          - { name: storage, forks: 1, tmp: 'C:\t', args: "--tests *CleanupEndToEndTest" }
+          - { name: d1, forks: 1, tmp: 'D:\t', args: "" }
+          - { name: d4, forks: 4, tmp: 'D:\t', args: "" }
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -81,13 +79,12 @@ jobs:
         uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
 
       - name: Build and check
-        shell: bash
-        env:
-          ARGS: ${{ matrix.args }}
         run: |
-          sed -i 's/maxParallelForks = .*/maxParallelForks = ${{ matrix.forks }}/' build.gradle
-          set -f
-          ./gradlew.bat test --continue --profile $ARGS
+          mkdir ${{ matrix.tmp }}
+          $env:TMP = '${{ matrix.tmp }}'
+          $env:TEMP = '${{ matrix.tmp }}'
+          (Get-Content build.gradle) -replace 'maxParallelForks = .*', 'maxParallelForks = ${{ matrix.forks }}' | Set-Content build.gradle
+          .\gradlew.bat test --continue --profile ${{ matrix.args }}
 
       - name: Upload test reports
         if: always()
