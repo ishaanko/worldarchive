@@ -68,7 +68,7 @@ public record WorldTree(List<Folder> folders, List<SourceFile> files, long byteC
 
     static CaptureChangedException changed(String detail) {
         return new CaptureChangedException(
-                "The world changed while it was copied (" + detail + "). Wait a moment, then try the backup again.");
+                "The world changed while it was copied. Wait a moment, then try the backup again. Reason: " + detail);
     }
 
     private static int depth(String portablePath) {

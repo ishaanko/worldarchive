@@ -249,8 +249,7 @@ public final class SerializedBackupCoordinator {
         try {
             catalog.add(new BackupRecord(capture.manifest(), result));
         } catch (IOException exception) {
-            throw new IOException("The backup was saved, but WorldArchive could not add it to its backup list."
-                    + " It appears there after the game restarts. Reason: " + exception.getMessage(), exception);
+            throw new BackupNotListedException(exception);
         }
         try {
             inventoryStore.save(operation.request.worldId(), capture.inventory());

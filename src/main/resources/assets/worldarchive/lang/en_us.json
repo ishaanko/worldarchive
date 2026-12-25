@@ -336,14 +336,13 @@
     "screen.worldarchive.notice.exit_started": "Creating backup... Keep Minecraft open until it finishes.",
     "screen.worldarchive.notice.exit_done": "Backup finished. You can safely quit Minecraft.",
     "screen.worldarchive.notice.exit_warnings": "Backup made, but a destination had a problem. Open Backups to see which.",
-    "screen.worldarchive.notice.exit_failed": "Backup failed. Your world was saved. Open Backups to see why.",
     "screen.worldarchive.notice.exit_skipped": "Backup skipped. Your world was saved.",
     "screen.worldarchive.notice.exit_cancelled": "Backup cancelled. Your world was saved. A destination that already finished keeps its copy.",
+    "screen.worldarchive.notice.not_listed": "%s",
     "screen.worldarchive.notice.exit_not_made": "Backup failed: %s",
     "screen.worldarchive.notice.save_missing": "The game closed before it saved the world, so no backup was made.",
     "screen.worldarchive.notice.exit_interrupted": "Minecraft closed before the world exit backup finished, so no backup was made.",
     "screen.worldarchive.notice.work_interrupted": "Minecraft closed before WorldArchive finished its work. Check your backups.",
     "screen.worldarchive.notice.scheduled_warnings": "Scheduled backup made, but a destination had a problem",
-    "screen.worldarchive.notice.scheduled_failed": "Scheduled backup failed. Open Backups to see why.",
     "screen.worldarchive.notice.scheduled_not_made": "Scheduled backup failed: %s"
 }

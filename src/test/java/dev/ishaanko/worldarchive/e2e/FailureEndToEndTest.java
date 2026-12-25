@@ -25,6 +25,7 @@ import dev.ishaanko.worldarchive.model.DestinationStatus;
 import dev.ishaanko.worldarchive.model.DestinationType;
 import dev.ishaanko.worldarchive.model.ProgressListener;
 import dev.ishaanko.worldarchive.model.VerificationStatus;
+import dev.ishaanko.worldarchive.runtime.BackgroundNotices;
 import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.nio.file.Files;
@@ -208,6 +209,7 @@ class FailureEndToEndTest {
 
         assertTrue(failure.getCause().getMessage().contains("could not add it to its backup list"),
                 failure.getCause().getMessage());
+        assertEquals("screen.worldarchive.notice.not_listed", BackgroundNotices.exitOutcome(null, failure).key());
         assertEquals(1, engine.records(world.id()).size());
         assertSameFiles(backedUp, await(engine.recovery.restoreBackup(
                 new RestoreBackupRequest(engine.records(world.id()).getFirst().manifest().backupId(),
