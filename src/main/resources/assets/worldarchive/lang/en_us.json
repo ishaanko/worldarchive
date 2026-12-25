@@ -225,7 +225,7 @@
     "screen.worldarchive.settings.more": "More...",
     "screen.worldarchive.settings.no_worlds": "No worlds were found in the saves folder.",
     "screen.worldarchive.settings.notice.copy": "%s is a copy of %s, so it now has its own backup history",
-    "screen.worldarchive.settings.notice.replaced": "%s has a new WorldArchive identity, so its old settings were not kept",
+    "screen.worldarchive.settings.notice.replaced": "%s is a new world. The older world in this folder keeps its own settings",
     "screen.worldarchive.settings.notice.shared": "%s share one WorldArchive identity. Open the world that should keep the backup history first",
     "screen.worldarchive.settings.notice.unreadable": "%s is left out: its WorldArchive identity could not be read (%s)",
     "screen.worldarchive.settings.page": "Page %s of %s",
