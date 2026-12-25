@@ -30,7 +30,6 @@ import java.util.stream.Stream;
 final class ExitBackupGame implements AutoCloseable, BackgroundReports {
     final Engine engine;
     final LiveWorldBackups live;
-    final List<Notice> started = new CopyOnWriteArrayList<>();
     final List<Notice> outcomes = new CopyOnWriteArrayList<>();
     private final CountDownLatch reached = new CountDownLatch(1);
     private volatile OperationPhase holdAt;
@@ -76,18 +75,31 @@ final class ExitBackupGame implements AutoCloseable, BackgroundReports {
     void leaveAndHoldAt(TestWorld world, OperationPhase phase) throws InterruptedException {
         holdAt = phase;
         leave(world);
+        awaitHeld(phase);
+    }
+
+    void finishAndHoldAt(OperationPhase phase) throws Exception {
+        holdAt = phase;
+        startUnfinished();
+        awaitHeld(phase);
+    }
+
+    private void awaitHeld(OperationPhase phase) throws InterruptedException {
         if (!reached.await(Engine.TIMEOUT.toSeconds(), TimeUnit.SECONDS)) {
             throw new AssertionError("The backup never got to " + phase + ": " + outcomes);
         }
     }
 
-    /** What the runtime does when the game starts. */
     void finishUnfinished() throws Exception {
-        List<ExitRecord> exits = await(engine.graph.removeAbandonedCaptures());
-        live.addUnfinished(exits);
-        await(engine.graph.prime(Optional.empty(), engine.graph.current().orElseThrow()));
-        live.finishUnfinished();
+        startUnfinished();
         awaitIdle();
+    }
+
+    /** What the runtime does when the game starts. */
+    private void startUnfinished() throws Exception {
+        List<ExitRecord> exits = await(engine.graph.removeAbandonedCaptures());
+        await(engine.graph.prime(Optional.empty(), engine.graph.current().orElseThrow()));
+        live.finishUnfinished(exits);
     }
 
     void cancel() {
@@ -124,8 +136,7 @@ final class ExitBackupGame implements AutoCloseable, BackgroundReports {
     }
 
     @Override
-    public ExitReport exitStarted(Notice notice, Runnable cancelBackup) {
-        started.add(notice);
+    public ExitReport exitStarted(Runnable cancelBackup) {
         cancel = cancelBackup;
         return new ExitReport() {
             @Override

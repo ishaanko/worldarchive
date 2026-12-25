@@ -5,7 +5,6 @@ import dev.ishaanko.worldarchive.core.WorldTree.Folder;
 import dev.ishaanko.worldarchive.core.WorldTree.SourceFile;
 import dev.ishaanko.worldarchive.model.BackupId;
 import dev.ishaanko.worldarchive.model.BackupManifest;
-import dev.ishaanko.worldarchive.model.BackupTrigger;
 import dev.ishaanko.worldarchive.model.CaptureProgressListener;
 import dev.ishaanko.worldarchive.model.GameVersionStamp;
 import dev.ishaanko.worldarchive.support.Digests;
@@ -72,7 +71,7 @@ public final class FileSystemBackupCaptureFactory {
             CaptureProgressListener progressListener)
             throws IOException, InterruptedException {
         Path world = realWorld(request.worldDirectory());
-        CaptureWorkspace.Lease lease = workspace.open(world, backupId, request.trigger() == BackupTrigger.WORLD_EXIT);
+        CaptureWorkspace.Lease lease = workspace.open(world, backupId);
         try {
             Copy copy = new Copy(world, saver, mark, lease.path(), progressListener);
             WorldInventory inventory = copy.untilStable();
@@ -89,8 +88,7 @@ public final class FileSystemBackupCaptureFactory {
                     inventory.contentSha256(),
                     inventory.inventorySha256(),
                     gameVersion);
-            lease.exit().ifPresent(exit -> exit.prepare(manifest, copy.stagedFolders, inventory));
-            return new CapturedBackup(new BackupCapture(lease.path(), manifest, inventory), lease);
+            return new CapturedBackup(new BackupCapture(lease.path(), manifest, inventory), copy.stagedFolders, lease);
         } catch (IOException | InterruptedException | RuntimeException | Error failure) {
             lease.closeAfterFailure(failure);
             throw failure;
@@ -167,9 +165,20 @@ public final class FileSystemBackupCaptureFactory {
         }
     }
 
+    ExitRecord beginExitRecord(BackupId backupId) throws IOException {
+        return workspace.beginExitRecord(backupId);
+    }
+
     /** Returns the exit backups that ended games did not finish. No other game instance finishes them now. */
     public List<ExitRecord> removeAbandonedCaptures() throws IOException {
         return workspace.removeAbandoned();
+    }
+
+    /** The private copy of an earlier game does not hold what was captured, so no backup may be made from it. */
+    public static final class DamagedCopyException extends IOException {
+        private DamagedCopyException(String path) {
+            super("The copy of the world is damaged: " + path);
+        }
     }
 
     /** Reads every file again: after a power loss, a file can miss what was written to it last. */

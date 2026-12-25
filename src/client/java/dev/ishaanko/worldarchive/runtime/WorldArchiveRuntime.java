@@ -3,6 +3,7 @@ package dev.ishaanko.worldarchive.runtime;
 import com.mojang.blaze3d.platform.SDLEventHandler;
 import com.mojang.blaze3d.systems.RenderSystem;
 import dev.ishaanko.worldarchive.config.WorldArchiveConfig;
+import dev.ishaanko.worldarchive.core.ExitRecord;
 import dev.ishaanko.worldarchive.core.FileSystemBackupCaptureFactory;
 import dev.ishaanko.worldarchive.core.SourceCaptureObserver;
 import dev.ishaanko.worldarchive.model.SafeText;
@@ -13,6 +14,7 @@ import dev.ishaanko.worldarchive.ui.BackupClientFacade;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletionStage;
@@ -48,7 +50,7 @@ public final class WorldArchiveRuntime {
     private final RuntimeBackgroundBackupMonitor monitor;
     private final LiveWorldBackups live;
     private final RuntimeClientFacade facade;
-    private CompletionStage<Void> unfinishedBackupsKnown;
+    private CompletionStage<List<ExitRecord>> unfinishedBackups;
 
     private WorldArchiveRuntime(Minecraft minecraft) {
         this.minecraft = minecraft;
@@ -95,10 +97,7 @@ public final class WorldArchiveRuntime {
     private void start() {
         new FabricLifecycle(live, this::shutdown).register();
         monitor.register();
-        unfinishedBackupsKnown = graph.removeAbandonedCaptures().thenApply(exits -> {
-            live.addUnfinished(exits);
-            return exits.stream().anyMatch(exit -> !exit.tried());
-        }).thenAcceptBoth(monitor.firstScreen(), (finishesLastExit, shown) -> monitor.showKeptNotice(finishesLastExit));
+        unfinishedBackups = graph.removeAbandonedCaptures();
         SettingsService settings = ClientSettingsAccess.service();
         settings.addConfigurationGuard(graph::admitSettingsChange);
         settings.addConfigurationListener(this::reload);
@@ -121,8 +120,11 @@ public final class WorldArchiveRuntime {
         installed.ifPresent(state -> {
             resolver.configure(state.config());
             live.reconcile();
-            unfinishedBackupsKnown.thenCombine(graph.prime(previous, state), (known, primed) -> primed)
-                    .thenRun(live::finishUnfinished);
+            CompletionStage<Void> primed = graph.prime(previous, state);
+            if (previous.isEmpty()) {
+                unfinishedBackups.thenCombine(primed, (exits, listed) -> exits)
+                        .thenAcceptBoth(monitor.firstScreen(), (exits, shown) -> live.finishUnfinished(exits));
+            }
         });
         graph.current().ifPresent(state -> state.config().worlds().forEach(
                 world -> unsavedWorlds.remove(world.worldId(), world.path())));
@@ -146,9 +148,10 @@ public final class WorldArchiveRuntime {
                     : graph.gate().awaitIdle(QUIT_WAIT);
             if (!finished) {
                 LOGGER.warn("WorldArchive work did not finish before the game closed; it was stopped");
-                monitor.keep(live.exitBackupsRunning() == 1
-                        ? BackgroundNotices.exitInterrupted()
-                        : BackgroundNotices.workInterrupted());
+                // What became of an exit backup, the next start finds out and says.
+                if (!live.exitBackupsRunning()) {
+                    monitor.keep(BackgroundNotices.workInterrupted());
+                }
             }
             if (!graph.shutdown(finished, CLEANUP_WAIT)) {
                 LOGGER.warn("WorldArchive work did not stop in time; the next start removes what it left");

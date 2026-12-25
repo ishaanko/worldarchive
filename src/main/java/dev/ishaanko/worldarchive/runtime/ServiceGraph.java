@@ -143,7 +143,7 @@ public final class ServiceGraph {
         return CompletableFuture.allOf(tools, scan);
     }
 
-    /** Removes the world copies that a crash left behind; what a quit cuts off, the next start removes. */
+    /** Removes the world copies that ended games left behind, and returns the exit backups that they cut off. */
     public CompletionStage<List<ExitRecord>> removeAbandonedCaptures() {
         return AsyncTasks.supply(startWork, () -> {
             try {

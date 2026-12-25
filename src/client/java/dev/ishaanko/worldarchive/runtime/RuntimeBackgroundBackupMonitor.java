@@ -35,6 +35,7 @@ final class RuntimeBackgroundBackupMonitor implements BackgroundReports {
     }
 
     void register() {
+        firstScreen.thenRun(this::showKeptNotice);
         // Toasts get no input of their own, so a click on a Cancel button is consumed here.
         ScreenEvents.AFTER_INIT.register((client, screen, width, height) -> {
             ScreenMouseEvents.allowMouseClick(screen).register((ignoredScreen, event) -> {
@@ -60,8 +61,8 @@ final class RuntimeBackgroundBackupMonitor implements BackgroundReports {
     }
 
     @Override
-    public ExitReport exitStarted(Notice notice, Runnable cancel) {
-        ExitToast report = new ExitToast(notice, cancel);
+    public ExitReport exitStarted(Runnable cancel) {
+        ExitToast report = new ExitToast(cancel);
         onRenderThread(report::show);
         return report;
     }
@@ -116,20 +117,13 @@ final class RuntimeBackgroundBackupMonitor implements BackgroundReports {
         return false;
     }
 
-    /** The quit could not know whether the backup it cut off can be finished; this start does. */
-    void showKeptNotice(boolean finishesLastExit) {
-        onRenderThread(() -> {
-            try {
-                notices.showKept(notice -> {
-                    if (!finishesLastExit || !notice.equals(BackgroundNotices.exitInterrupted())) {
-                        showOutcome(null, notice);
-                    }
-                });
-            } catch (IOException failure) {
-                LOGGER.warn("The notice kept from the last session could not be read: {}",
-                        SafeText.from(failure, "no reason was given", 300));
-            }
-        });
+    private void showKeptNotice() {
+        try {
+            notices.showKept(notice -> showOutcome(null, notice));
+        } catch (IOException failure) {
+            LOGGER.warn("The notice kept from the last session could not be read: {}",
+                    SafeText.from(failure, "no reason was given", 300));
+        }
     }
 
     // A toast that is too small for the outcome, or that the manager dropped when the player left a world, is replaced.
@@ -162,17 +156,16 @@ final class RuntimeBackgroundBackupMonitor implements BackgroundReports {
 
     // Progress may arrive before the render thread made the toast.
     private final class ExitToast implements ExitReport {
-        private final Notice started;
         private final Runnable cancel;
         private volatile BackupProgressToast toast;
 
-        private ExitToast(Notice started, Runnable cancel) {
-            this.started = started;
+        private ExitToast(Runnable cancel) {
             this.cancel = cancel;
         }
 
         private void show() {
-            BackupProgressToast created = new BackupProgressToast(minecraft, text(started), cancel);
+            BackupProgressToast created = new BackupProgressToast(
+                    minecraft, text(BackgroundNotices.exitStarted()), cancel);
             toast = created;
             cancellable.add(created);
             minecraft.gui.toastManager().addToast(created);

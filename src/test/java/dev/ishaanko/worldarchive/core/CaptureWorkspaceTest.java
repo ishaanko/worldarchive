@@ -70,12 +70,12 @@ final class CaptureWorkspaceTest {
         CaptureWorkspace workspace = new CaptureWorkspace(captures);
         Thread.currentThread().interrupt();
         try {
-            assertThrows(FileLockInterruptionException.class, () -> workspace.open(world, BackupId.create(), false));
+            assertThrows(FileLockInterruptionException.class, () -> workspace.open(world, BackupId.create()));
         } finally {
             Thread.interrupted();
         }
 
-        try (CaptureWorkspace.Lease lease = workspace.open(world, BackupId.create(), false)) {
+        try (CaptureWorkspace.Lease lease = workspace.open(world, BackupId.create())) {
             Path owner = lease.path().getParent();
             assertTrue(Files.isDirectory(lease.path()));
             try (Stream<Path> entries = Files.list(captures)) {

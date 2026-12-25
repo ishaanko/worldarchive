@@ -7,8 +7,8 @@ import dev.ishaanko.worldarchive.model.BackupManifest;
 import dev.ishaanko.worldarchive.model.BackupOperation;
 import dev.ishaanko.worldarchive.model.BackupRecord;
 import dev.ishaanko.worldarchive.model.BackupResult;
+import dev.ishaanko.worldarchive.model.BackupTrigger;
 import dev.ishaanko.worldarchive.model.DestinationResult;
-import dev.ishaanko.worldarchive.model.DestinationStatus;
 import dev.ishaanko.worldarchive.model.DestinationType;
 import dev.ishaanko.worldarchive.model.OperationId;
 import dev.ishaanko.worldarchive.model.OperationPhase;
@@ -107,15 +107,12 @@ public final class SerializedBackupCoordinator {
         return operation.result;
     }
 
-    /**
-     * Finishes an exit backup of an earlier game from its private copy, never from the world. A try that makes no copy
-     * leaves it for the next start while the record allows one.
-     */
+    /** Finishes an exit backup of an earlier game from its private copy, never from the world. */
     public CompletableFuture<BackupResult> finishExitBackup(
             CreateBackupRequest request, ExitRecord exit, BackupCapture copy, ProgressListener listener) {
         Operation operation = new Operation(request, exit.backupId(), destinationSelector.select(request), listener);
-        operation.capture = new CapturedBackup(copy, new CaptureWorkspace.Lease(copy.worldDirectory(), Optional.of(exit)));
-        operation.finishing = true;
+        operation.exit = Optional.of(exit);
+        operation.capture = new CapturedBackup(copy, List.of(), new CaptureWorkspace.Lease(copy.worldDirectory()));
         operation.lane.add();
         operation.attach(AsyncTasks.supplyInterruptible(executor, () -> {
             captureFactory.requireIntact(copy, (completed, total) ->
@@ -148,6 +145,9 @@ public final class SerializedBackupCoordinator {
             throws IOException, InterruptedException {
         CreateBackupRequest request = operation.request;
         operation.report(OperationPhase.PREPARING, 0, 0, "Preparing to copy the world");
+        if (request.trigger() == BackupTrigger.WORLD_EXIT) {
+            operation.exit = Optional.of(captureFactory.beginExitRecord(operation.backupId));
+        }
         try (WorldOperationGate.Permit turn = captureMutex.enter(request.worldId())) {
             Optional<WorldInventory> previous = Optional.empty();
             try {
@@ -159,12 +159,8 @@ public final class SerializedBackupCoordinator {
             CapturedBackup captured = captureFactory.capture(
                     request, saver, mark, operation.backupId, clock.instant(), previous, (completed, total) ->
                             operation.report(OperationPhase.READING, completed, total, "Copying world files"));
-            // In one step with a cancel, so a cancelled backup never has a complete record.
-            synchronized (operation.lane) {
-                operation.capture = captured;
-                if (!operation.cancelRequested) {
-                    captured.lease().exit().ifPresent(ExitRecord::complete);
-                }
+            if (!operation.cancelRequested) {
+                operation.exit.ifPresent(exit -> exit.complete(captured));
             }
             return captured;
         }
@@ -214,7 +210,7 @@ public final class SerializedBackupCoordinator {
                 operation.permit = permit;
                 capture = operation.cancelRequested ? null : operation.capture.capture();
             }
-            if (capture == null || operation.finishing && deletedByPlayer(operation.capture.lease().exit().get())) {
+            if (capture == null) {
                 finish(operation, null, cancellation());
                 return;
             }
@@ -285,39 +281,15 @@ public final class SerializedBackupCoordinator {
             throw new BackupNotListedException(exception);
         }
         try {
-            if (operation.finishing && hasNewerBackup(capture.manifest())) {
-                return;
+            // An exit backup that this start finishes can be older than the last backup.
+            if (catalog.list(operation.request.worldId()).stream().noneMatch(
+                    other -> other.manifest().createdAt().isAfter(capture.manifest().createdAt()))) {
+                inventoryStore.save(operation.request.worldId(), capture.inventory());
             }
-            inventoryStore.save(operation.request.worldId(), capture.inventory());
         } catch (IOException exception) {
             operation.report(OperationPhase.PUBLISHING, bytes, bytes,
                     "The file list for the next backup could not be saved.");
         }
-    }
-
-    /** A damaged list proves nothing: the scan of the backup folders may not have found everything again. */
-    public boolean deletedByPlayer(ExitRecord exit) throws IOException {
-        return exit.wasListed() && !catalog.lostRecords() && catalog.find(exit.backupId()).isEmpty();
-    }
-
-    private boolean hasNewerBackup(BackupManifest manifest) throws IOException {
-        return catalog.list(manifest.worldId()).stream()
-                .anyMatch(other -> other.manifest().createdAt().isAfter(manifest.createdAt()));
-    }
-
-    /** Only a game that closes shuts the executor down, and then it cuts off what still runs. */
-    private boolean leavesForNextStart(
-            Operation operation, CapturedBackup capture, BackupResult result, Throwable failure) {
-        Optional<ExitRecord> exit = capture.lease().exit().filter(ExitRecord::isComplete);
-        if (exit.isEmpty() || operation.cancelRequested
-                || failure instanceof CancellationException || failure instanceof DamagedCopyException) {
-            return false;
-        }
-        if (executor.isShutdown()) {
-            return result == null || result.destinations().stream()
-                    .anyMatch(destination -> destination.status() == DestinationStatus.FAILED);
-        }
-        return operation.finishing && (result == null || !result.hasCopy()) && exit.get().mayTryAgain();
     }
 
     private void finish(Operation operation, BackupResult result, Throwable failure) {
@@ -342,7 +314,12 @@ public final class SerializedBackupCoordinator {
                 lane.writer = next;
             }
         }
-        if (capture != null && !leavesForNextStart(operation, capture, result, failure)) {
+        // Only a closing game shuts the executor down. It cuts exit backups off, and the next start looks at them.
+        boolean leftForNextStart = operation.exit.isPresent() && !operation.cancelRequested && executor.isShutdown();
+        if (!leftForNextStart) {
+            operation.exit.ifPresent(ExitRecord::delete);
+        }
+        if (capture != null && !leftForNextStart) {
             try {
                 capture.close();
             } catch (IOException exception) {
@@ -434,18 +411,14 @@ public final class SerializedBackupCoordinator {
             // failure.
             @Override
             public boolean cancel(boolean mayInterruptIfRunning) {
-                CapturedBackup cancelledCapture;
                 synchronized (lane) {
                     if (stage != Stage.RUNNING) {
                         return false;
                     }
                     cancelRequested = true;
-                    cancelledCapture = capture;
                 }
                 // At once, so a game that is killed right after the click does not finish the backup at its next start.
-                if (cancelledCapture != null) {
-                    cancelledCapture.lease().forget();
-                }
+                exit.ifPresent(ExitRecord::delete);
                 boolean cancelled = super.cancel(mayInterruptIfRunning);
                 stopWork();
                 return cancelled;
@@ -454,14 +427,11 @@ public final class SerializedBackupCoordinator {
         private final List<InterruptibleFuture<?>> tasks = new ArrayList<>();
         private Stage stage = Stage.RUNNING;
         private volatile boolean cancelRequested;
+        private volatile Optional<ExitRecord> exit = Optional.empty();
         private CapturedBackup capture;
         private WorldOperationGate.Permit permit;
-        private boolean finishing;
 
-        private Operation(
-                CreateBackupRequest request,
-                BackupId backupId,
-                List<BackupBackend> backends,
+        private Operation(CreateBackupRequest request, BackupId backupId, List<BackupBackend> backends,
                 ProgressListener listener) {
             this.request = request;
             this.backupId = backupId;

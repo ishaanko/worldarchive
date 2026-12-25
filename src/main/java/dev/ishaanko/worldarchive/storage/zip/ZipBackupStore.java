@@ -72,15 +72,6 @@ public final class ZipBackupStore {
         ZipFolder folder = openFolder(archive);
         return folder.locked(() -> {
             folder.sweep();
-            // Only a game that ended before it recorded the backup leaves its archive behind.
-            if (Files.exists(archive.archive(), LinkOption.NOFOLLOW_LINKS)) {
-                ZipVerification existing = verify(archive.archive());
-                if (!existing.valid() || !existing.manifest().equals(Optional.of(capture.manifest()))) {
-                    throw new ZipBackupException("The ZIP folder already holds a damaged file for this backup, "
-                            + archive.name() + ". Verify says what is wrong with it.");
-                }
-                return new ZipBackupArtifact(capture.manifest(), archive.archive());
-            }
             try {
                 writeAndPublish(capture, archive, progress);
             } catch (IOException failure) {

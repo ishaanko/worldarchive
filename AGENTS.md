@@ -73,13 +73,13 @@ The coordinator lets one capture copy a world at a time and writes the backups o
 The capture (`FileSystemBackupCaptureFactory`) copies the world into `capture-temp` with up to four workers and hashes each file while it copies it. A capture of the open world holds the world as of one save: right after the save, still on the server thread, the state of every file is read (`WorldTree.afterSave`), and a copy counts only when its file still has that state after it was read twice. A pause between the save and that look makes later writes have a later file time: 20 ms, and 2 seconds more on a disk where every file time is a whole second. The files that the game writes while autosave is paused are copied first, so a later write seldom matters. A capture of a closed world reads a file a second time only when the file changed during the copy, or when its time is within 10 seconds of the newest file's or of the clock, or later. The capture asks the caller's `WorldSaver` before each of its three attempts: the open world is then saved again, and a closed one needs no save. When the world changed, it tries again and copies only the changed files. When the server stops while a copy waits for a new save, the copy goes on as one of a closed world after the final save, and fails without that save. Destination work starts only after the capture is complete. Each enabled backend (`WorldGitSnapshotStore`, `ZipBackupBackend`) writes its copy from the capture and returns a `DestinationResult`. The ZIP archive holds the exact files. The Git snapshot holds region files as buckets, after proving that the buckets rebuild the captured file, so a Git restore gives the same chunks and timestamps but not the same bytes. The Git backend then uploads to the world's remote when the upload setting (`RemoteUpload`) allows it; a snapshot that stays local is `NOT_SYNCED`, which is not a failure. The coordinator records one `BackupRecord` in the catalog, updates the world's inventory, and deletes the capture. The UI screens render the catalog.
 
 A world exit backup can outlive its game. An `ExitRecord` lies beside its capture: empty at first, and with the
-manifest, folders, sizes and hashes once the copy is complete. When the game ends before the backup does, the capture
-stays. The next start takes it over (`CaptureWorkspace`), waits for the scan of the backup folders, reads and hashes
-the whole copy again, and only then writes the destinations (`finishExitBackup`), with the ID and time of the exit. A
-destination that already holds the backup proves its copy instead of writing it. Nothing reads the world. The record
-is deleted before its capture and at once on a cancel, so a capture without one is never finished. It also remembers
-that the backup list named the backup: one that the player deleted since is not finished. After three starts
-that tried, or when anything is missing or damaged, the capture is deleted and the player reads that no backup was made.
+manifest, folders, sizes and hashes once the copy is complete. It is deleted before its capture, and at once on a
+cancel. When a closing or killed game cuts the backup off, both stay, and only the next start decides and tells the
+player. It takes them over (`CaptureWorkspace`) and waits for the scan of the backup folders. When the backup list
+names the backup, a destination already has it: nothing is written, and the player reads whether every destination has
+it. Otherwise it reads and hashes the whole copy again and writes the destinations once (`finishExitBackup`), with the
+ID and time of the exit. Nothing reads the world. However that ends, the capture is deleted; only a try that is cut off
+again keeps it, at most three times.
 
 ## Where code lives
 

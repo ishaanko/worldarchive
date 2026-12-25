@@ -38,14 +38,11 @@ public final class TriggerCheck {
             BackupWorldContext world,
             BackupTrigger trigger,
             Optional<String> label) {
-        return evaluate(state, storageIssue, new CreateBackupRequest(
-                world.worldId(), world.worldDirectory(), world.displayName(), label, trigger));
-    }
-
-    static Decision evaluate(RuntimeState state, Optional<String> storageIssue, CreateBackupRequest request) {
         if (storageIssue.isPresent()) {
             return new Decision.Refused(Reason.STORAGE_PROBLEM, storageIssue.get());
         }
+        CreateBackupRequest request = new CreateBackupRequest(
+                world.worldId(), world.worldDirectory(), world.displayName(), label, trigger);
         boolean selected;
         try {
             selected = !state.selector().select(request).isEmpty();
@@ -56,14 +53,14 @@ public final class TriggerCheck {
         if (selected) {
             return new Decision.Proceed(request);
         }
-        if (state.config().world(request.worldId()).filter(configured -> !configured.enabled()).isPresent()) {
+        if (state.config().world(world.worldId()).filter(configured -> !configured.enabled()).isPresent()) {
             return new Decision.Refused(Reason.WORLD_OFF, "Backups are off for this world in WorldArchive settings.");
         }
         if (state.selector().hasConfiguredDestination(request)) {
             return new Decision.Refused(Reason.GIT_MISSING, state.selector().warning()
                     .orElse("Git backups are off until WorldArchive has checked Git. Try again in a moment."));
         }
-        return new Decision.Refused(Reason.TRIGGER_OFF, "No backup destination takes " + name(request.trigger())
+        return new Decision.Refused(Reason.TRIGGER_OFF, "No backup destination takes " + name(trigger)
                 + " backups. Turn one on in WorldArchive settings.");
     }
 

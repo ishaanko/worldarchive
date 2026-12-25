@@ -13,6 +13,7 @@ import dev.ishaanko.worldarchive.model.BackupId;
 import dev.ishaanko.worldarchive.model.BackupRecord;
 import dev.ishaanko.worldarchive.model.BackupStatus;
 import dev.ishaanko.worldarchive.model.BackupTrigger;
+import dev.ishaanko.worldarchive.model.DestinationResult;
 import dev.ishaanko.worldarchive.model.DestinationType;
 import dev.ishaanko.worldarchive.model.OperationPhase;
 import dev.ishaanko.worldarchive.model.ProgressListener;
@@ -36,6 +37,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** The game ends after a world exit backup copied the world, and the next start finishes the backup from the copy. */
 class UnfinishedExitBackupEndToEndTest {
@@ -109,29 +111,42 @@ class UnfinishedExitBackupEndToEndTest {
         assertEquals(0, game.engine.catalog.find(next).orElseThrow().manifest().changedFileCount());
     }
 
-    /** The game was killed after both copies were made and before the backup was listed; then one copy was lost. */
+    /** The game ended when ZIP was done, and before Git was done and the backup was listed. */
     @ParameterizedTest
-    @EnumSource(DestinationType.class)
-    void aDestinationThatFinishedBeforeTheEndIsNotWrittenAgain(DestinationType missing) throws Exception {
-        killTheGameWhenBothCopiesAreMade(Engine.defaultConfig());
+    @ValueSource(booleans = {true, false})
+    void aBackupThatOneDestinationAlreadyHasIsNotCompleted(boolean gitIsOffNow) throws Exception {
+        endTheGameWhenBothCopiesAreMade();
+        BackupId backupId = onlyBackup().manifest().backupId();
         Files.delete(game.engine.catalogFile());
-        BackupId backupId = BackupId.parse(onlyArchive().getFileName().toString().replaceAll(".* - |\\.zip", ""));
-        if (missing == DestinationType.ZIP) {
-            Files.delete(onlyArchive());
-        } else {
-            GitCli.git(game.engine.git.repositoryFor(world.id()),
-                    "update-ref", "-d", "refs/heads/worldarchive/" + world.id() + "/" + backupId);
-        }
+        GitCli.git(game.engine.git.repositoryFor(world.id()),
+                "update-ref", "-d", "refs/heads/worldarchive/" + world.id() + "/" + backupId);
 
-        play(Engine.defaultConfig(), NEXT_START).finishUnfinished();
+        play(gitIsOffNow ? Engine.onlyDestination(DestinationType.ZIP) : Engine.defaultConfig(), NEXT_START)
+                .finishUnfinished();
 
-        assertEquals(List.of("finish_done"), outcomes());
+        assertEquals(List.of(gitIsOffNow ? "finish_done" : "exit_warnings"), outcomes());
         BackupRecord backup = onlyBackup();
         assertEquals(backupId, backup.manifest().backupId());
-        assertEquals(2, backup.result().destinations().size());
-        assertEquals(BackupStatus.SUCCESS, backup.result().status());
-        assertTrue(Files.isRegularFile(onlyArchive()));
+        assertEquals(List.of(DestinationType.ZIP),
+                backup.result().destinations().stream().map(DestinationResult::destination).toList());
         TestWorld.assertSameFiles(atExit, restore(backupId));
+        assertNoCopyIsLeft();
+    }
+
+    @Test
+    void aWorldThatIsOffNowGetsNoBackupAndNoWordThatOneIsFinished() throws Exception {
+        endTheGameBeforeAnyDestination(Engine.defaultConfig());
+        WorldArchiveConfig off = Engine.defaultConfig(new WorldConfig(
+                world.id(), false, world.path(), Optional.empty(), Optional.empty(), StoragePolicy.defaults()));
+        play(off, NEXT_START).finishUnfinished();
+        assertEquals(List.of("exit_not_made"), outcomes());
+        assertEquals(List.of(), game.engine.records(world.id()));
+        assertNoCopyIsLeft();
+        game.close();
+
+        endTheGameWhenBothCopiesAreMade();
+        play(off, NEXT_START).finishUnfinished();
+        assertEquals(List.of("exit_warnings"), outcomes());
         assertNoCopyIsLeft();
     }
 
@@ -165,54 +180,32 @@ class UnfinishedExitBackupEndToEndTest {
         assertNoCopyIsLeft();
     }
 
-    /** The backup list names the copies that were finished, and the player deletes the backup between two tries. */
     @Test
-    void aBackupThatThePlayerDeletesIsNotFinished() throws Exception {
-        killTheGameWhenBothCopiesAreMade(Engine.defaultConfig());
-        play(Engine.defaultConfig(new WorldConfig(
-                world.id(), false, world.path(), Optional.empty(), Optional.empty(), StoragePolicy.defaults())), NEXT_START)
-                .finishUnfinished();
-        assertEquals(List.of("finish_later"), outcomes());
-        game.engine.delete(onlyBackup().manifest().backupId(), ProgressListener.NO_OP);
-        game.close();
-
-        play(Engine.defaultConfig(), NEXT_START).finishUnfinished();
-
-        assertEquals(List.of(), outcomes());
-        assertEquals(List.of(), game.engine.records(world.id()));
-        assertNoCopyIsLeft();
-    }
-
-    @Test
-    void aListedCopyOnADriveThatIsAwayStaysListed() throws Exception {
-        Path drive = Files.createDirectory(root.resolve("drive"));
-        WorldArchiveConfig defaults = Engine.defaultConfig();
-        WorldArchiveConfig config = defaults.withZip(defaults.zip().withDestination(Optional.of(drive)));
-        killTheGameWhenBothCopiesAreMade(config);
-        Path away = Files.move(drive, root.resolve("away"));
-
-        play(config, NEXT_START).finishUnfinished();
-        Files.move(away, drive);
-
-        assertEquals(List.of("exit_warnings"), outcomes());
-        BackupRecord backup = onlyBackup();
-        assertTrue(backup.result().destination(DestinationType.GIT).orElseThrow().isDurable());
-        assertTrue(backup.result().destination(DestinationType.ZIP).orElseThrow().isDurable());
-    }
-
-    @Test
-    void threeStartsTryAndThenTheCopyIsRemoved() throws Exception {
+    void aFailedDestinationIsToldAndNotTriedAgain() throws Exception {
         WorldArchiveConfig defaults = Engine.onlyDestination(DestinationType.ZIP);
         WorldArchiveConfig away =
                 defaults.withZip(defaults.zip().withDestination(Optional.of(root.resolve("unplugged drive"))));
         endTheGameBeforeAnyDestination(away);
 
-        for (String outcome : List.of("finish_later", "finish_later", "exit_not_made")) {
-            play(away, NEXT_START).finishUnfinished();
-            assertEquals(List.of(outcome), outcomes());
+        play(away, NEXT_START).finishUnfinished();
+
+        assertEquals(List.of("exit_not_made"), outcomes());
+        assertNoCopyIsLeft();
+    }
+
+    @Test
+    void threeStartsThatAreCutOffTryAndThenTheCopyIsRemoved() throws Exception {
+        endTheGameBeforeAnyDestination(Engine.defaultConfig());
+        for (int start = 1; start <= 3; start++) {
+            play(Engine.defaultConfig(), NEXT_START).finishAndHoldAt(OperationPhase.WRITING);
             game.close();
+            assertEquals(List.of(), outcomes());
         }
 
+        play(Engine.defaultConfig(), NEXT_START).finishUnfinished();
+
+        assertEquals(INTERRUPTED, outcomes());
+        assertEquals(List.of(), game.engine.records(world.id()));
         assertNoCopyIsLeft();
     }
 
@@ -289,12 +282,10 @@ class UnfinishedExitBackupEndToEndTest {
         game.close();
     }
 
-    /** The game that goes on here also lists the backup. */
-    private void killTheGameWhenBothCopiesAreMade(WorldArchiveConfig config) throws Exception {
-        play(config, EXIT).leaveAndHoldAt(world, OperationPhase.PUBLISHING);
-        Path killed = copyOfCaptures();
+    /** The backup is listed, and its copy is still there. */
+    private void endTheGameWhenBothCopiesAreMade() throws Exception {
+        play(Engine.defaultConfig(), EXIT).leaveAndHoldAt(world, OperationPhase.PUBLISHING);
         game.close();
-        bringBackCaptures(killed);
     }
 
     private ExitBackupGame play(WorldArchiveConfig config, Instant now) {
