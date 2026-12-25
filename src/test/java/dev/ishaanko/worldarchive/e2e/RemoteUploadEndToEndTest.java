@@ -13,8 +13,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import dev.ishaanko.worldarchive.config.FolderOrigin;
+import dev.ishaanko.worldarchive.config.GitDestinationConfig;
 import dev.ishaanko.worldarchive.config.RemoteUpload;
 import dev.ishaanko.worldarchive.config.WorldArchiveConfig;
+import dev.ishaanko.worldarchive.core.LockingWorldOperationGate;
 import dev.ishaanko.worldarchive.core.SourceCaptureObserver;
 import dev.ishaanko.worldarchive.model.BackupId;
 import dev.ishaanko.worldarchive.model.BackupOperation;
@@ -23,17 +26,23 @@ import dev.ishaanko.worldarchive.model.BackupStatus;
 import dev.ishaanko.worldarchive.model.BackupTrigger;
 import dev.ishaanko.worldarchive.model.DestinationResult;
 import dev.ishaanko.worldarchive.model.DestinationStatus;
+import dev.ishaanko.worldarchive.model.DestinationType;
 import dev.ishaanko.worldarchive.model.OperationPhase;
 import dev.ishaanko.worldarchive.model.ProgressListener;
 import dev.ishaanko.worldarchive.model.SyncStatus;
+import dev.ishaanko.worldarchive.recovery.BackupRecoveryService;
+import dev.ishaanko.worldarchive.storage.git.GitBackendSettings;
+import dev.ishaanko.worldarchive.storage.git.GitCommandTimeoutException;
+import dev.ishaanko.worldarchive.storage.git.LfsTestServer;
 import dev.ishaanko.worldarchive.storage.git.RegionFileBuilder;
+import dev.ishaanko.worldarchive.storage.git.SystemGitCommandRunner;
+import dev.ishaanko.worldarchive.storage.git.WorldGitSnapshotStore;
 import dev.ishaanko.worldarchive.ui.model.BackupOutcomeSummary;
 import dev.ishaanko.worldarchive.ui.model.BackupRow;
 import dev.ishaanko.worldarchive.ui.model.BackupText;
 import dev.ishaanko.worldarchive.ui.model.DeleteBatchSummary;
 import dev.ishaanko.worldarchive.ui.model.SyncBatch;
 import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -44,11 +53,15 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -121,7 +134,7 @@ class RemoteUploadEndToEndTest {
         Path remote = bareRepository(root.resolve("batch.git"));
         TestWorld world = TestWorld.create(root.resolve("saves"), "Batch");
         engine = start(remoteConfig(world, remote, RemoteUpload.ONLY_WITH_SYNC));
-        List<BackupId> made = threeBackups(world);
+        List<BackupId> made = backups(world, 3);
         SyncBatch batch = selected(made.get(2), made.get(0), made.get(1));
 
         List<BackupResult> results = await(engine.recovery.syncBackups(
@@ -137,31 +150,17 @@ class RemoteUploadEndToEndTest {
         assertEquals(remoteBranches(remote).get(made.get(2)), remoteMain(remote));
     }
 
-    /** The remote is away only while the middle backup uploads; the batch goes on without it. */
     @Test
-    void aFailedUploadIsNamedAndTheRestOfTheBatchStillUploads() throws Exception {
-        Path remote = bareRepository(root.resolve("flaky.git"));
-        Path away = root.resolve("flaky-away.git");
-        TestWorld world = TestWorld.create(root.resolve("saves"), "Flaky");
+    void aRefusedUploadIsNamedAndTheRestOfTheBatchStillUploads() throws Exception {
+        Path remote = bareRepository(root.resolve("picky.git"));
+        TestWorld world = TestWorld.create(root.resolve("saves"), "Picky");
         engine = start(remoteConfig(world, remote, RemoteUpload.ONLY_WITH_SYNC));
-        List<BackupId> made = threeBackups(world);
+        List<BackupId> made = backups(world, 3);
         SyncBatch batch = selected(made.toArray(BackupId[]::new));
-        ProgressListener unplugMiddle = update -> {
-            if (update.phase() != OperationPhase.PREPARING) {
-                return;
-            }
-            try {
-                if (update.backupId().equals(Optional.of(made.get(1)))) {
-                    Files.move(remote, away);
-                } else if (update.backupId().equals(Optional.of(made.get(2)))) {
-                    Files.move(away, remote);
-                }
-            } catch (IOException failure) {
-                throw new UncheckedIOException(failure);
-            }
-        };
+        hook(remote, "update", "case $1 in *" + made.get(1) + ") echo not this one >&2; exit 1;; esac");
 
-        List<BackupResult> results = await(engine.recovery.syncBackups(world.id(), batch.backupIds(), unplugMiddle));
+        List<BackupResult> results = await(engine.recovery.syncBackups(
+                world.id(), batch.backupIds(), ProgressListener.NO_OP));
 
         SyncBatch.Summary summary = batch.summarize(results);
         assertEquals(BackupStatus.PARTIAL_SUCCESS, summary.status());
@@ -170,9 +169,167 @@ class RemoteUploadEndToEndTest {
         assertEquals(BackupText.name(batch.rows().get(1)), summary.failures().getFirst().name());
         assertTrue(summary.failures().getFirst().reason().isPresent(), summary.toString());
         assertEquals(SyncStatus.SYNCED, listed(made.get(0)).syncStatus());
-        assertTrue(listed(made.get(1)).syncStatus() != SyncStatus.SYNCED, listed(made.get(1)).toString());
+        assertEquals(SyncStatus.PENDING, listed(made.get(1)).syncStatus());
         assertEquals(SyncStatus.SYNCED, listed(made.get(2)).syncStatus());
         assertEquals(List.of(made.get(0), made.get(2)), List.copyOf(remoteBranches(remote).keySet()));
+        assertEquals(remoteBranches(remote).get(made.get(2)), remoteMain(remote));
+    }
+
+    /** The point of a group: what its backups share is asked about once, and they arrive in one push. */
+    @Test
+    void waitingBackupsNameEachObjectOnceAndArriveInOnePush() throws Exception {
+        Path remote = bareRepository(root.resolve("grouped.git"));
+        Path pushes = root.resolve("pushes");
+        hook(remote, "post-receive", "cat >> '" + pushes + "'; echo end >> '" + pushes + "'");
+        TestWorld world = TestWorld.create(root.resolve("saves"), "Grouped");
+        for (int region = 1; region <= 30; region++) {
+            world.write("region/r." + region + ".9.mca", bytes(300, 1_000 + region));
+        }
+        engine = start(remoteConfig(world, remote, RemoteUpload.ONLY_WITH_SYNC));
+        List<BackupId> made = backups(world, 5);
+        try (LfsTestServer server = new LfsTestServer()) {
+            git(engine.git.repositoryFor(world.id()), "config", "lfs.url", server.url());
+
+            await(engine.recovery.syncBackups(world.id(), made, ProgressListener.NO_OP));
+
+            assertEquals(storedHere(world), server.stored);
+            assertEquals(server.stored.size(), server.named.size(), "each object was named once");
+        }
+        List<String> pushed = Files.readAllLines(pushes);
+        assertEquals(1, pushed.stream().filter("end"::equals).count());
+        assertEquals(1, pushed.stream().filter(line -> line.endsWith("refs/heads/main")).count());
+        assertEquals(made, List.copyOf(remoteBranches(remote).keySet()));
+        assertEquals(remoteBranches(remote).get(made.getLast()), remoteMain(remote));
+        for (BackupId backupId : made) {
+            assertEquals(SyncStatus.SYNCED, listed(backupId).syncStatus());
+        }
+    }
+
+    /** Git LFS 3.7 reports success for this refusal, so a group must not take it as one: the next push heals it. */
+    @Test
+    void anObjectOfAllBackupsThatIsRefusedOnceIsSentAgainInTheSameSync() throws Exception {
+        Path remote = bareRepository(root.resolve("refusing.git"));
+        TestWorld world = TestWorld.create(root.resolve("saves"), "Refusing");
+        byte[] shared = bytes(300, 1_000);
+        world.write("region/r.1.9.mca", shared);
+        engine = start(remoteConfig(world, remote, RemoteUpload.ONLY_WITH_SYNC));
+        List<BackupId> made = backups(world, 3);
+        try (LfsTestServer server = new LfsTestServer()) {
+            git(engine.git.repositoryFor(world.id()), "config", "lfs.url", server.url());
+            server.refuse(GitCli.lfsObject(root, shared).getFileName().toString(), 1);
+
+            await(engine.recovery.syncBackups(world.id(), made, ProgressListener.NO_OP));
+
+            assertEquals(storedHere(world), server.stored);
+        }
+        assertEquals(made, List.copyOf(remoteBranches(remote).keySet()));
+    }
+
+    /** A shared upload in any order would spend the space on parts of every backup, and none would be complete. */
+    @Test
+    void aRemoteThatRunsFullHoldsTheOldestBackupsWhole() throws Exception {
+        Path remote = bareRepository(root.resolve("full.git"));
+        TestWorld world = TestWorld.create(root.resolve("saves"), "Full");
+        engine = start(remoteConfig(world, remote, RemoteUpload.ONLY_WITH_SYNC));
+        List<BackupId> made = new ArrayList<>();
+        int room = 0;
+        for (int seed = 1; seed <= 4; seed++) {
+            for (int region = 1; region <= 3; region++) {
+                world.write("region/r." + region + ".9.mca", bytes(300, seed * 10 + region));
+            }
+            made.add(backup(world, seed).backupId());
+            engine.clock.advance(Duration.ofHours(1));
+            room = seed == 2 ? storedHere(world).size() : room;
+        }
+        try (LfsTestServer server = new LfsTestServer()) {
+            git(engine.git.repositoryFor(world.id()), "config", "lfs.url", server.url());
+            git(engine.git.repositoryFor(world.id()), "config", "lfs.transfer.maxretries", "1");
+            server.fullAfter(room);
+
+            await(engine.recovery.syncBackups(world.id(), made, ProgressListener.NO_OP));
+        }
+
+        assertEquals(made.subList(0, 2), List.copyOf(remoteBranches(remote).keySet()));
+        assertEquals(remoteBranches(remote).get(made.get(1)), remoteMain(remote));
+        for (BackupId backupId : made) {
+            assertEquals(made.indexOf(backupId) < 2 ? SyncStatus.SYNCED : SyncStatus.PENDING,
+                    listed(backupId).syncStatus());
+        }
+    }
+
+    /** The branches fit in one push only without main, which one backup alone would have moved. */
+    @Test
+    void aRemoteThatLimitsTheBranchesOfOnePushStillMovesItsMain() throws Exception {
+        assertMainMovesUnder("true", "Limited");
+    }
+
+    /** No answer about main is not a refusal of it. */
+    @Test
+    void mainStillMovesWhenTheConnectionDropsDuringItsOwnPush() throws Exception {
+        Path once = root.resolve("once");
+        assertMainMovesUnder("grep -q refs/heads/backups/ $refs || [ -e '" + once + "' ] || { touch '" + once
+                + "'; kill -9 $PPID; }", "Dropped");
+    }
+
+    private void assertMainMovesUnder(String script, String name) throws Exception {
+        Path remote = bareRepository(root.resolve("limited.git"));
+        hook(remote, "pre-receive", "refs='" + root.resolve("refs") + "'; cat > $refs\n"
+                + "[ $(wc -l < $refs) -le 3 ] || exit 1\n" + script + "\nexit 0");
+        TestWorld world = TestWorld.create(root.resolve("saves"), name);
+        engine = start(remoteConfig(world, remote, RemoteUpload.ONLY_WITH_SYNC));
+        List<BackupId> made = backups(world, 3);
+
+        await(engine.recovery.syncBackups(world.id(), made, ProgressListener.NO_OP));
+
+        assertEquals(made, List.copyOf(remoteBranches(remote).keySet()));
+        assertEquals(remoteBranches(remote).get(made.getLast()), remoteMain(remote));
+    }
+
+    /** The damaged backup is left out, so it costs the others neither their upload nor their shared push. */
+    @Test
+    void aCutShortObjectKeepsOnlyItsOwnBackupBack() throws Exception {
+        Path remote = bareRepository(root.resolve("damaged.git"));
+        Path pushes = root.resolve("pushes");
+        hook(remote, "post-receive", "echo end >> '" + pushes + "'");
+        TestWorld world = TestWorld.create(root.resolve("saves"), "Damaged");
+        engine = start(remoteConfig(world, remote, RemoteUpload.ONLY_WITH_SYNC));
+        List<BackupId> made = backups(world, 4);
+        cutShort(world, 2);
+
+        List<BackupResult> results = await(engine.recovery.syncBackups(world.id(), made, ProgressListener.NO_OP));
+
+        assertEquals(made, results.stream().map(BackupResult::backupId).toList());
+        assertEquals(DestinationStatus.PENDING_SYNC, gitCopy(results.get(1)).status());
+        List<BackupId> others = List.of(made.get(0), made.get(2), made.get(3));
+        assertEquals(others, List.copyOf(remoteBranches(remote).keySet()));
+        for (BackupId backupId : others) {
+            assertEquals(SyncStatus.SYNCED, listed(backupId).syncStatus());
+        }
+        assertEquals(remoteBranches(remote).get(made.getLast()), remoteMain(remote));
+        assertEquals(List.of("end"), Files.readAllLines(pushes));
+    }
+
+    /** The group ends early so that it does not hold the world's lock for all of the upload. */
+    @Test
+    void backupsWithMuchNewDataGoInSeveralPushes() throws Exception {
+        Path remote = bareRepository(root.resolve("heavy.git"));
+        Path pushes = root.resolve("pushes");
+        hook(remote, "post-receive", "grep -c refs/heads/backups/ >> '" + pushes + "'");
+        TestWorld world = TestWorld.create(root.resolve("saves"), "Heavy");
+        engine = start(remoteConfig(world, remote, RemoteUpload.ONLY_WITH_SYNC));
+        List<BackupId> made = new ArrayList<>();
+        for (int seed = 0; seed < 4; seed++) {
+            world.write("region/r.1.0.mca", bytes(40 * 1_024 * 1_024, seed));
+            made.add(engine.backupNow(world, BackupTrigger.MANUAL).backupId());
+            engine.clock.advance(Duration.ofHours(1));
+        }
+
+        List<BackupResult> results = await(engine.recovery.syncBackups(world.id(), made, ProgressListener.NO_OP));
+
+        assertEquals(made, results.stream().map(BackupResult::backupId).toList());
+        assertTrue(results.stream().allMatch(result -> gitCopy(result).syncStatus() == SyncStatus.SYNCED));
+        assertEquals(List.of("2", "2"), Files.readAllLines(pushes));
+        assertEquals(made, List.copyOf(remoteBranches(remote).keySet()));
     }
 
     @Test
@@ -180,24 +337,203 @@ class RemoteUploadEndToEndTest {
         Path remote = bareRepository(root.resolve("cancel.git"));
         TestWorld world = TestWorld.create(root.resolve("saves"), "Cancel");
         engine = start(remoteConfig(world, remote, RemoteUpload.ONLY_WITH_SYNC));
-        List<BackupId> made = threeBackups(world);
+        List<BackupId> made = backups(world, 12);
         AtomicReference<CompletableFuture<List<BackupResult>>> running = new AtomicReference<>();
         CountDownLatch started = new CountDownLatch(1);
-        ProgressListener cancelAtMiddle = update -> {
-            if (update.backupId().equals(Optional.of(made.get(1))) && update.phase() == OperationPhase.PREPARING) {
+        ProgressListener cancelAtSecondGroup = update -> {
+            if (update.backupId().equals(Optional.of(made.get(10))) && update.phase() == OperationPhase.PREPARING) {
                 awaitQuietly(started);
                 running.get().cancel(true);
             }
         };
 
-        running.set(engine.recovery.syncBackups(world.id(), made, cancelAtMiddle).toCompletableFuture());
+        running.set(engine.recovery.syncBackups(world.id(), made, cancelAtSecondGroup).toCompletableFuture());
         started.countDown();
 
         assertThrows(CancellationException.class, () -> running.get().join());
-        assertEquals(SyncStatus.SYNCED, listed(made.get(0)).syncStatus());
-        assertEquals(SyncStatus.NOT_SYNCED, listed(made.get(1)).syncStatus());
-        assertEquals(SyncStatus.NOT_SYNCED, listed(made.get(2)).syncStatus());
-        assertEquals(List.of(made.get(0)), List.copyOf(remoteBranches(remote).keySet()));
+        for (BackupId backupId : made.subList(0, 10)) {
+            assertEquals(SyncStatus.SYNCED, listed(backupId).syncStatus());
+        }
+        assertEquals(SyncStatus.NOT_SYNCED, listed(made.get(10)).syncStatus());
+        assertEquals(SyncStatus.NOT_SYNCED, listed(made.get(11)).syncStatus());
+        assertEquals(made.subList(0, 10), List.copyOf(remoteBranches(remote).keySet()));
+        assertEquals(remoteBranches(remote).get(made.get(9)), remoteMain(remote));
+    }
+
+    @Test
+    void cancelWhileAGroupUploadsLeavesTheRemoteWithoutItsBackupsAndSyncCompletesThem() throws Exception {
+        Path remote = bareRepository(root.resolve("stopped.git"));
+        TestWorld world = TestWorld.create(root.resolve("saves"), "Stopped");
+        engine = start(remoteConfig(world, remote, RemoteUpload.ONLY_WITH_SYNC));
+        List<BackupId> made = backups(world, 4);
+        try (LfsTestServer server = new LfsTestServer()) {
+            git(engine.git.repositoryFor(world.id()), "config", "lfs.url", server.url());
+            server.hangAfter(2);
+            CompletableFuture<List<BackupResult>> running =
+                    engine.recovery.syncBackups(world.id(), made, ProgressListener.NO_OP).toCompletableFuture();
+            while (server.stored.size() < 2 && !running.isDone()) {
+                Thread.sleep(20);
+            }
+
+            running.cancel(true);
+
+            assertThrows(CancellationException.class, () -> running.get(30, TimeUnit.SECONDS));
+            assertEquals("", git(remote, "for-each-ref"));
+            for (BackupId backupId : made) {
+                assertEquals(SyncStatus.NOT_SYNCED, listed(backupId).syncStatus());
+            }
+            server.recover();
+            await(engine.recovery.syncBackups(world.id(), made, ProgressListener.NO_OP));
+            assertEquals(storedHere(world), server.stored);
+        }
+        assertEquals(made, List.copyOf(remoteBranches(remote).keySet()));
+    }
+
+    /** The time limit is minutes long, so a silent remote must not cost it once per waiting backup. */
+    @Test
+    void aRemoteThatStopsAnsweringEndsTheWholeSyncAfterAFewWaits() throws Exception {
+        Path remote = bareRepository(root.resolve("silent.git"));
+        TestWorld world = TestWorld.create(root.resolve("saves"), "Silent");
+        engine = start(remoteConfig(world, remote, RemoteUpload.EVERY_BACKUP));
+        List<BackupId> made = new ArrayList<>();
+        for (int seed = 1; seed <= 12; seed++) {
+            made.add(backup(world, seed).backupId());
+            engine.clock.advance(Duration.ofHours(1));
+        }
+        Path waits = root.resolve("waits");
+        uploadPack(world, "echo x >> '" + waits + "'; exec sleep 60");
+
+        List<BackupResult> results = impatientSync(world, remote, made);
+
+        assertEquals(made, results.stream().map(BackupResult::backupId).toList());
+        for (BackupResult result : results) {
+            assertTrue(gitCopy(result).message().orElseThrow().contains("no progress"), result.toString());
+            assertEquals(SyncStatus.PENDING, listed(result.backupId()).syncStatus());
+        }
+        assertEquals(3, Files.readAllLines(waits).size(), "the group and two backups on their own");
+    }
+
+    /** Only the large file server is silent, so the backups it took before that still get their branches. */
+    @Test
+    void aHangPartWayThroughAGroupKeepsTheBackupsBeforeIt() throws Exception {
+        Path remote = bareRepository(root.resolve("partway.git"));
+        TestWorld world = TestWorld.create(root.resolve("saves"), "Partway");
+        engine = start(remoteConfig(world, remote, RemoteUpload.ONLY_WITH_SYNC));
+        List<BackupId> made = backups(world, 2);
+        int objects = storedHere(world).size();
+        made.addAll(backups(world, 5).subList(2, 5));
+        try (LfsTestServer server = new LfsTestServer()) {
+            git(engine.git.repositoryFor(world.id()), "config", "lfs.url", server.url());
+            server.silentAfter(objects);
+
+            impatientSync(world, remote, made);
+        }
+
+        assertEquals(made.subList(0, 2), List.copyOf(remoteBranches(remote).keySet()));
+        for (BackupId backupId : made) {
+            assertEquals(made.indexOf(backupId) < 2 ? SyncStatus.SYNCED : SyncStatus.PENDING,
+                    listed(backupId).syncStatus());
+        }
+    }
+
+    /** The remote is silent once; two damaged backups after that must not pass for a silent remote. */
+    @Test
+    void aHangThatPassesStopsNoOtherBackup() throws Exception {
+        Path remote = bareRepository(root.resolve("hiccup.git"));
+        TestWorld world = TestWorld.create(root.resolve("saves"), "Hiccup");
+        engine = start(remoteConfig(world, remote, RemoteUpload.ONLY_WITH_SYNC));
+        List<BackupId> made = backups(world, 5);
+        cutShort(world, 1);
+        cutShort(world, 2);
+        Path once = root.resolve("once");
+        uploadPack(world, "[ -e '" + once + "' ] || { touch '" + once + "'; exec sleep 60; }; exec git-upload-pack \"$@\"");
+
+        List<BackupResult> results = impatientSync(world, remote, made);
+
+        assertEquals(made, results.stream().map(BackupResult::backupId).toList());
+        assertEquals(made.subList(2, 5), List.copyOf(remoteBranches(remote).keySet()));
+        for (BackupResult result : results.subList(2, 5)) {
+            assertEquals(SyncStatus.SYNCED, gitCopy(result).syncStatus(), result.toString());
+        }
+    }
+
+    /** One backup has only a ZIP copy, and two are not here but still say that an earlier upload got no answer. */
+    @Test
+    void backupsWithoutAGitCopyHereDoNotStopTheOneThatHasIt() throws Exception {
+        Path remote = bareRepository(root.resolve("mixed.git"));
+        TestWorld world = TestWorld.create(root.resolve("saves"), "Mixed");
+        engine = start(remoteConfig(world, remote, RemoteUpload.ONLY_WITH_SYNC));
+        List<BackupId> made = backups(world, 4);
+        engine.catalog.update(made.get(0), record -> record.withDestinations(
+                List.of(DestinationResult.success(DestinationType.ZIP, "only.zip"))));
+        String earlier = new GitCommandTimeoutException(Duration.ofMinutes(5)).getMessage();
+        for (BackupId away : made.subList(1, 3)) {
+            engine.catalog.update(away, record -> record.withDestinations(List.of(gitCopy(record.result())
+                    .withState(DestinationStatus.PENDING_SYNC, Optional.of(earlier), SyncStatus.PENDING))));
+            assertTrue(await(engine.git.deleteLocalSnapshot(world.id(), away)));
+        }
+
+        List<BackupResult> results = await(engine.recovery.syncBackups(world.id(), made, ProgressListener.NO_OP));
+
+        assertEquals(made, results.stream().map(BackupResult::backupId).toList());
+        assertEquals(SyncStatus.SYNCED, listed(made.get(3)).syncStatus());
+        assertEquals(List.of(made.get(3)), List.copyOf(remoteBranches(remote).keySet()));
+    }
+
+    /** For example a drive that is away while its mount point is not: Delete must still see that the world's is gone. */
+    @Test
+    void syncCreatesNoRepositoryInPlaceOfOneThatIsAway() throws Exception {
+        Path remote = bareRepository(root.resolve("kept.git"));
+        TestWorld world = TestWorld.create(root.resolve("saves"), "Away");
+        WorldArchiveConfig config = remoteConfig(world, remote, RemoteUpload.EVERY_BACKUP);
+        Path chosen = Files.createDirectories(root.resolve("drive"));
+        engine = start(config.withGit(config.git().withRepository(Optional.of(chosen))));
+        List<BackupId> made = List.of(backup(world, 1).backupId(), backup(world, 2).backupId());
+        Files.move(engine.git.repositoryFor(world.id()), root.resolve("away.git"));
+
+        await(engine.recovery.syncBackups(world.id(), made, ProgressListener.NO_OP));
+        BackupResult deleted = engine.delete(made.getFirst(), ProgressListener.NO_OP);
+
+        assertEquals(DestinationStatus.FAILED, gitCopy(deleted).status());
+        assertEquals(Set.copyOf(made), remoteBranches(remote).keySet());
+    }
+
+    private void uploadPack(TestWorld world, String script) throws Exception {
+        Path command = Files.writeString(root.resolve("scripted-upload-pack"), "#!/bin/sh\n" + script + "\n");
+        assertTrue(command.toFile().setExecutable(true));
+        git(engine.git.repositoryFor(world.id()), "config", "remote.origin.uploadpack", command.toString());
+    }
+
+    /** Sync through the real recovery service, with a time limit of seconds. */
+    private List<BackupResult> impatientSync(TestWorld world, Path remote, List<BackupId> backups) throws Exception {
+        GitBackendSettings impatient = new GitBackendSettings(true, engine.git.repositoryRoot(), FolderOrigin.DEFAULT,
+                "git", "origin", Optional.empty(), GitDestinationConfig.DEFAULT_LFS_PATTERNS, Duration.ofSeconds(2),
+                1_024 * 1_024);
+        try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            WorldGitSnapshotStore store = new WorldGitSnapshotStore(
+                    impatient, Map.of(world.id(), remote.toString()), new SystemGitCommandRunner(), executor);
+            BackupRecoveryService recovery = new BackupRecoveryService(engine.catalog, store, null, null, null,
+                    engine.identities, null, executor, new LockingWorldOperationGate(), engine.clock);
+            return await(recovery.syncBackups(world.id(), backups, ProgressListener.NO_OP));
+        }
+    }
+
+    /** Damages the large file that only the backup of this seed holds. */
+    private void cutShort(TestWorld world, int seed) throws Exception {
+        Path object = GitCli.lfsObject(engine.git.repositoryFor(world.id()), bytes(256 * 1_024, 100 + seed));
+        assertTrue(object.toFile().setWritable(true));
+        Files.write(object, new byte[] {1});
+    }
+
+    private static void hook(Path remote, String name, String script) throws IOException {
+        Path hook = Files.createDirectories(remote.resolve("hooks")).resolve(name);
+        assertTrue(Files.writeString(hook, "#!/bin/sh\n" + script + "\n").toFile().setExecutable(true));
+    }
+
+    private Set<String> storedHere(TestWorld world) throws IOException {
+        return lfsObjects(engine.git.repositoryFor(world.id())).stream()
+                .map(object -> object.getFileName().toString())
+                .collect(Collectors.toSet());
     }
 
     private static void awaitQuietly(CountDownLatch latch) {
@@ -208,10 +544,10 @@ class RemoteUploadEndToEndTest {
         }
     }
 
-    /** Three backups an hour apart that stayed on this computer, oldest first. */
-    private List<BackupId> threeBackups(TestWorld world) throws Exception {
+    /** Backups an hour apart that stayed on this computer, oldest first. */
+    private List<BackupId> backups(TestWorld world, int count) throws Exception {
         List<BackupId> made = new ArrayList<>();
-        for (int seed = 1; seed <= 3; seed++) {
+        for (int seed = 1; seed <= count; seed++) {
             BackupId backupId = backup(world, seed).backupId();
             assertEquals(SyncStatus.NOT_SYNCED, listed(backupId).syncStatus());
             made.add(backupId);
@@ -287,16 +623,16 @@ class RemoteUploadEndToEndTest {
         assertTrue(await(engine.git.deleteLocalSnapshot(world.id(), remoteOnly)));
         engine.close();
         engine = start(remoteConfig(world, newRemote, RemoteUpload.ONLY_WITH_SYNC));
-        BackupId local = backup(world, 3).backupId();
+        List<BackupId> local = backups(world, 2);
         List<DestinationResult> before = List.of(listed(imported), listed(remoteOnly));
-        SyncBatch batch = selected(imported, remoteOnly, local);
+        SyncBatch batch = selected(imported, remoteOnly, local.get(0), local.get(1));
 
         List<BackupResult> results = await(engine.recovery.syncBackups(
                 world.id(), batch.backupIds(), ProgressListener.NO_OP));
 
         SyncBatch.Summary summary = batch.summarize(results);
-        assertEquals(List.of(local), List.copyOf(remoteBranches(newRemote).keySet()));
-        assertEquals(1, summary.uploaded(), summary.toString());
+        assertEquals(local, List.copyOf(remoteBranches(newRemote).keySet()));
+        assertEquals(2, summary.uploaded(), summary.toString());
         assertEquals(2, summary.notSent(), summary.toString());
         assertEquals(BackupStatus.PARTIAL_SUCCESS, summary.status());
         assertEquals(before, List.of(listed(imported), listed(remoteOnly)), "the backup list keeps their state");
