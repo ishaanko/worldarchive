@@ -16,6 +16,9 @@ import java.util.EnumSet;
 import java.util.stream.Stream;
 
 public final class FileSystemSafety {
+    private static final int READ_ATTEMPTS = 5;
+    private static final long READ_RETRY_MILLIS = 50;
+
     private FileSystemSafety() {
     }
 
@@ -67,6 +70,55 @@ public final class FileSystemSafety {
             for (Path child : children.toList()) {
                 deleteTree(child);
             }
+        }
+    }
+
+    /** Takes no lock, so files and folders may disappear under it. One that cannot be read fails it: it is never left out. */
+    public static long treeBytes(Path tree) throws IOException {
+        if (!Files.exists(tree, LinkOption.NOFOLLOW_LINKS)) {
+            return 0;
+        }
+        if (!Files.isDirectory(tree, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException(tree + " is not a folder");
+        }
+        return bytesUnder(tree, tree, READ_ATTEMPTS);
+    }
+
+    private static long bytesUnder(Path tree, Path part, int attempts) throws IOException {
+        long[] total = {0};
+        Files.walkFileTree(part, new SimpleFileVisitor<>() {
+            @Override
+            public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) throws IOException {
+                if (attributes.isSymbolicLink()) {
+                    throw new IOException("The folder " + tree + " contains a link: " + file);
+                }
+                total[0] = Math.addExact(total[0], attributes.isRegularFile() ? attributes.size() : 0);
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult visitFileFailed(Path file, IOException failure) throws IOException {
+                if (failure instanceof NoSuchFileException && Files.isDirectory(tree, LinkOption.NOFOLLOW_LINKS)) {
+                    return FileVisitResult.CONTINUE;
+                }
+                // For a moment Windows also denies access to a folder that is being deleted.
+                if (failure instanceof AccessDeniedException && attempts > 1) {
+                    pauseBeforeRetry(failure);
+                    total[0] = Math.addExact(total[0], bytesUnder(tree, file, attempts - 1));
+                    return FileVisitResult.CONTINUE;
+                }
+                throw failure;
+            }
+        });
+        return total[0];
+    }
+
+    private static void pauseBeforeRetry(IOException failure) throws IOException {
+        try {
+            Thread.sleep(READ_RETRY_MILLIS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw failure;
         }
     }
 
