@@ -13,12 +13,14 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import dev.ishaanko.worldarchive.config.FolderOrigin;
+import dev.ishaanko.worldarchive.core.BackupCapture;
 import dev.ishaanko.worldarchive.model.BackupId;
 import dev.ishaanko.worldarchive.model.BackupManifest;
 import dev.ishaanko.worldarchive.model.BackupTrigger;
 import dev.ishaanko.worldarchive.model.WorldId;
 import java.io.IOException;
 import java.io.RandomAccessFile;
+import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
@@ -33,6 +35,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.TreeMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Stream;
 import java.util.zip.ZipFile;
 import org.junit.jupiter.api.Assumptions;
@@ -147,6 +150,37 @@ class ZipBackupStoreTest {
             assertTrue(packedSize(zip, "region/r.0.1.mca") < chunk + 5_000);
             assertTrue(packedSize(zip, "region/r.0.3.mca") > chunk - 8_192);
             assertTrue(packedSize(zip, "data/repeats.dat") < chunk / 10);
+        }
+    }
+
+    @Test
+    void anArchiveDamagedWhileItIsWrittenIsRefusedAndLeavesNothing() throws Exception {
+        Path world = ZipTestFixtures.world(temporaryDirectory.resolve("world"), Map.of(
+                "level.dat", bytes(100, 7),
+                "region/r.0.0.mca", bytes(ParallelZipOutput.CHUNK_BYTES * 4, 8)));
+        BackupCapture capture = capture(world, worldId, CREATED_AT);
+        Path partial = ManagedZipArchive.of(temporaryDirectory.resolve("archives"), capture.manifest()).partial();
+        AtomicBoolean damaged = new AtomicBoolean();
+
+        ZipBackupException failure = assertThrows(ZipBackupException.class, () -> store().create(capture, progress -> {
+            if (partial.toFile().length() > 200_000 && damaged.compareAndSet(false, true)) {
+                flipByte(partial, 100_000);
+            }
+        }));
+
+        assertTrue(damaged.get());
+        assertTrue(failure.getMessage().contains("did not pass its check"), failure.getMessage());
+        assertEquals(List.of(), fileNames(partial.getParent()));
+    }
+
+    private static void flipByte(Path file, long position) {
+        try (RandomAccessFile data = new RandomAccessFile(file.toFile(), "rw")) {
+            data.seek(position);
+            int value = data.read();
+            data.seek(position);
+            data.write(~value);
+        } catch (IOException exception) {
+            throw new UncheckedIOException(exception);
         }
     }
 
