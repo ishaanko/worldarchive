@@ -35,6 +35,12 @@
 
 ### Fixed
 
+- A Git backup could be shown as synced although the remote had refused one of its large files, so
+  it could not be restored from there. This happened with a damaged file on servers such as
+  Forgejo. A backup is now marked as synced and listed on the remote only when every large file
+  arrived. When a file is damaged on this computer, the message says so and what to do. When a
+  file was lost here and the remote has it, Sync brings it back. A backup that an earlier version
+  marked by mistake keeps its mark until you sync it again.
 - A world that was open in another game window could be backed up from the world list in the
   middle of a save. WorldArchive now asks you to close it there first.
 - The first upload to a repository that already had other content replaced its `main` branch.

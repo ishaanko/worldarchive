@@ -59,6 +59,16 @@ final class GitSnapshotReader {
             WorldInventory inventory,
             Map<String, GitLfsPointer> lfsFiles,
             List<GitRegionFile> regions) {
+        Set<GitLfsPointer> lfsObjects() {
+            return Stream.concat(lfsFiles.values().stream(),
+                            regions.stream().flatMap(region -> region.buckets().values().stream()))
+                    .collect(Collectors.toSet());
+        }
+    }
+
+    /** Leaves the Git LFS objects themselves unchecked. */
+    Contents read(GitSnapshot snapshot) throws IOException, InterruptedException, GitStorageException {
+        return read(snapshot, Optional.empty());
     }
 
     Contents verify(GitSnapshot snapshot, LfsCheck check)

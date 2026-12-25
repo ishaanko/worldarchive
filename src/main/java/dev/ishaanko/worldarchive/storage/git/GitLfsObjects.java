@@ -344,6 +344,6 @@ final class GitLfsObjects {
     }
 
     private static GitStorageException missing(GitLfsPointer pointer) {
-        return new GitStorageException("A Git LFS object of this backup is missing or damaged: " + pointer.sha256());
+        return new GitDamagedObjectException(pointer);
     }
 }

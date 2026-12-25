@@ -6,6 +6,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import dev.ishaanko.worldarchive.support.Digests;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.net.InetAddress;
@@ -23,13 +24,17 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
-/** A Git LFS server that can refuse an object, or stop answering uploads while it keeps their connections open. */
+/**
+ * A Git LFS server that refuses damaged objects as Forgejo does. It can refuse others too, or stop answering uploads
+ * while it keeps their connections open.
+ */
 public final class LfsTestServer implements AutoCloseable {
     public final Set<String> stored = ConcurrentHashMap.newKeySet();
     /** The object of every upload that arrived in full, in order. */
     final List<String> uploads = new CopyOnWriteArrayList<>();
     /** Every object that a client asked about, once per question. */
     public final List<String> named = new CopyOnWriteArrayList<>();
+    private final Map<String, byte[]> contents = new ConcurrentHashMap<>();
     private final Map<String, Integer> refusals = new ConcurrentHashMap<>();
     private final CountDownLatch closed = new CountDownLatch(1);
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
@@ -38,12 +43,14 @@ public final class LfsTestServer implements AutoCloseable {
     private volatile boolean silent;
     private final AtomicInteger room = new AtomicInteger(Integer.MAX_VALUE);
     private volatile Duration delay = Duration.ZERO;
+    private volatile int damagedAnswer = 422;
+    private volatile boolean budgetUsedUp;
 
     public LfsTestServer() throws IOException {
         server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
         server.setExecutor(executor);
         server.createContext("/objects/batch", this::batch);
-        server.createContext("/object/", this::upload);
+        server.createContext("/object/", this::transfer);
         server.start();
     }
 
@@ -51,7 +58,17 @@ public final class LfsTestServer implements AutoCloseable {
         return "http://127.0.0.1:" + server.getAddress().getPort();
     }
 
-    /** Answers the next uploads of this object with HTTP 422, which Git LFS 3.7 does not report as a failure. */
+    /** What an upload whose bytes do not match its name gets; S3 answers 400. */
+    public void answerDamagedWith(int status) {
+        damagedAnswer = status;
+    }
+
+    /** From now on GitHub's answer when its storage budget is used up: it refuses the question about the objects. */
+    public void useUpBudget() {
+        budgetUsedUp = true;
+    }
+
+    /** Answers the next uploads of this object with HTTP 422, which Git LFS does not report as a failure. */
     public void refuse(String id, int times) {
         refusals.put(id, times);
     }
@@ -89,6 +106,10 @@ public final class LfsTestServer implements AutoCloseable {
             }
             return;
         }
+        if (budgetUsedUp) {
+            refuse(exchange, 403, "This repository exceeded its LFS budget.");
+            return;
+        }
         JsonObject request = JsonParser.parseReader(
                 new InputStreamReader(exchange.getRequestBody(), StandardCharsets.UTF_8)).getAsJsonObject();
         JsonArray objects = new JsonArray();
@@ -96,12 +117,18 @@ public final class LfsTestServer implements AutoCloseable {
             JsonObject object = element.getAsJsonObject();
             String id = object.get("oid").getAsString();
             named.add(id);
-            if (!stored.contains(id)) {
+            boolean download = request.get("operation").getAsString().equals("download");
+            if (stored.contains(id) == download) {
                 JsonObject target = new JsonObject();
                 target.addProperty("href", url() + "/object/" + id);
                 JsonObject actions = new JsonObject();
-                actions.add("upload", target);
+                actions.add(download ? "download" : "upload", target);
                 object.add("actions", actions);
+            } else if (download) {
+                JsonObject error = new JsonObject();
+                error.addProperty("code", 404);
+                error.addProperty("message", "Object does not exist");
+                object.add("error", error);
             }
             objects.add(object);
         }
@@ -109,12 +136,21 @@ public final class LfsTestServer implements AutoCloseable {
         response.addProperty("transfer", "basic");
         response.add("objects", objects);
         exchange.getResponseHeaders().set("Content-Type", "application/vnd.git-lfs+json");
-        reply(exchange, response.toString().getBytes(StandardCharsets.UTF_8));
+        reply(exchange, 200, response.toString().getBytes(StandardCharsets.UTF_8));
     }
 
-    private void upload(HttpExchange exchange) throws IOException {
-        exchange.getRequestBody().readAllBytes();
+    private void transfer(HttpExchange exchange) throws IOException {
+        byte[] received = exchange.getRequestBody().readAllBytes();
         String id = exchange.getRequestURI().getPath().substring("/object/".length());
+        if (exchange.getRequestMethod().equals("GET")) {
+            reply(exchange, 200, contents.get(id));
+            return;
+        }
+        if (!Digests.hex(Digests.sha256().digest(received)).equals(id)) {
+            // With a message, Git LFS leaves out which object it was.
+            refuse(exchange, damagedAnswer, "content does not match");
+            return;
+        }
         if (refusals.computeIfPresent(id, (_, left) -> left - 1) instanceof Integer left && left >= 0) {
             exchange.sendResponseHeaders(422, -1);
             exchange.close();
@@ -135,8 +171,9 @@ public final class LfsTestServer implements AutoCloseable {
         try {
             if (answered) {
                 closed.await(delay.toMillis(), TimeUnit.MILLISECONDS);
+                contents.put(id, received);
                 stored.add(id);
-                reply(exchange, new byte[0]);
+                reply(exchange, 200, new byte[0]);
                 return;
             }
             closed.await();
@@ -145,8 +182,15 @@ public final class LfsTestServer implements AutoCloseable {
         }
     }
 
-    private static void reply(HttpExchange exchange, byte[] body) throws IOException {
-        exchange.sendResponseHeaders(200, body.length == 0 ? -1 : body.length);
+    private static void refuse(HttpExchange exchange, int status, String message) throws IOException {
+        JsonObject body = new JsonObject();
+        body.addProperty("message", message);
+        exchange.getResponseHeaders().set("Content-Type", "application/vnd.git-lfs+json");
+        reply(exchange, status, body.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static void reply(HttpExchange exchange, int status, byte[] body) throws IOException {
+        exchange.sendResponseHeaders(status, body.length == 0 ? -1 : body.length);
         exchange.getResponseBody().write(body);
         exchange.close();
     }
