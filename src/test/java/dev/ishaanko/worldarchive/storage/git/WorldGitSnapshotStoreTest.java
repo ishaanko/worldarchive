@@ -458,14 +458,13 @@ class WorldGitSnapshotStoreTest {
         Path world = world("Old Git LFS");
         backup(source, world, worldId, START);
         write(world.resolve("level.dat"), bytes(4_096, 16));
-        backup(source, world, worldId, START.plusSeconds(60));
-        AtomicInteger ignored = new AtomicInteger();
+        BackupId newest = backup(source, world, worldId, START.plusSeconds(60));
+        String commit = commit(source, worldId, newest);
         WorldGitSnapshotStore target = new WorldGitSnapshotStore(
                 settings("target", GitDestinationConfig.DEFAULT_LFS_PATTERNS), Map.of(),
-                on(List.of("lfs", "fetch"), (command, system) -> {
-                    boolean first = ignored.getAndIncrement() == 0;
-                    return first ? new GitCommandResult(0, "", "", false, false) : system.run(command);
-                }), executor);
+                on(List.of("lfs", "fetch"), (command, system) -> command.arguments().contains(commit)
+                        ? system.run(command)
+                        : new GitCommandResult(0, "", "", false, false)), executor);
 
         try (GitPreparedImport preview = await(target.prepareImport(remote.toString()))) {
             assertEquals(Set.of(GitImportInstallStatus.ADDED),
