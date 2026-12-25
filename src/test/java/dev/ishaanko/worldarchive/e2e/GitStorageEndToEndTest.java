@@ -40,10 +40,12 @@ import dev.ishaanko.worldarchive.model.VerificationStatus;
 import dev.ishaanko.worldarchive.storage.git.GitSnapshot;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.FileTime;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -52,6 +54,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
@@ -155,6 +158,52 @@ class GitStorageEndToEndTest {
         assertEquals(SyncStatus.SYNCED, gitCopy(next).syncStatus(), next.destinations().toString());
         assertEquals(BackupStatus.SUCCESS, deleted.status(), deleted.destinations().toString());
         assertTrue(locks.stream().noneMatch(Files::exists));
+    }
+
+    @Test
+    void anOldPackFileThatStaysStopsNothingAndAnOldLockThatStaysStopsADeleteBeforeTheRemote() throws Exception {
+        Assumptions.assumeTrue(FileSystems.getDefault().supportedFileAttributeViews().contains("posix"));
+        Path remote = bareRepository(root.resolve("leftovers.git"));
+        TestWorld world = TestWorld.create(root.resolve("saves"), "Leftovers");
+        engine = start(root, remoteConfig(world, remote, RemoteUpload.EVERY_BACKUP));
+        Map<String, byte[]> files = world.files();
+        BackupId first = engine.backupNow(world, BackupTrigger.MANUAL).backupId();
+        Path repository = engine.git.repositoryFor(world.id());
+        git(repository, "repack", "-adq");
+        Path packs = repository.resolve("objects/pack");
+        List<Path> realPacks;
+        try (Stream<Path> packed = Files.list(packs)) {
+            realPacks = packed.toList();
+        }
+        assertFalse(realPacks.isEmpty());
+        Path oldPack = Files.write(packs.resolve("tmp_pack_old"), bytes(64, 1));
+        Path newPack = Files.write(packs.resolve("tmp_pack_new"), bytes(64, 2));
+        Files.setPosixFilePermissions(oldPack, PosixFilePermissions.fromString("r--r--r--"));
+        Path lockFolder = Files.createDirectories(repository.resolve("refs/stuck"));
+        for (Path old : Stream.concat(realPacks.stream(), Stream.of(oldPack)).toList()) {
+            makeOld(old);
+        }
+
+        BackupResult synced = whileNothingCanBeDeletedIn(packs,
+                () -> await(engine.recovery.syncBackup(first, ProgressListener.NO_OP)));
+        assertEquals(BackupStatus.SUCCESS, synced.status(), synced.destinations().toString());
+        assertTrue(Files.exists(oldPack), "the test needs a pack file that could not be removed");
+
+        Path oldLock = Files.write(lockFolder.resolve("old.lock"), new byte[0]);
+        makeOld(oldLock);
+        BackupResult deleted = whileNothingCanBeDeletedIn(lockFolder, () -> delete(first));
+        assertEquals(BackupStatus.FAILED, deleted.status(), deleted.destinations().toString());
+        assertEquals(Set.of(first), remoteBranches(remote).keySet());
+
+        engine.clock.advance(Duration.ofMinutes(1));
+        world.write("level.dat", bytes(4_096, 72));
+        BackupResult next = engine.backupNow(world, BackupTrigger.MANUAL);
+        assertEquals(BackupStatus.SUCCESS, next.status(), next.destinations().toString());
+        assertFalse(Files.exists(oldPack));
+        assertFalse(Files.exists(oldLock));
+        assertTrue(Files.exists(newPack), "a new pack file may belong to a Git command that is still running");
+        assertTrue(realPacks.stream().allMatch(Files::exists));
+        assertSameFiles(files, restore(first, "Leftovers restored"));
     }
 
     @Test
@@ -373,6 +422,20 @@ class GitStorageEndToEndTest {
         assertTrue(engine.catalog.find(backups.get(0)).isEmpty());
         assertTrue(engine.catalog.find(backups.get(1)).isPresent());
         assertTrue(engine.catalog.find(backups.get(2)).isPresent());
+    }
+
+    private static void makeOld(Path file) throws IOException {
+        Files.setLastModifiedTime(file, FileTime.from(Instant.now().minus(Duration.ofMinutes(10))));
+    }
+
+    private static <T> T whileNothingCanBeDeletedIn(Path folder, Callable<T> work) throws Exception {
+        Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("r-xr-xr-x"));
+        try {
+            Assumptions.assumeFalse(Files.isWritable(folder), "permissions do not apply to this user");
+            return work.call();
+        } finally {
+            Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("rwxr-xr-x"));
+        }
     }
 
     private List<BackupId> backupOnThreeMinutes(TestWorld world) throws Exception {
