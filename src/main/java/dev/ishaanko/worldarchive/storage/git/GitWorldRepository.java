@@ -309,6 +309,25 @@ final class GitWorldRepository {
         }
     }
 
+    GitProvenCopy proveLocal(BackupManifest expected) throws IOException, InterruptedException, GitStorageException {
+        return locked(() -> {
+            GitSnapshot snapshot = snapshot(expected.backupId()).orElseThrow(GitWorldRepository::noLocalCopy);
+            GitSnapshotReader.Contents contents = reader.verify(snapshot, GitSnapshotReader.LfsCheck.CONTENT);
+            requireExpected(contents, expected);
+            return new GitProvenCopy(snapshot.commitId(), contents.lfsObjects());
+        });
+    }
+
+    /** Which proven copies are no longer here, or lost a large file. Reads no file. */
+    Set<BackupId> changedLocally(Map<BackupId, GitProvenCopy> copies)
+            throws IOException, InterruptedException, GitStorageException {
+        List<GitSnapshot> now = snapshots();
+        return copies.entrySet().stream().filter(copy ->
+                find(now, copy.getKey()).filter(here -> here.commitId().equals(copy.getValue().commitId())).isEmpty()
+                        || !lfs.lost(copy.getValue().largeFiles()).isEmpty())
+                .map(Map.Entry::getKey).collect(Collectors.toSet());
+    }
+
     GitRemoteProofResult proveRemote(List<BackupManifest> backups)
             throws IOException, InterruptedException, GitStorageException {
         requireReachable();
@@ -319,9 +338,10 @@ final class GitWorldRepository {
         });
     }
 
-    Map<BackupId, String> restorableRemoteCommits() throws IOException, InterruptedException, GitStorageException {
+    Map<BackupId, String> confirmRemote(Map<BackupId, GitProvenCopy> copies)
+            throws IOException, InterruptedException, GitStorageException {
         GitRemoteProof proof = remoteProof();
-        return locked(() -> proof.branches().restorable());
+        return locked(() -> proof.confirm(copies));
     }
 
     private GitRemoteProof remoteProof() throws GitStorageException {

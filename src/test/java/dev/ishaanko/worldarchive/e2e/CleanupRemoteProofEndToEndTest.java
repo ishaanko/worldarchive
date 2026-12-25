@@ -24,6 +24,8 @@ import dev.ishaanko.worldarchive.model.BackupId;
 import dev.ishaanko.worldarchive.model.BackupManifest;
 import dev.ishaanko.worldarchive.model.BackupRecord;
 import dev.ishaanko.worldarchive.model.BackupTrigger;
+import dev.ishaanko.worldarchive.model.DestinationResult;
+import dev.ishaanko.worldarchive.model.DestinationType;
 import dev.ishaanko.worldarchive.model.ProgressListener;
 import dev.ishaanko.worldarchive.model.SyncStatus;
 import dev.ishaanko.worldarchive.storage.git.GitBackendSettings;
@@ -162,10 +164,7 @@ class CleanupRemoteProofEndToEndTest {
         CompletableFuture<CleanupResult> cleanup = engine.cleanup.applyCleanup(
                 new CleanupRequest(plan.confirmationToken(), Set.copyOf(made.subList(0, 3)))).toCompletableFuture();
         if (step == Step.LISTING) {
-            for (int wait = 0; wait < 600 && !Files.exists(listing); wait++) {
-                Thread.sleep(50);
-            }
-            assertTrue(Files.exists(listing));
+            waitFor(listing);
         } else {
             assertTrue(server.waiting.await(30, TimeUnit.SECONDS));
         }
@@ -257,8 +256,7 @@ class CleanupRemoteProofEndToEndTest {
         world.write(OWN_FILE, bytes(3_000, 400));
         BackupId newest = verifiedBackup();
         BackupId relying = lost == LostZip.LABELED ? labeled : newest;
-        Path zip = zips().stream().filter(path -> path.toString().endsWith(relying + ".zip")).findFirst().orElseThrow();
-        afterEachAnswer("rm -f '" + portable(zip) + "'");
+        afterEachAnswer("rm -f '" + portable(zipOf(relying)) + "'");
         Set<Path> storedHere = objectsHere();
         Set<BackupId> selected = Set.of(made.getFirst(), labeled, newest);
 
@@ -274,6 +272,80 @@ class CleanupRemoteProofEndToEndTest {
             assertEquals(5, zips().size());
             assertEquals(storedHere, objectsHere());
         }
+    }
+
+    private enum LostPart {
+        LARGE_FILE, SNAPSHOT
+    }
+
+    @ParameterizedTest
+    @EnumSource
+    void aLocalGitCopyThatLosesAPartDuringTheCheckKeepsTheZip(LostPart lost) throws Exception {
+        backups(RemoteUpload.EVERY_BACKUP);
+        BackupId onlyHere = made.getLast();
+        git(remote, "update-ref", "-d", GitCli.remoteBranch(remote, onlyHere));
+        // Cleanup offers only the ZIP of a backup whose Git copy exists although Git was recorded as failed.
+        engine.catalog.update(onlyHere, record -> record.withDestinations(List.of(
+                DestinationResult.failed(DestinationType.GIT, "Git failed after the snapshot was published"),
+                record.result().destination(DestinationType.ZIP).orElseThrow())));
+        world.write(OWN_FILE, bytes(3_000, 400));
+        made.add(verifiedBackup());
+        afterEachAnswer(lost == LostPart.LARGE_FILE
+                ? "rm -f '" + portable(ownFileHere(3)) + "'"
+                : "git --git-dir='" + portable(engine.git.repositoryFor(world.id()))
+                        + "' update-ref -d refs/heads/worldarchive/" + world.id() + "/" + onlyHere);
+
+        CleanupResult result = cleanUp(Set.of(made.getFirst(), onlyHere));
+
+        assertEquals(Set.of(onlyHere), result.failures().keySet(), result.failures().toString());
+        assertSameFiles(files.getLast(), restored(onlyHere));
+    }
+
+    @Test
+    void nothingIsDeletedWhenTheNewestVerifiedBackupLosesALargeFileDuringTheCheck() throws Exception {
+        backups(RemoteUpload.EVERY_BACKUP);
+        BackupId newest = made.getLast();
+        engine.catalog.update(newest, record -> record.withDestinations(List.of(gitCopy(record.result()))));
+        Files.delete(zipOf(newest));
+        afterEachAnswer("rm -f '" + portable(ownFileHere(3)) + "'");
+
+        ExecutionException refused = assertThrows(ExecutionException.class, () -> cleanUp(Set.of(made.getFirst())));
+
+        assertTrue(refused.getCause().getMessage().contains("nothing was deleted"), refused.toString());
+        assertEquals(3, zips().size());
+    }
+
+    @Test
+    void aLargeFileThatTheRemoteLosesAfterItsProofIsSentAgain() throws Exception {
+        backups(RemoteUpload.EVERY_BACKUP);
+        Path answers = root.resolve("answers");
+        Path secondDownload = root.resolve("second-download");
+        Path goOn = root.resolve("go-on");
+        uploadPack("""
+                echo x >> '%s'
+                if [ $(wc -l < '%s') -eq 3 ]; then
+                    touch '%s'
+                    while [ ! -f '%s' ]; do sleep 0.05; done
+                fi
+                git-upload-pack "$@"
+                """.formatted(portable(answers), portable(answers), portable(secondDownload), portable(goOn)));
+        CleanupPlan plan = await(engine.cleanup.prepareCleanup(world.id()));
+        CompletableFuture<CleanupResult> cleanup = engine.cleanup.applyCleanup(
+                new CleanupRequest(plan.confirmationToken(), Set.copyOf(made.subList(0, 2)))).toCompletableFuture();
+        waitFor(secondDownload);
+        int provenFirst = plan.items().stream().map(item -> made.indexOf(item.backupId()))
+                .filter(backup -> backup < 2).findFirst().orElseThrow();
+        assertTrue(Files.exists(ownFileHere(provenFirst)), "it was downloaded for the proof");
+        assertTrue(server.stored.remove(objectOf(provenFirst, OWN_FILE)));
+        Files.createFile(goOn);
+
+        CleanupResult result = await(cleanup);
+
+        assertEquals(Map.of(), result.failures());
+        assertEquals(2, zips().size());
+        git(remote, "config", "lfs.url", server.url());
+        restoreFromServer(0);
+        restoreFromServer(1);
     }
 
     @Test
@@ -316,7 +388,7 @@ class CleanupRemoteProofEndToEndTest {
             GitRemoteProofResult result = await(store.proveRemoteCopies(world.id(), remoteOnly));
             store.compactNow(world.id());
 
-            assertEquals(Map.of(), result.commits());
+            assertEquals(Map.of(), result.copies());
             assertEquals(Set.copyOf(made.subList(0, 3)), result.problems().keySet());
             result.problems().values().forEach(problem ->
                     assertTrue(GitCommandTimeoutException.isReasonOf(problem), problem));
@@ -467,6 +539,21 @@ class CleanupRemoteProofEndToEndTest {
         try (Stream<Path> objects = Files.walk(engine.git.repositoryFor(world.id()).resolve("lfs/objects"))) {
             return Set.copyOf(objects.filter(Files::isRegularFile).toList());
         }
+    }
+
+    private Path ownFileHere(int backup) {
+        return GitCli.lfsObject(engine.git.repositoryFor(world.id()), files.get(backup).get(OWN_FILE));
+    }
+
+    private static void waitFor(Path file) throws Exception {
+        for (int wait = 0; wait < 600 && !Files.exists(file); wait++) {
+            Thread.sleep(50);
+        }
+        assertTrue(Files.exists(file));
+    }
+
+    private Path zipOf(BackupId backupId) throws Exception {
+        return zips().stream().filter(path -> path.toString().endsWith(backupId + ".zip")).findFirst().orElseThrow();
     }
 
     private List<Path> zips() throws Exception {

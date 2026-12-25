@@ -70,6 +70,17 @@ final class GitLfsObjects {
         }
     }
 
+    /** The objects that are missing or cut short here. A push by object ID would send a part under the full name. */
+    List<GitLfsPointer> lost(Set<GitLfsPointer> objects) {
+        return objects.stream().filter(object -> {
+            try {
+                return !hasSize(object);
+            } catch (IOException unreadable) {
+                return true;
+            }
+        }).toList();
+    }
+
     void requireSize(GitLfsPointer pointer) throws IOException, GitStorageException {
         if (!hasSize(pointer)) {
             throw missing(pointer);

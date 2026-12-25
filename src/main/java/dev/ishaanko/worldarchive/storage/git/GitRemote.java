@@ -98,12 +98,6 @@ final class GitRemote {
                     .filter(backup -> backup.getValue().size() == 1)
                     .collect(Collectors.toUnmodifiableMap(Map.Entry::getKey, b -> b.getValue().iterator().next()));
         }
-
-        /** What a restore of each backup takes: the first of its branches. */
-        Map<BackupId, String> restorable() {
-            return snapshots.stream().collect(Collectors.toUnmodifiableMap(
-                    Branch::backupId, Branch::commitId, (first, _) -> first));
-        }
     }
 
     record Change(String refName, String expectedCommit, Optional<String> newCommit) {
@@ -218,7 +212,7 @@ final class GitRemote {
                 } catch (GitStorageException unreadable) {
                     continue;
                 }
-                if (!lost(added).isEmpty() || hasParents(snapshot)) {
+                if (!lfs.lost(added).isEmpty() || hasParents(snapshot)) {
                     continue;
                 }
                 added.removeAll(objects);
@@ -392,7 +386,7 @@ final class GitRemote {
         } catch (IOException | GitStorageException exception) {
             String reason = SafeText.from(exception, "The upload failed", 700);
             LOGGER.warn("Backup {} of world {} was not uploaded: {}", snapshot.backupId(), worldId, reason);
-            if (!lost(objects).isEmpty()) {
+            if (!lfs.lost(objects).isEmpty()) {
                 return damaged(snapshot, DAMAGED_HERE + " The upload failed because: " + reason);
             }
             return exception instanceof GitRemoteFailure known
@@ -517,7 +511,7 @@ final class GitRemote {
     /** Only an object that comes back from the remote proves that the remote has it. */
     void fetchLost(GitSnapshot snapshot, Set<GitLfsPointer> objects)
             throws IOException, InterruptedException, GitStorageException {
-        List<GitLfsPointer> lost = lost(objects);
+        List<GitLfsPointer> lost = lfs.lost(objects);
         if (lost.isEmpty()) {
             return;
         }
@@ -625,17 +619,6 @@ final class GitRemote {
 
     private boolean hasParents(GitSnapshot snapshot) throws IOException, InterruptedException, GitStorageException {
         return !repository.git("rev-parse", snapshot.commitId() + "^@").isBlank();
-    }
-
-    /** The objects that are missing or cut short here. A push by object ID would send a part under the full name. */
-    List<GitLfsPointer> lost(Set<GitLfsPointer> objects) {
-        return objects.stream().filter(object -> {
-            try {
-                return !lfs.hasSize(object);
-            } catch (IOException unreadable) {
-                return true;
-            }
-        }).toList();
     }
 
     private GitCommandResult tryPush(List<String> leases, List<String> refspecs)

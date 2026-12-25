@@ -8,9 +8,8 @@ import dev.ishaanko.worldarchive.model.DestinationType;
 import dev.ishaanko.worldarchive.model.SafeText;
 import dev.ishaanko.worldarchive.model.VerificationStatus;
 import dev.ishaanko.worldarchive.model.WorldId;
+import dev.ishaanko.worldarchive.storage.git.GitProvenCopy;
 import dev.ishaanko.worldarchive.storage.git.GitRemoteProofResult;
-import dev.ishaanko.worldarchive.storage.git.GitSnapshot;
-import dev.ishaanko.worldarchive.storage.git.GitVerification;
 import dev.ishaanko.worldarchive.storage.git.WorldGitSnapshotStore;
 import dev.ishaanko.worldarchive.storage.zip.ZipVerification;
 import dev.ishaanko.worldarchive.support.AsyncTasks;
@@ -26,7 +25,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.stream.Collectors;
 
 // The copies that the deletions of one cleanup rely on. Proving reads them in full, which can take hours. Confirming
 // only looks whether each is still the copy that was read, so it can run right before the first deletion.
@@ -35,17 +33,13 @@ final class RemainingCopies {
     private static final String NO_ANSWER = "There was no answer.";
     private static final String CHANGED = " of this backup changed or disappeared during the cleanup, so nothing of this"
             + " backup was deleted. Review cleanup again.";
-    private static final String GONE =
-            "The Git remote no longer has this backup, so nothing of it was deleted. Review cleanup again.";
-    private static final String UNCONFIRMED = "The copy on the Git remote could not be confirmed as complete, so nothing"
-            + " of this backup was deleted. ";
     private final WorldGitSnapshotStore git;
     private final Snapshot snapshot;
     private final WorldId worldId;
     private final BackupId safetyFloor;
     private final Map<BackupId, ZipState> zips = new HashMap<>();
-    private final Map<BackupId, String> localCommits = new HashMap<>();
-    private final Map<BackupId, String> remoteCommits = new HashMap<>();
+    private final Map<BackupId, GitProvenCopy> localCopies = new HashMap<>();
+    private final Map<BackupId, GitProvenCopy> remoteCopies = new HashMap<>();
 
     RemainingCopies(WorldGitSnapshotStore git, Snapshot snapshot, BackupId safetyFloor) {
         this.git = git;
@@ -119,7 +113,8 @@ final class RemainingCopies {
             problem.ifPresent(reason -> problems.put(backupId, reason));
             if (item.removeGit() && Snapshot.synchronizedRemoteCopy(record)) {
                 // The backup stays listed as synced, so the remote must still have it.
-                remoteCommits.put(backupId, snapshot.localGitSnapshots().get(backupId).commitId());
+                remoteCopies.put(backupId,
+                        GitProvenCopy.listedOnly(snapshot.localGitSnapshots().get(backupId).commitId()));
             }
         }
         if (!onlyOnRemote.isEmpty()) {
@@ -131,23 +126,23 @@ final class RemainingCopies {
     /** Leaves out, with the reason, each item that relies on a copy that is no longer the one that was proven. */
     List<CleanupItem> confirm(List<CleanupItem> items, Map<BackupId, String> failures) throws Exception {
         Map<BackupId, String> problems = new LinkedHashMap<>();
-        remoteCommits.keySet().retainAll(items.stream().map(CleanupItem::backupId).toList());
-        // The remote is asked first, because its answer takes the longest.
-        if (!remoteCommits.isEmpty()) {
+        remoteCopies.keySet().retainAll(items.stream().map(CleanupItem::backupId).toList());
+        // The remote comes first, because its answer takes the longest.
+        if (!remoteCopies.isEmpty()) {
             try {
-                compare(remoteCommits, AsyncTasks.await(git.restorableRemoteCommits(worldId)), GONE, problems);
+                AsyncTasks.await(git.confirmRemoteCopies(worldId, remoteCopies)).forEach((backupId, reason) ->
+                        problems.put(backupId, unconfirmed(reason)));
             } catch (InterruptedException interrupted) {
                 throw interrupted;
             } catch (Exception unreachable) {
-                String reason = UNCONFIRMED + SafeText.from(unreachable, NO_ANSWER, REASON_LENGTH);
-                remoteCommits.keySet().forEach(backupId -> problems.put(backupId, reason));
+                String problem = unconfirmed(SafeText.from(unreachable, NO_ANSWER, REASON_LENGTH));
+                remoteCopies.keySet().forEach(backupId -> problems.put(backupId, problem));
             }
         }
         Map<BackupId, String> changedHere = new LinkedHashMap<>();
-        if (!localCommits.isEmpty()) {
-            compare(localCommits, AsyncTasks.await(git.listSnapshots(Optional.of(worldId))).stream()
-                    .collect(Collectors.toMap(GitSnapshot::backupId, GitSnapshot::commitId)),
-                    "The local Git copy" + CHANGED, changedHere);
+        if (!localCopies.isEmpty()) {
+            AsyncTasks.await(git.changedLocalCopies(worldId, localCopies))
+                    .forEach(backupId -> changedHere.put(backupId, "The local Git copy" + CHANGED));
         }
         zips.entrySet().stream().filter(proven -> !proven.getValue().unchanged())
                 .forEach(proven -> changedHere.put(proven.getKey(), "The ZIP copy" + CHANGED));
@@ -156,12 +151,6 @@ final class RemainingCopies {
         }
         problems.putAll(changedHere);
         return without(problems, items, failures);
-    }
-
-    private static void compare(Map<BackupId, String> proven, Map<BackupId, String> now, String reason,
-            Map<BackupId, String> problems) {
-        proven.entrySet().stream().filter(copy -> !copy.getValue().equals(now.get(copy.getKey())))
-                .forEach(copy -> problems.put(copy.getKey(), reason));
     }
 
     private static List<CleanupItem> without(
@@ -194,22 +183,15 @@ final class RemainingCopies {
     }
 
     private Optional<String> localGitProblem(BackupManifest manifest) throws InterruptedException {
-        BackupId backupId = manifest.backupId();
-        String reason;
         try {
-            GitVerification local = AsyncTasks.await(git.verifyCurrentSnapshot(worldId, backupId));
-            GitSnapshot listed = snapshot.localGitSnapshots().get(backupId);
-            if (listed != null && local.valid() && local.manifest().equals(Optional.of(manifest))) {
-                localCommits.put(backupId, listed.commitId());
-                return Optional.empty();
-            }
-            reason = local.valid() ? "It holds a different backup than the backup list says." : local.message();
+            localCopies.put(manifest.backupId(), AsyncTasks.await(git.proveLocalCopy(manifest)));
+            return Optional.empty();
         } catch (InterruptedException interrupted) {
             throw interrupted;
         } catch (Exception failure) {
-            reason = SafeText.from(failure, "Git failed", REASON_LENGTH);
+            return Optional.of("The local Git copy of this backup could not be verified, so its ZIP was not deleted. "
+                    + SafeText.from(failure, "Git failed", REASON_LENGTH));
         }
-        return Optional.of("The local Git copy of this backup could not be verified, so its ZIP was not deleted. " + reason);
     }
 
     private Map<BackupId, String> remoteProblems(List<BackupManifest> backups) throws InterruptedException {
@@ -222,15 +204,20 @@ final class RemainingCopies {
         } catch (Exception failure) {
             reason = SafeText.from(failure, NO_ANSWER, REASON_LENGTH);
         }
-        remoteCommits.putAll(result.commits());
+        remoteCopies.putAll(result.copies());
         Map<BackupId, String> problems = new LinkedHashMap<>();
         for (BackupManifest backup : backups) {
-            if (!result.commits().containsKey(backup.backupId())) {
-                problems.put(backup.backupId(), UNCONFIRMED
-                        + SafeText.of(result.problems().getOrDefault(backup.backupId(), reason), NO_ANSWER, REASON_LENGTH));
+            if (!result.copies().containsKey(backup.backupId())) {
+                problems.put(backup.backupId(),
+                        unconfirmed(result.problems().getOrDefault(backup.backupId(), reason)));
             }
         }
         return problems;
+    }
+
+    private static String unconfirmed(String reason) {
+        return "The copy on the Git remote could not be confirmed as complete, so nothing of this backup was deleted. "
+                + SafeText.of(reason, NO_ANSWER, REASON_LENGTH);
     }
 
     private BackupRecord record(BackupId backupId) {
