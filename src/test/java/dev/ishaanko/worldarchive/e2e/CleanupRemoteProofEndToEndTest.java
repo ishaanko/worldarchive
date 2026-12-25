@@ -100,6 +100,7 @@ class CleanupRemoteProofEndToEndTest {
                 server.stored.remove(objectOf(1, FILE_OF_MIDDLE_AND_NEWEST));
                 server.refuse(objectOf(1, FILE_OF_MIDDLE_AND_NEWEST), Integer.MAX_VALUE);
             }
+            default -> throw new AssertionError(problem);
         }
         BackupRecord record = engine.catalog.find(kept).orElseThrow();
         String branches = git(remote, "for-each-ref");
@@ -141,6 +142,7 @@ class CleanupRemoteProofEndToEndTest {
                 server.stored.remove(objectOf(1, FILE_OF_MIDDLE_AND_NEWEST));
                 server.hangAfter(0);
             }
+            default -> throw new AssertionError(step);
         }
         CleanupPlan plan = await(engine.cleanup.prepareCleanup(world.id()));
         List<BackupRecord> before = engine.records(world.id());
