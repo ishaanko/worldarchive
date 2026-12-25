@@ -193,6 +193,57 @@ final class CleanupIntegrationTest {
         assertTrue(catalog.find(unprotectedGitOnly).isPresent());
     }
 
+    @Test
+    void aProtectedBackupWhoseZipWasDamagedSinceThePreviewKeepsItsLocalGitCopy() throws Exception {
+        BackupId intact = localBackup(3);
+        BackupId damaged = localBackup(2);
+        BackupId safetyFloor = localBackup(1);
+        ManagedStorageService service = service(new StoragePolicy(1, 3, 0, 0));
+        CleanupPlan plan = await(service.prepareCleanup(worldId));
+        assertEquals(safetyFloor, plan.verifiedSafetyFloor());
+        assertTrue(plan.items().stream().allMatch(item -> item.removeGit() && !item.removesRestorePoint()));
+        assertEquals(3, plan.items().size());
+        BackupRecord damagedRecord = catalog.find(damaged).orElseThrow();
+        BackupRecord floorRecord = catalog.find(safetyFloor).orElseThrow();
+        damageZip(damaged);
+        damageZip(safetyFloor);
+
+        CleanupResult result = await(service.applyCleanup(
+                new CleanupRequest(plan.confirmationToken(), Set.of(intact, damaged, safetyFloor))));
+
+        assertEquals(Set.of(damaged, safetyFloor), result.failures().keySet());
+        result.failures().values().forEach(reason -> assertTrue(reason.contains("ZIP"), reason));
+        assertEquals(Set.of(damaged, safetyFloor), await(git.listSnapshots(Optional.of(worldId))).stream()
+                .map(snapshot -> snapshot.backupId()).collect(Collectors.toSet()));
+        assertTrue(await(git.verifyCurrentSnapshot(worldId, damaged)).valid());
+        assertTrue(await(git.verifyCurrentSnapshot(worldId, safetyFloor)).valid());
+        assertEquals(damagedRecord, catalog.find(damaged).orElseThrow());
+        assertEquals(floorRecord, catalog.find(safetyFloor).orElseThrow());
+        assertEquals(3, zipStore.listArchives().size());
+    }
+
+    private BackupId localBackup(int daysAgo) throws Exception {
+        BackupId backupId = backup(daysAgo, true);
+        catalog.update(backupId, record -> record.withDestinations(record.result().destinations().stream()
+                .map(copy -> copy.destination() == DestinationType.GIT
+                        ? DestinationResult.success(DestinationType.GIT, copy.artifactId().orElseThrow())
+                                .withVerification(VerificationStatus.VERIFIED)
+                        : copy)
+                .toList()));
+        return backupId;
+    }
+
+    private void damageZip(BackupId backupId) throws Exception {
+        try (Stream<Path> files = Files.walk(temporaryDirectory.resolve("archives"))) {
+            Path archive = files.filter(path -> path.getFileName().toString().endsWith(backupId + ".zip"))
+                    .findFirst()
+                    .orElseThrow();
+            byte[] bytes = Files.readAllBytes(archive);
+            bytes[bytes.length / 2] ^= 0x10;
+            Files.write(archive, bytes);
+        }
+    }
+
     private BackupId backup(int daysAgo, boolean withZip) throws Exception {
         BackupId backupId = BackupId.create();
         Path source = Files.createDirectories(temporaryDirectory.resolve("world-" + backupId));
