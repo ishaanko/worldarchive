@@ -54,8 +54,8 @@
 - Git backups, syncs, and deletes of a world failed on Windows after Git was stopped while it
   wrote a pack file.
 - An upload to a Git remote that stopped answering could block verify, restore and the next
-  backup of that world for a long time. It now ends as "not synced" after about 5 to 7 minutes
-  without progress.
+  backup of that world for a long time. It now stops after about 5 to 7 minutes without progress.
+  The backup then shows "Remote sync pending", and **Sync** tries the upload again.
 - "Find Backups in Repository" on the Import screen stayed grey after an address was entered,
   until the window was resized.
 
