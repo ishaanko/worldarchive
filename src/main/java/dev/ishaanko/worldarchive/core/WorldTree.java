@@ -1,6 +1,7 @@
 package dev.ishaanko.worldarchive.core;
 
 import dev.ishaanko.worldarchive.support.FileSystemSafety;
+import dev.ishaanko.worldarchive.support.ParallelWork;
 import dev.ishaanko.worldarchive.support.PathCollisions;
 import dev.ishaanko.worldarchive.support.PortablePath;
 import java.io.IOException;
@@ -17,9 +18,30 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
+import java.util.stream.IntStream;
 
 /** One walk of a world folder. It refuses whatever another operating system could not restore, naming the path. */
-record WorldTree(List<Folder> folders, List<SourceFile> files, long byteCount, FileTime newestModified) {
+public record WorldTree(List<Folder> folders, List<SourceFile> files, long byteCount, FileTime newestModified) {
+    /** File times advance in steps of up to 16 ms on Windows, and of up to 2 seconds on FAT32 and other old disks. */
+    private static final long CLOCK_STEP_MILLIS = 20;
+    private static final long COARSE_CLOCK_STEP_MILLIS = 2_000;
+    private static final int STATE_READERS = 8;
+
+    /** Call it on the server thread right after a full save, so the game cannot write before every file is read. */
+    public static WorldTree afterSave(Path world) throws IOException, InterruptedException {
+        // A write after the pause has a later time than the save's own writes.
+        Thread.sleep(CLOCK_STEP_MILLIS);
+        WorldTree listed = scan(world);
+        if (listed.files.stream().allMatch(file -> file.state().modified().toInstant().getNano() == 0)) {
+            Thread.sleep(COARSE_CLOCK_STEP_MILLIS);
+        }
+        SourceFile[] files = listed.files.toArray(SourceFile[]::new);
+        ParallelWork.forEach(IntStream.range(0, files.length).boxed().toList(), STATE_READERS, index ->
+                files[index] = new SourceFile(
+                        files[index].path(), files[index].portablePath(), FileState.read(files[index])));
+        return new WorldTree(listed.folders, List.of(files), listed.byteCount, listed.newestModified);
+    }
+
     static WorldTree scan(Path world) throws IOException {
         Scanner scanner = new Scanner(world);
         Files.walkFileTree(world, scanner);

@@ -4,9 +4,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import dev.ishaanko.worldarchive.core.CaptureKind;
 import dev.ishaanko.worldarchive.core.CreateBackupRequest;
 import dev.ishaanko.worldarchive.core.SourceCaptureObserver;
+import dev.ishaanko.worldarchive.core.WorldSaver;
 import dev.ishaanko.worldarchive.model.BackupResult;
 import dev.ishaanko.worldarchive.model.BackupStatus;
 import dev.ishaanko.worldarchive.model.BackupTrigger;
@@ -67,7 +67,8 @@ class ConcurrencyEndToEndTest {
         CompletableFuture<BackupResult> exit = engine.coordinator.createBackup(
                 new CreateBackupRequest(
                         world.id(), world.path(), world.name(), Optional.empty(), BackupTrigger.WORLD_EXIT),
-                CaptureKind.CLOSED_WORLD, exitCaptured::countDown, progress -> exitStarted.countDown());
+                WorldSaver.CLOSED_WORLD, engine.graph.captures().markCopying(world.path()), exitCaptured::countDown,
+                progress -> exitStarted.countDown());
         assertTrue(exitStarted.await(Engine.TIMEOUT.toSeconds(), TimeUnit.SECONDS));
 
         assertFalse(exitCaptured.await(100, TimeUnit.MILLISECONDS));

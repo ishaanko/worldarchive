@@ -50,6 +50,12 @@
 - Freeing space after a delete or cleanup could remove files that other Git backups still use
   when Git could not read part of the repository. A finished delete is also no longer reported
   as failed when its space cannot be freed.
+- A backup of an open world could hold player data that is newer than its chunks when the game was
+  paused or autosaved during the copy, so items moved into a chest could be missing or doubled
+  after a restore. A backup now holds the world as of one save. If the game changes a file before
+  it is copied, WorldArchive saves the world again, at most twice.
+- A backup that still copied a world when it was opened again could mix the old session with the
+  new one. That backup now fails and says why.
 - Cancelling the first backup after starting the game could make every later backup fail until
   the game was restarted.
 - Deleting a converted backup reported success while a protected `main` on the remote still
