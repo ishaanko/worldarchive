@@ -4,9 +4,15 @@ import dev.ishaanko.worldarchive.model.DestinationType;
 import dev.ishaanko.worldarchive.ui.model.BackupRow;
 import dev.ishaanko.worldarchive.ui.model.BackupText;
 import java.util.Optional;
+import java.util.stream.Stream;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.network.chat.Component;
 
 final class BackupRowText {
+    // The game does not keep a taller tooltip inside the window: at 854x480 this is all that fits next to a row.
+    private static final int MAXIMUM_TOOLTIP_LINES = 8;
+
     private BackupRowText() {
     }
 
@@ -24,13 +30,19 @@ final class BackupRowText {
         return stored + " | " + BackupText.bytes(row.logicalSizeBytes());
     }
 
+    /** Everything about the backup or, when that is too tall, only what its row cannot show. */
     static Component tooltip(BackupRow row) {
-        StringBuilder tooltip = new StringBuilder(title(row)).append('\n').append(storedIn(row));
-        remote(row).ifPresent(remote -> tooltip.append('\n').append(remote));
-        row.uploadProblem().ifPresent(problem -> tooltip.append('\n').append(problem));
-        tooltip.append('\n').append(text("screen.worldarchive.row.size", BackupText.bytes(row.logicalSizeBytes())));
-        tooltip.append('\n').append(text("screen.worldarchive.row.backup_id", row.backupId().toString()));
-        return Component.literal(tooltip.toString());
+        StringBuilder everything = new StringBuilder(title(row)).append('\n').append(storedIn(row));
+        remote(row).ifPresent(remote -> everything.append('\n').append(remote));
+        row.uploadProblem().ifPresent(problem -> everything.append('\n').append(problem));
+        everything.append('\n').append(text("screen.worldarchive.row.size", BackupText.bytes(row.logicalSizeBytes())));
+        String id = '\n' + text("screen.worldarchive.row.backup_id", row.backupId().toString());
+        String notInRow = row.uploadProblem().or(row::label).orElse("");
+        return Stream.of(everything + id, notInRow + id)
+                .map(Component::literal)
+                .filter(text -> Tooltip.splitTooltip(Minecraft.getInstance(), text).size() <= MAXIMUM_TOOLTIP_LINES)
+                .findFirst()
+                .orElseGet(() -> Component.literal(notInRow));
     }
 
     static String promptLine(BackupRow row) {
