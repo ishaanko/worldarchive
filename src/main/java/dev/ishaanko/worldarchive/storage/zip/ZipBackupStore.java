@@ -213,6 +213,11 @@ public final class ZipBackupStore {
             if (removedByHand(archive.folder())) {
                 return false;
             }
+            if (rootOrigin == FolderOrigin.DEFAULT && Files.notExists(root, LinkOption.NOFOLLOW_LINKS)) {
+                throw new ZipBackupException("The ZIP folder " + root + " does not exist, so nothing was deleted."
+                        + " If your ZIP backups are in another folder, move that folder to this path. Only if you"
+                        + " deleted the backups yourself, make an empty folder there and delete again.");
+            }
             throw new ZipBackupException("The ZIP folder " + archive.folder() + " cannot be reached, so nothing"
                     + " was deleted. Check that its drive is connected and try again.");
         }
@@ -225,8 +230,9 @@ public final class ZipBackupStore {
         }
     }
 
+    /** A default folder that does not exist proves nothing: after lost settings, the backups are in another folder. */
     private boolean removedByHand(Path worldFolder) {
-        return rootOrigin == FolderOrigin.DEFAULT && rootListable()
+        return rootOrigin == FolderOrigin.DEFAULT && Files.isDirectory(root)
                 && Files.notExists(worldFolder, LinkOption.NOFOLLOW_LINKS);
     }
 

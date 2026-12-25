@@ -3,6 +3,7 @@ package dev.ishaanko.worldarchive.e2e;
 import static dev.ishaanko.worldarchive.e2e.Engine.await;
 import static dev.ishaanko.worldarchive.e2e.TestWorld.assertSameFiles;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -137,6 +138,52 @@ class ZipEndToEndTest {
         assertEquals(BackupStatus.FAILED, result.status());
         String message = destination(result).message().orElseThrow();
         assertTrue(message.contains(folder.toString()) && message.contains("cannot be created or reached"), message);
+    }
+
+    /** Settings that were lost point at the default ZIP folder again, while the backups are in the folder used before. */
+    @Test
+    void aDeleteAfterTheSettingsWereLostFailsAndKeepsTheBackup() throws Exception {
+        WorldArchiveConfig lost = Engine.onlyDestination(DestinationType.ZIP);
+        Path chosen = Files.createDirectories(root.resolve("chosen"));
+        engine = start(lost.withZip(lost.zip().withDestination(Optional.of(chosen))));
+        TestWorld world = TestWorld.create(engine, "Elsewhere");
+        Map<String, byte[]> backedUp = world.files();
+        BackupResult backup = engine.backupNow(world, BackupTrigger.MANUAL);
+        engine.close();
+        engine = start(lost);
+        Path defaultFolder = engine.zipFolder(world.id());
+
+        BackupResult refused = engine.delete(backup.backupId(), ProgressListener.NO_OP);
+
+        assertEquals(DestinationStatus.FAILED, destination(refused).status(), refused.toString());
+        String reason = destination(refused).message().orElseThrow();
+        assertTrue(reason.contains(defaultFolder + " does not exist"), reason);
+        assertFalse(Files.exists(defaultFolder), "nothing was created in place of the missing folder");
+        assertEquals(1, engine.records(world.id()).size());
+
+        // The way back that the failure names.
+        Files.move(chosen, defaultFolder);
+        assertSameFiles(backedUp, restore(backup, "Elsewhere restored"));
+        assertEquals(BackupStatus.SUCCESS, engine.delete(backup.backupId(), ProgressListener.NO_OP).status());
+        assertEquals(List.of(), filesUnder(defaultFolder));
+    }
+
+    /** The way out that the failure names, for a player who removed the whole default ZIP folder. */
+    @Test
+    void anEmptyDefaultZipFolderLetsTheBackupsThatWereRemovedWithItBeDeleted() throws Exception {
+        engine = start(Engine.onlyDestination(DestinationType.ZIP));
+        TestWorld world = TestWorld.create(engine, "Removed");
+        BackupResult backup = engine.backupNow(world, BackupTrigger.MANUAL);
+        Path defaultFolder = engine.zipFolder(world.id());
+        Files.move(defaultFolder, root.resolve("trash"));
+        BackupResult refused = engine.delete(backup.backupId(), ProgressListener.NO_OP);
+        assertEquals(DestinationStatus.FAILED, destination(refused).status(), refused.toString());
+        Files.createDirectory(defaultFolder);
+
+        BackupResult deleted = engine.delete(backup.backupId(), ProgressListener.NO_OP);
+
+        assertEquals(BackupStatus.SUCCESS, deleted.status(), deleted.toString());
+        assertEquals(List.of(), engine.records(world.id()));
     }
 
     private Engine start(WorldArchiveConfig config) {
