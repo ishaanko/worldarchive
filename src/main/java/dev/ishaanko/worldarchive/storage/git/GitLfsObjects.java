@@ -70,7 +70,7 @@ final class GitLfsObjects {
         }
     }
 
-    /** The objects that are missing or cut short here. A push by object ID would send a part under the full name. */
+    /** The objects that are missing or cut short here. */
     List<GitLfsPointer> lost(Set<GitLfsPointer> objects) {
         return objects.stream().filter(object -> {
             try {

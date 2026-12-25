@@ -201,6 +201,41 @@ class CleanupRemoteProofEndToEndTest {
         assertEquals(2, await(engine.git.listSnapshots(Optional.of(world.id()))).size());
     }
 
+    @Test
+    void aDownloadedFileThatIsCutShortBeforeTheEndNeverReplacesTheGoodOneOnTheRemote() throws Exception {
+        engine = start(RemoteUpload.EVERY_BACKUP);
+        for (int day = 0; day < 3; day++) {
+            world.write(OWN_FILE, bytes(3_000, 200 + day));
+            files.add(world.files());
+            made.add(verifiedBackup());
+            if (day < 2) {
+                assertEquals(Map.of(), cleanUp(Set.of(made.getLast())).failures(), "its ZIP stays");
+            }
+            engine.clock.advance(Duration.ofDays(1));
+        }
+        // The third answer belongs to the second download, when only the first backup's file is here.
+        Path answers = root.resolve("answers");
+        uploadPack("""
+                echo x >> '%s'
+                for file in '%s' '%s'; do
+                    if [ $(wc -l < '%s') -eq 3 ] && [ -f "$file" ]; then rm -f "$file"; echo cut > "$file"; fi
+                done
+                git-upload-pack "$@"
+                """.formatted(portable(answers), portable(ownFileHere(0)), portable(ownFileHere(1)), portable(answers)));
+
+        CleanupResult result = cleanUp(Set.copyOf(made.subList(0, 2)));
+
+        assertEquals(1, result.failures().size(), result.failures().toString());
+        BackupId kept = result.failures().keySet().iterator().next();
+        assertTrue(result.failures().get(kept).contains("cut short on this computer"), result.failures().toString());
+        assertEquals(2, zips().size());
+        for (int backup : List.of(0, 1)) {
+            byte[] own = files.get(backup).get(OWN_FILE);
+            assertArrayEquals(own, Files.readAllBytes(GitCli.lfsObject(remote, own)));
+            assertSameFiles(files.get(backup), restored(made.get(backup)));
+        }
+    }
+
     /** The other computer deletes the newest backup while this one still downloads an older one. */
     @Test
     void aBackupThatLeavesTheRemoteDuringTheCheckKeepsItsCopies() throws Exception {

@@ -501,6 +501,11 @@ final class GitRemote {
     }
 
     void sendMissing(Set<GitLfsPointer> objects) throws IOException, InterruptedException, GitStorageException {
+        // A remote that is a folder would replace its good file with a part under the full name.
+        if (!lfs.lost(objects).isEmpty()) {
+            throw new GitStorageException("A large file of this backup is missing or cut short on this computer, so"
+                    + " nothing was sent to the Git remote. Try again");
+        }
         int refused = refusedOf(objects);
         if (refused > 0) {
             throw new GitStorageException("The Git remote did not take " + refused + " of " + objects.size()
