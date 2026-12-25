@@ -47,6 +47,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -307,6 +308,30 @@ class GitConversionEndToEndTest {
         BackupId backupId = engine.backupNow(world, BackupTrigger.MANUAL).backupId();
         assertEquals(2, storageFormat(world, backupId));
         return backupId;
+    }
+
+    /** After a conversion every uploaded backup waits for Sync, and the remote still holds each old form. */
+    @Test
+    void syncReplacesTheOldFormsOfSeveralBackupsTogether() throws Exception {
+        Path remote = bareRepository(root.resolve("remote.git"));
+        TestWorld world = regionWorld("Together");
+        engine = start(remoteConfig(world, remote, RemoteUpload.ONLY_WITH_SYNC));
+        List<BackupId> backups = oldBackups(world, 3);
+        await(engine.recovery.syncBackups(world.id(), backups, ProgressListener.NO_OP));
+        String oldName = "refs/heads/worldarchive/" + world.id() + "/" + backups.getFirst();
+        git(remote, "update-ref", oldName, remoteBranches(remote).get(backups.getFirst()));
+        await(engine.recovery.convertGitBackups(world.id(), ProgressListener.NO_OP));
+
+        await(engine.recovery.syncBackups(world.id(), backups, ProgressListener.NO_OP));
+
+        Map<BackupId, String> here = new HashMap<>();
+        for (GitSnapshot snapshot : await(engine.git.listSnapshots(Optional.of(world.id())))) {
+            here.put(snapshot.backupId(), snapshot.commitId());
+        }
+        assertEquals(here, remoteBranches(remote));
+        assertEquals("", git(remote, "for-each-ref", oldName));
+        assertEquals(here.get(backups.getLast()), git(remote, "rev-parse", "refs/heads/main").strip());
+        backups.forEach(backupId -> assertEquals(SyncStatus.SYNCED, listed(backupId).syncStatus()));
     }
 
     /** Counts the old backups, and returns how many Git processes that started in the world's repository. */

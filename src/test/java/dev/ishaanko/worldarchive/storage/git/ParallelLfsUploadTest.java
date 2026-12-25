@@ -23,11 +23,13 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Queue;
 import java.util.Random;
+import java.util.Set;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -158,6 +160,31 @@ class ParallelLfsUploadTest {
         assertEquals(FILES, storedObjects());
     }
 
+    /** Only a count shows that the remote took every object, so without a known one each backup goes alone. */
+    @Test
+    void aGroupIsNotSyncedUnlessGitLfsCountsEveryObject() throws Exception {
+        WorldGitSnapshotStore local = new WorldGitSnapshotStore(
+                settings(), Map.of(), new SystemGitCommandRunner(), executor);
+        List<BackupId> backups = new ArrayList<>();
+        for (int backup = 0; backup < 2; backup++) {
+            capture = capture(capture.worldDirectory());
+            backups.add(capture.manifest().backupId());
+            assertEquals(DestinationStatus.SUCCESS, local.createBackup(capture, ProgressListener.NO_OP).status());
+        }
+        for (String report : List.of("", "Uploading LFS objects: done.", "Git LFS: (130 of 130 files) 25 KB / 25 KB",
+                "Uploading LFS objects: 100% (130/130), done. Uploading LFS objects:  99% (129/130)")) {
+            assertEquals(Set.of(), syncTogether(backups, report), report);
+            assertEquals("", git("for-each-ref"), report);
+        }
+        assertEquals(Set.copyOf(backups), syncTogether(backups, "Uploading LFS objects: 100% (130/130), done."));
+    }
+
+    /** The answer of each push by object ID is only this report. */
+    private Set<BackupId> syncTogether(List<BackupId> backups, String report) throws Exception {
+        return store(runner((command, _) -> alias(command, "!echo '" + report + "'")))
+                .syncSnapshots(worldId, backups).toCompletableFuture().get(60, TimeUnit.SECONDS).synced();
+    }
+
     /** Git LFS would send a cut-short object under its full name when it is asked for the object alone. */
     @Test
     void anObjectCutShortBeforeTheUploadIsRefused() throws Exception {
@@ -183,6 +210,7 @@ class ParallelLfsUploadTest {
         WorldGitSnapshotStore local = new WorldGitSnapshotStore(
                 settings(), Map.of(), new SystemGitCommandRunner(), executor);
         assertEquals(DestinationStatus.SUCCESS, local.createBackup(capture, ProgressListener.NO_OP).status());
+        BackupId parentBackup = capture.manifest().backupId();
         Path repository = local.repositoryFor(worldId);
         String parent = git(repository, GitCommand.Input.NONE, "rev-parse", snapshotRef()).strip();
         Files.write(capture.worldDirectory().resolve("region/r.0.0.mca"), new byte[] {1, 2, 3});
@@ -193,9 +221,13 @@ class ParallelLfsUploadTest {
                 "hash-object", "-t", "commit", "-w", "--stdin").strip();
         git(repository, GitCommand.Input.NONE, "update-ref", snapshotRef(), child);
 
+        GitGroupSync together = store(new SystemGitCommandRunner())
+                .syncSnapshots(worldId, List.of(parentBackup, capture.manifest().backupId()))
+                .toCompletableFuture().get(60, TimeUnit.SECONDS);
         DestinationResult synced = store(new SystemGitCommandRunner())
                 .syncSnapshot(worldId, capture.manifest().backupId()).toCompletableFuture().get(60, TimeUnit.SECONDS);
 
+        assertEquals(Set.of(), together.synced(), "a push by object ID would leave out the objects of the parent");
         assertEquals(SyncStatus.SYNCED, synced.syncStatus());
         assertEquals(FILES + 1, storedObjects());
     }
@@ -228,9 +260,13 @@ class ParallelLfsUploadTest {
     }
 
     private DestinationResult upload(Replacement replacement) throws InterruptedException {
+        return store(runner(replacement)).createBackup(capture, ProgressListener.NO_OP);
+    }
+
+    private GitCommandRunner runner(Replacement replacement) {
         SystemGitCommandRunner system = new SystemGitCommandRunner();
         AtomicInteger pushes = new AtomicInteger();
-        return store(new GitCommandRunner() {
+        return new GitCommandRunner() {
             @Override
             public GitCommandResult run(GitCommand command) throws IOException, InterruptedException {
                 if (command.arguments().contains("update-ref")) {
@@ -256,7 +292,7 @@ class ParallelLfsUploadTest {
                     throws IOException, InterruptedException, GitStorageException {
                 return system.stream(command, reader);
             }
-        }).createBackup(capture, ProgressListener.NO_OP);
+        };
     }
 
     private static GitCommand alias(GitCommand command, String script) {

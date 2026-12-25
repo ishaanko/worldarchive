@@ -143,6 +143,12 @@ public final class WorldGitSnapshotStore implements BackupBackend {
         return submit(() -> world(worldId).sync(backupId));
     }
 
+    /** Only for a world with a remote. */
+    public CompletionStage<GitGroupSync> syncSnapshots(WorldId worldId, List<BackupId> backupIds) {
+        List<BackupId> requested = List.copyOf(backupIds);
+        return submit(() -> world(worldId).syncGroup(requested));
+    }
+
     public CompletionStage<GitConversion> convertSnapshots(WorldId worldId, ProgressListener progressListener) {
         return submit(() -> world(worldId).convert(progressListener));
     }

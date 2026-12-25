@@ -340,6 +340,18 @@ final class GitWorldRepository {
         });
     }
 
+    GitGroupSync syncGroup(List<BackupId> backupIds) throws IOException, InterruptedException, GitStorageException {
+        // An empty repository in place of one that is away would let a delete remove the remote's copies.
+        if (!repository.exists()) {
+            return new GitGroupSync(Set.of(), Optional.empty());
+        }
+        return locked(() -> {
+            repository.prepare();
+            return remote.orElseThrow().syncGroup(
+                    backupIds, snapshots(), LocalDate.now(repository.settings().clock()));
+        });
+    }
+
     void compact() throws IOException, InterruptedException, GitStorageException {
         locked(() -> {
             if (!repository.exists()) {
