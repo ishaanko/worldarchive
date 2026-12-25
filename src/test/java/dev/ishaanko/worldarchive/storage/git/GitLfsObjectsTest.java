@@ -2,20 +2,26 @@ package dev.ishaanko.worldarchive.storage.git;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import dev.ishaanko.worldarchive.config.FolderOrigin;
 import dev.ishaanko.worldarchive.config.GitDestinationConfig;
 import dev.ishaanko.worldarchive.support.Digests;
+import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.time.Duration;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -24,7 +30,7 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-/** How the LFS object store behaves when the Git writer's workers store the same object at once. */
+/** How the LFS object store behaves when workers store at once, and when a backup stops part way. */
 class GitLfsObjectsTest {
     @TempDir
     Path temporaryDirectory;
@@ -36,13 +42,10 @@ class GitLfsObjectsTest {
      */
     @Test
     void theSecondWriterOfAnObjectLeavesTheFirstCopyInPlace() throws Exception {
-        GitRepository repository = new GitRepository(new GitBackendSettings(true,
-                temporaryDirectory.resolve("world.git"), FolderOrigin.DEFAULT, "git", "origin", Optional.empty(),
-                GitDestinationConfig.DEFAULT_LFS_PATTERNS, Duration.ofSeconds(30), 4 * 1_024 * 1_024),
-                new SystemGitCommandRunner());
+        GitRepository repository = repository();
         GitLfsObjects lfs = new GitLfsObjects(repository);
         byte[] bytes = RegionFileBuilder.payload(100_000, 1);
-        GitLfsPointer pointer = new GitLfsPointer(Digests.hex(Digests.sha256().digest(bytes)), bytes.length);
+        GitLfsPointer pointer = pointer(bytes);
         CountDownLatch bothWriting = new CountDownLatch(2);
         CountDownLatch releaseFirst = new CountDownLatch(1);
         CountDownLatch releaseSecond = new CountDownLatch(1);
@@ -67,6 +70,85 @@ class GitLfsObjectsTest {
                 releaseSecond.countDown();
             }
         }
+        assertNoLeftovers(repository);
+    }
+
+    /** The next backup finds the objects of a failed one and reuses them, so it must also flush their names. */
+    @Test
+    void theNextFlushCoversWhatAFailedBackupPlaced() throws Exception {
+        GitRepository repository = repository();
+        GitLfsObjects lfs = new GitLfsObjects(repository);
+        Path first = store(lfs, 1);
+        Path blocked = lfs.path(pointer(RegionFileBuilder.payload(1_000, 2)).sha256());
+        Files.createDirectories(blocked.resolve("in the way"));
+        assertThrows(IOException.class, () -> store(lfs, 2));
+        assertNoLeftovers(repository);
+
+        Files.delete(blocked.resolve("in the way"));
+        Files.delete(blocked);
+        store(lfs, 1);
+        assertEquals(Set.of(first, store(lfs, 2)), lfs.flushPlaced());
+        assertEquals(Set.of(), lfs.flushPlaced());
+    }
+
+    @Test
+    void theNextFlushCoversWhatACancelledBackupPlaced() throws Exception {
+        GitRepository repository = repository();
+        GitLfsObjects lfs = new GitLfsObjects(repository);
+        Path first = store(lfs, 1);
+        byte[] bytes = RegionFileBuilder.payload(1_000, 2);
+        CountDownLatch writing = new CountDownLatch(1);
+        try (ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<?> cancelled = workers.submit(
+                    () -> store(lfs, pointer(bytes), bytes, writing, new CountDownLatch(1)));
+            assertTrue(writing.await(10, TimeUnit.SECONDS));
+            workers.shutdownNow();
+            assertThrows(ExecutionException.class, () -> cancelled.get(10, TimeUnit.SECONDS));
+        }
+        assertFalse(Files.exists(lfs.path(pointer(bytes).sha256())));
+        assertNoLeftovers(repository);
+
+        assertEquals(Set.of(first, store(lfs, 3)), lfs.flushPlaced());
+    }
+
+    /** The cancel can also come too late to stop the flush, which then covers everything itself. */
+    @Test
+    void aCancelledFlushForgetsNothing() throws Exception {
+        GitLfsObjects lfs = new GitLfsObjects(repository());
+        Set<Path> stored = new HashSet<>();
+        for (int seed = 0; seed < 20; seed++) {
+            stored.add(store(lfs, seed));
+        }
+        Set<Path> flushed;
+        Thread.currentThread().interrupt();
+        try {
+            flushed = lfs.flushPlaced();
+        } catch (InterruptedException cancelled) {
+            flushed = lfs.flushPlaced();
+        } finally {
+            Thread.interrupted();
+        }
+        assertEquals(stored, flushed);
+    }
+
+    private GitRepository repository() {
+        return new GitRepository(new GitBackendSettings(true,
+                temporaryDirectory.resolve("world.git"), FolderOrigin.DEFAULT, "git", "origin", Optional.empty(),
+                GitDestinationConfig.DEFAULT_LFS_PATTERNS, Duration.ofSeconds(30), 4 * 1_024 * 1_024),
+                new SystemGitCommandRunner());
+    }
+
+    private static GitLfsPointer pointer(byte[] bytes) {
+        return new GitLfsPointer(Digests.hex(Digests.sha256().digest(bytes)), bytes.length);
+    }
+
+    private static Path store(GitLfsObjects lfs, int seed) throws Exception {
+        byte[] bytes = RegionFileBuilder.payload(1_000, seed);
+        lfs.store(ByteBuffer.wrap(bytes), pointer(bytes));
+        return lfs.path(pointer(bytes).sha256());
+    }
+
+    private static void assertNoLeftovers(GitRepository repository) throws IOException {
         try (Stream<Path> left = Files.list(repository.temporaryFolder())) {
             assertEquals(List.of(), left.toList());
         }
