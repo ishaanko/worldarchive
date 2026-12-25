@@ -375,6 +375,7 @@ final class GitRemote {
             return damaged(snapshot, DAMAGED_HERE);
         } catch (IOException | GitStorageException exception) {
             String reason = SafeText.from(exception, "The upload failed", 700);
+            LOGGER.warn("Backup {} of world {} was not uploaded: {}", snapshot.backupId(), worldId, reason);
             if (!lost(objects).isEmpty()) {
                 return damaged(snapshot, DAMAGED_HERE + " The upload failed because: " + reason);
             }

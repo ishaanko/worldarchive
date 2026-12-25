@@ -22,6 +22,8 @@ import java.util.stream.Collectors;
 /** The backups one Sync uploads, oldest first, so the remote's main ends at the newest of them. */
 public record SyncBatch(List<BackupRow> rows) {
     private static final int MAXIMUM_MESSAGE_LENGTH = 512;
+    /** Room for the cause and the next step, which come first. */
+    private static final int MAXIMUM_REASON_LENGTH = 240;
 
     public static SyncBatch of(List<BackupRow> selected) {
         return new SyncBatch(selected.stream()
@@ -71,7 +73,7 @@ public record SyncBatch(List<BackupRow> rows) {
             failures.add(new Failure(
                     row == null ? result.backupId().toString() : BackupText.name(row),
                     git.flatMap(DestinationResult::message)
-                            .map(reason -> SafeText.clean(reason, BackupText.MAXIMUM_REASON_LENGTH))
+                            .map(reason -> SafeText.clean(reason, MAXIMUM_REASON_LENGTH))
                             .filter(reason -> !reason.isEmpty())));
         }
         return new Summary(uploaded, notSent, results.size(), failures);

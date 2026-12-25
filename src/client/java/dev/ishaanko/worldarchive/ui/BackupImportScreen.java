@@ -62,7 +62,7 @@ public final class BackupImportScreen extends ColumnScreen {
                         imports::previewLocal,
                         Component.translatable("screen.worldarchive.import.looking_stored")))
                 .active = !busy;
-        addText(status, 192, 2);
+        addText(status, 192, Math.max(2, (height - 28 - 192) / font.lineHeight));
         addButton(CommonComponents.GUI_BACK, left() + (contentWidth() - 120) / 2, height - 28, 120, this::onClose)
                 .active = !busy;
     }

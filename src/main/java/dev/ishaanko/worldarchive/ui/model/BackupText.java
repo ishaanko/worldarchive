@@ -9,8 +9,6 @@ import java.util.Optional;
 
 public final class BackupText {
     public static final String SEPARATOR = " · ";
-    /** Room for the cause of a failed upload and the next step. */
-    static final int MAXIMUM_REASON_LENGTH = 240;
     private static final DateTimeFormatter DATE_TIME = DateTimeFormatter
             .ofLocalizedDateTime(FormatStyle.SHORT)
             .withLocale(Locale.getDefault())

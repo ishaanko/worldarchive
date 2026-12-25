@@ -117,8 +117,8 @@ class BackupFeedbackModelTest {
 
     @Test
     void aSyncBatchSaysTheCauseAndTheNextStepOnceForAllBackupsThatShareThem() {
-        String signIn = "Git on this computer is not signed in to github.com. Run \"echo url=https://github.com| git"
-                + " credential fill| git credential approve\" in a terminal and sign in, then choose Sync.";
+        String signIn = "Git on this computer is not signed in to github.com. Run \"echo url=https://github.com/ | git"
+                + " credential fill | git credential approve\" in a terminal and sign in, then choose Sync.";
         String damaged = "The upload failed, and this backup is damaged on this computer: one of its large files is"
                 + " missing or no longer holds what was backed up. Make a new backup to keep the world as it is now.";
         List<String> reasons = List.of(
@@ -131,6 +131,9 @@ class BackupFeedbackModelTest {
         SyncBatch.Summary summary = batch.summarize(IntStream.range(0, 5).mapToObj(index -> result(ids.get(index),
                 DestinationResult.pendingSync(DestinationType.GIT, "git", reasons.get(index == 1 ? 1 : 0)))).toList());
 
+        assertEquals(Optional.of("Git on this computer is not signed in to github.com"),
+                row(BACKUP_ID, "Base", DestinationResult.pendingSync(DestinationType.GIT, "git", reasons.getFirst()))
+                        .uploadProblem());
         assertEquals(2, summary.shown().size(), summary.toString());
         SyncBatch.Failure shared = summary.shown().getFirst();
         assertTrue(shared.name().contains("B0") && shared.name().contains("B2"), shared.name());
@@ -184,6 +187,10 @@ class BackupFeedbackModelTest {
     }
 
     private static BackupRow row(BackupId backupId, String label) {
+        return row(backupId, label, DestinationResult.success(DestinationType.ZIP, "archive.zip"));
+    }
+
+    private static BackupRow row(BackupId backupId, String label, DestinationResult copy) {
         BackupManifest manifest = BackupManifest.create(
                 backupId,
                 WORLD_ID,
@@ -197,8 +204,6 @@ class BackupFeedbackModelTest {
                 "a".repeat(64),
                 "b".repeat(64),
                 Optional.empty());
-        return BackupRow.from(new BackupRecord(
-                manifest,
-                result(backupId, DestinationResult.success(DestinationType.ZIP, "archive.zip"))));
+        return BackupRow.from(new BackupRecord(manifest, result(backupId, copy)));
     }
 }

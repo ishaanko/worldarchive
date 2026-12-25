@@ -9,9 +9,9 @@ final class GitRemoteFailure extends GitStorageException {
     // Only the host is taken from an address: the rest can hold a password, and a player types the line in a terminal.
     private static final Pattern SERVER = Pattern.compile("(https?://)(?:[^/@'\"\\s]*@)?([\\w.-]+(?::\\d+)?)");
     // Git for Windows opens its sign-in window for this and keeps the answer. "git ls-remote" would not ask when the
-    // repository is public. In a Command Prompt, a space before the first "|" becomes a part of the address.
+    // repository is public. A Command Prompt adds the space before "|" to the address; after the slash it is harmless.
     private static final String SIGN_IN =
-            "Run \"echo url={server}| git credential fill| git credential approve\" in a terminal and sign in";
+            "Run \"echo url={server}/ | git credential fill | git credential approve\" in a terminal and sign in";
     // What Git, Git LFS or the server prints in English. In another language, nothing matches and the text stays.
     private static final List<Known> KNOWN = List.of(
             new Known("^(batch response|LFS): (.*exceeded its LFS budget|.*quota exceeded"

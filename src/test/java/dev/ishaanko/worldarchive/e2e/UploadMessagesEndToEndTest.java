@@ -149,7 +149,7 @@ class UploadMessagesEndToEndTest {
 
     private String signIn() {
         return "Run \"echo url=" + server.url()
-                + "| git credential fill| git credential approve\" in a terminal and sign in";
+                + "/ | git credential fill | git credential approve\" in a terminal and sign in";
     }
 
     private void askServerForTheRepository() throws Exception {

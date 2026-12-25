@@ -44,7 +44,7 @@
 - When an upload fails, the message now says what happened and what to do, for example that Git is
   not signed in, that the remote's storage for large files is used up, or that the address has no
   repository. Before, it showed only what Git printed, cut off, and always said to sync again.
-  Point at a backup in the list to read why its upload failed.
+  Point at a backup in the list to read why its upload failed. The log has the same text.
 - A world that was open in another game window could be backed up from the world list in the
   middle of a save. WorldArchive now asks you to close it there first.
 - The first upload to a repository that already had other content replaced its `main` branch.

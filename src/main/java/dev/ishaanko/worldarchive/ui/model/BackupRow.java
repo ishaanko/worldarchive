@@ -24,6 +24,8 @@ public record BackupRow(
         long logicalSizeBytes,
         long changedFileCount,
         Optional<GameVersionStamp> gameVersion) {
+    private static final int MAXIMUM_PROBLEM_LENGTH = 120;
+
     public BackupRow {
         copies = copies.stream().sorted(Comparator.comparing(DestinationResult::destination)).toList();
     }
@@ -51,12 +53,12 @@ public record BackupRow(
                 .orElse(SyncStatus.NOT_CONFIGURED);
     }
 
-    /** Why the last upload failed. */
+    /** Why the last upload failed, in one sentence: a tooltip has no room for more. */
     public Optional<String> uploadProblem() {
         return copies.stream()
                 .filter(copy -> copy.destination() == DestinationType.GIT && copy.status() == DestinationStatus.PENDING_SYNC)
                 .flatMap(copy -> copy.message().stream())
-                .map(message -> SafeText.clean(message, BackupText.MAXIMUM_REASON_LENGTH))
+                .map(message -> SafeText.clean(message.split("\\. ", 2)[0], MAXIMUM_PROBLEM_LENGTH))
                 .findFirst();
     }
 
