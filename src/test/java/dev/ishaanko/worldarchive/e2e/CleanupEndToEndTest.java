@@ -19,12 +19,14 @@ import dev.ishaanko.worldarchive.model.BackupTrigger;
 import dev.ishaanko.worldarchive.model.DestinationType;
 import dev.ishaanko.worldarchive.model.ProgressListener;
 import dev.ishaanko.worldarchive.model.VerificationStatus;
+import dev.ishaanko.worldarchive.storage.git.GitSnapshot;
 import dev.ishaanko.worldarchive.storage.management.CleanupItem;
 import dev.ishaanko.worldarchive.storage.management.CleanupPlan;
 import dev.ishaanko.worldarchive.storage.management.CleanupRequest;
 import dev.ishaanko.worldarchive.storage.management.CleanupResult;
 import dev.ishaanko.worldarchive.storage.management.StorageForecast;
 import dev.ishaanko.worldarchive.storage.management.StorageOverview;
+import dev.ishaanko.worldarchive.support.FileSystemSafety;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -367,6 +369,104 @@ class CleanupEndToEndTest {
     private static WorldArchiveConfig withLimit(TestWorld world, long bytes) {
         return Engine.defaultConfig(Engine.world(
                 world.id(), world.path(), Optional.empty(), new StoragePolicy(bytes, 1, 0, 0)));
+    }
+
+    @Test
+    void theLastLocalZipGoesOnlyWhenTheCopyOnTheRemoteIsCompleteNow() throws Exception {
+        Path remote = GitCli.bareRepository(root.resolve("remote.git"));
+        TestWorld world = TestWorld.create(root.resolve("saves"), "Evicted");
+        engine = start(Engine.defaultConfig(
+                Engine.world(world.id(), world.path(), Optional.of(remote.toString()), TIGHT)));
+        List<BackupId> zipOnly = new ArrayList<>();
+        List<Map<String, byte[]>> files = new ArrayList<>();
+        for (int day = 0; day < 3; day++) {
+            world.write("level.dat", bytes(4_096, 100 + day));
+            files.add(world.files());
+            zipOnly.add(verifiedBackup(world));
+            CleanupResult evicted = cleanUp(world, Set.of(zipOnly.getLast()));
+            assertTrue(evicted.failures().isEmpty(), evicted.failures().toString());
+            engine.clock.advance(Duration.ofDays(1));
+        }
+        BackupId complete = zipOnly.get(0);
+        BackupId withoutBranch = zipOnly.get(1);
+        BackupId withoutObjects = zipOnly.get(2);
+        world.write("level.dat", bytes(4_096, 103));
+        BackupId newest = verifiedBackup(world);
+        GitCli.git(remote, "update-ref", "-d", GitCli.remoteBranch(remote, withoutBranch));
+        Files.delete(GitCli.lfsObject(remote, files.get(2).get("level.dat")));
+        List<BackupRecord> before = List.of(
+                engine.catalog.find(withoutBranch).orElseThrow(), engine.catalog.find(withoutObjects).orElseThrow());
+
+        CleanupResult result = cleanUp(world, Set.copyOf(zipOnly));
+
+        assertEquals(Set.of(withoutBranch, withoutObjects), result.failures().keySet(), result.failures().toString());
+        assertEquals(before, List.of(
+                engine.catalog.find(withoutBranch).orElseThrow(), engine.catalog.find(withoutObjects).orElseThrow()));
+        assertEquals(3, zipArchives(world));
+        assertEquals(List.of(newest), await(engine.git.listSnapshots(Optional.of(world.id()))).stream()
+                .map(GitSnapshot::backupId).toList(), "what was downloaded for the check does not stay");
+        for (int day = 0; day < 3; day++) {
+            assertSameFiles(files.get(day), restored(zipOnly.get(day), "Evicted " + day));
+        }
+        assertEquals(List.of(DestinationType.GIT), engine.catalog.find(complete).orElseThrow()
+                .result().destinations().stream().map(destination -> destination.destination()).toList());
+    }
+
+    @Test
+    void aRemoteThatLostItsLargeFilesGetsThemBackBeforeTheLocalCopiesGo() throws Exception {
+        Path remote = GitCli.bareRepository(root.resolve("remote.git"));
+        TestWorld world = TestWorld.create(root.resolve("saves"), "Hollow");
+        engine = start(Engine.defaultConfig(
+                Engine.world(world.id(), world.path(), Optional.of(remote.toString()), TIGHT)));
+        Map<String, byte[]> oldest = world.files();
+        List<BackupId> days = backupOnFourDays(world, Optional.empty());
+        FileSystemSafety.deleteContents(remote.resolve("lfs"));
+
+        CleanupResult result = cleanUp(world, Set.of(days.getFirst()));
+
+        assertTrue(result.failures().isEmpty(), result.failures().toString());
+        assertEquals(3, zipArchives(world));
+        assertEquals(3, await(engine.git.listSnapshots(Optional.of(world.id()))).size());
+        assertSameFiles(oldest, restored(days.getFirst(), "Hollow first"));
+    }
+
+    @Test
+    void aRemoteThatRefusesTheMissingLargeFilesKeepsEveryLocalCopy() throws Exception {
+        Path remote = GitCli.bareRepository(root.resolve("remote.git"));
+        TestWorld world = TestWorld.create(root.resolve("saves"), "Refused");
+        engine = start(Engine.defaultConfig(
+                Engine.world(world.id(), world.path(), Optional.of(remote.toString()), TIGHT)));
+        List<BackupId> days = backupOnFourDays(world, Optional.empty());
+        BackupRecord oldest = engine.catalog.find(days.getFirst()).orElseThrow();
+        FileSystemSafety.deleteContents(remote.resolve("lfs"));
+        Files.delete(remote.resolve("lfs"));
+        Files.writeString(remote.resolve("lfs"), "nothing can be stored here");
+
+        CleanupResult result = cleanUp(world, Set.of(days.getFirst()));
+
+        assertEquals(Set.of(days.getFirst()), result.failures().keySet());
+        assertEquals(oldest, engine.catalog.find(days.getFirst()).orElseThrow());
+        assertEquals(4, zipArchives(world));
+        assertEquals(4, await(engine.git.listSnapshots(Optional.of(world.id()))).size());
+    }
+
+    private BackupId verifiedBackup(TestWorld world) throws Exception {
+        BackupId backupId = engine.backupNow(world, BackupTrigger.MANUAL).backupId();
+        await(engine.recovery.verifyBackup(backupId, ProgressListener.NO_OP));
+        return backupId;
+    }
+
+    /** None of the selected backups may be announced as losing its last copy. */
+    private CleanupResult cleanUp(TestWorld world, Set<BackupId> selected) throws Exception {
+        CleanupPlan plan = await(engine.cleanup.prepareCleanup(world.id()));
+        assertTrue(plan.items().stream().noneMatch(item ->
+                selected.contains(item.backupId()) && item.removesRestorePoint()), plan.items().toString());
+        return await(engine.cleanup.applyCleanup(new CleanupRequest(plan.confirmationToken(), selected)));
+    }
+
+    private Path restored(BackupId backupId, String name) throws Exception {
+        return await(engine.recovery.restoreBackup(
+                new RestoreBackupRequest(backupId, engine.saves, name), ProgressListener.NO_OP)).restoredWorldDirectory();
     }
 
     private List<BackupId> backupOnFourDays(TestWorld world, Optional<String> firstLabel) throws Exception {
