@@ -11,6 +11,7 @@ import java.io.InputStreamReader;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -18,6 +19,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 /** A Git LFS server that can stop answering uploads while it keeps their connections open. */
 final class LfsTestServer implements AutoCloseable {
@@ -28,6 +30,7 @@ final class LfsTestServer implements AutoCloseable {
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
     private final HttpServer server;
     private volatile int answers = Integer.MAX_VALUE;
+    private volatile Duration delay = Duration.ZERO;
 
     LfsTestServer() throws IOException {
         server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
@@ -43,6 +46,11 @@ final class LfsTestServer implements AutoCloseable {
 
     void hangAfter(int uploadsFromNow) {
         answers = uploads.size() + uploadsFromNow;
+    }
+
+    /** An upload waits this long for its answer, and its object is not stored before that. */
+    void answerAfter(Duration time) {
+        delay = time;
     }
 
     void recover() {
@@ -80,14 +88,15 @@ final class LfsTestServer implements AutoCloseable {
             answered = uploads.size() < answers;
             if (answered) {
                 uploads.add(id);
-                stored.add(id);
             }
         }
-        if (answered) {
-            reply(exchange, new byte[0]);
-            return;
-        }
         try {
+            if (answered) {
+                closed.await(delay.toMillis(), TimeUnit.MILLISECONDS);
+                stored.add(id);
+                reply(exchange, new byte[0]);
+                return;
+            }
             closed.await();
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
