@@ -3,15 +3,20 @@ package dev.ishaanko.worldarchive.core;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.nio.channels.FileLockInterruptionException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -56,6 +61,25 @@ final class CaptureWorkspaceTest {
         otherInstance.destroyForcibly().waitFor();
         removeAbandonedCaptures();
         assertFalse(Files.exists(held));
+    }
+
+    @Test
+    void aCancelDuringTheFirstCaptureOfTheSessionDoesNotBlockTheNextOne() throws Exception {
+        CaptureWorkspace workspace = new CaptureWorkspace(captures);
+        Thread.currentThread().interrupt();
+        try {
+            assertThrows(FileLockInterruptionException.class, () -> workspace.open(world));
+        } finally {
+            Thread.interrupted();
+        }
+
+        try (CaptureWorkspace.Lease lease = workspace.open(world)) {
+            Path owner = lease.path().getParent();
+            assertTrue(Files.isDirectory(lease.path()));
+            try (Stream<Path> entries = Files.list(captures)) {
+                assertEquals(Set.of(owner, Path.of(owner + ".lock")), entries.collect(Collectors.toSet()));
+            }
+        }
     }
 
     @Test
