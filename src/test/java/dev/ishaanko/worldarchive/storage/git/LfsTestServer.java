@@ -6,6 +6,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import dev.ishaanko.worldarchive.support.Digests;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.net.InetAddress;
@@ -23,7 +24,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
-/** A Git LFS server that can refuse an object, or stop answering uploads while it keeps their connections open. */
+/** A Git LFS server that refuses damaged objects as Forgejo does, can refuse others, or stop answering uploads while it keeps their connections open. */
 public final class LfsTestServer implements AutoCloseable {
     public final Set<String> stored = ConcurrentHashMap.newKeySet();
     /** The object of every upload that arrived in full, in order. */
@@ -38,6 +39,7 @@ public final class LfsTestServer implements AutoCloseable {
     private volatile boolean silent;
     private final AtomicInteger room = new AtomicInteger(Integer.MAX_VALUE);
     private volatile Duration delay = Duration.ZERO;
+    private volatile int damagedAnswer = 422;
 
     public LfsTestServer() throws IOException {
         server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
@@ -51,7 +53,12 @@ public final class LfsTestServer implements AutoCloseable {
         return "http://127.0.0.1:" + server.getAddress().getPort();
     }
 
-    /** Answers the next uploads of this object with HTTP 422, which Git LFS 3.7 does not report as a failure. */
+    /** What an upload whose bytes do not match its name gets; S3 answers 400. */
+    public void answerDamagedWith(int status) {
+        damagedAnswer = status;
+    }
+
+    /** Answers the next uploads of this object with HTTP 422, which Git LFS does not report as a failure. */
     public void refuse(String id, int times) {
         refusals.put(id, times);
     }
@@ -113,8 +120,13 @@ public final class LfsTestServer implements AutoCloseable {
     }
 
     private void upload(HttpExchange exchange) throws IOException {
-        exchange.getRequestBody().readAllBytes();
+        byte[] received = exchange.getRequestBody().readAllBytes();
         String id = exchange.getRequestURI().getPath().substring("/object/".length());
+        if (!Digests.hex(Digests.sha256().digest(received)).equals(id)) {
+            exchange.sendResponseHeaders(damagedAnswer, -1);
+            exchange.close();
+            return;
+        }
         if (refusals.computeIfPresent(id, (_, left) -> left - 1) instanceof Integer left && left >= 0) {
             exchange.sendResponseHeaders(422, -1);
             exchange.close();
