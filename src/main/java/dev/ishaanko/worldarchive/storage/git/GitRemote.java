@@ -7,6 +7,7 @@ import dev.ishaanko.worldarchive.model.SafeText;
 import dev.ishaanko.worldarchive.model.SyncStatus;
 import dev.ishaanko.worldarchive.model.WorldId;
 import dev.ishaanko.worldarchive.support.AtomicFiles;
+import dev.ishaanko.worldarchive.support.ParallelWork;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -27,6 +28,7 @@ import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -44,6 +46,11 @@ final class GitRemote {
     private static final String PLACEHOLDER = "WorldArchive: all backups were deleted";
     private static final String LAST_UPLOAD = "worldarchive/last-upload";
     private static final int LAST_UPLOAD_BYTES = 4_096;
+    /** Git LFS names this many objects per request, GitHub refuses more, and it waits for each answer. */
+    private static final int LFS_BATCH = 100;
+    private static final int LFS_PUSHES = 4;
+    /** The Git LFS default for one push, shared by the pushes that run at once. */
+    private static final int LFS_TRANSFERS = 8;
     private final GitRepository repository;
     private final WorldId worldId;
 
@@ -273,7 +280,7 @@ final class GitRemote {
     private void push(GitSnapshot snapshot, Optional<String> mainLease, Optional<String> replacing)
             throws IOException, InterruptedException, GitStorageException {
         repository.connectRemote();
-        repository.network("lfs", "push", remoteName(), snapshot.refName());
+        pushLfsObjects(snapshot);
         String branch = branchName(snapshot.backupId(), snapshot.committedAt());
         String branchRefspec = snapshot.refName() + ":" + branch;
         List<String> lease = new ArrayList<>();
@@ -295,6 +302,56 @@ final class GitRemote {
         }
         if (outcome.get(branch) != Boolean.TRUE) {
             throw new GitStorageException(GitRepository.failureMessage(result));
+        }
+    }
+
+    /** Names every object to the remote, so one that it lost is sent again. */
+    private void pushLfsObjects(GitSnapshot snapshot) throws IOException, InterruptedException, GitStorageException {
+        List<String> objects = completeLfsObjects(snapshot);
+        // Up to 0.3.1 a snapshot had the one before it as parent; only a push of the ref also sends that one's objects.
+        if (objects.size() <= LFS_BATCH * LFS_PUSHES || hasParents(snapshot)) {
+            repository.network("lfs", "push", remoteName(), snapshot.refName());
+            return;
+        }
+        int share = Math.ceilDiv(objects.size(), LFS_PUSHES);
+        List<List<String>> shares = new ArrayList<>();
+        for (int start = 0; start < objects.size(); start += share) {
+            shares.add(objects.subList(start, Math.min(start + share, objects.size())));
+        }
+        String transfers = "lfs.concurrenttransfers=" + LFS_TRANSFERS / LFS_PUSHES;
+        try {
+            ParallelWork.<List<String>, GitStorageException>forEach(shares, LFS_PUSHES, ids ->
+                    repository.network(GitCommand.Input.utf8(String.join("\n", ids) + "\n"),
+                            "-c", transfers, "lfs", "push", "--object-id", remoteName(), "--stdin"));
+        } catch (GitStorageException exception) {
+            // An older Git LFS takes object IDs only as arguments, and Windows limits how long those may be.
+            if (!exception.getMessage().contains("unknown flag: --stdin")) {
+                throw exception;
+            }
+            repository.network("lfs", "push", remoteName(), snapshot.refName());
+        }
+    }
+
+    private boolean hasParents(GitSnapshot snapshot) throws IOException, InterruptedException, GitStorageException {
+        return !repository.git("rev-parse", snapshot.commitId() + "^@").isBlank();
+    }
+
+    /**
+     * Nothing unless every object is here in full: a push by object ID would send one that was cut short, while a push
+     * of the snapshot refuses it.
+     */
+    private List<String> completeLfsObjects(GitSnapshot snapshot) throws IOException, InterruptedException {
+        try {
+            GitSnapshotReader.Contents contents = new GitSnapshotReader(repository, new GitLfsObjects(repository))
+                    .verify(snapshot, GitSnapshotReader.LfsCheck.SIZE);
+            return Stream.concat(contents.lfsFiles().values().stream(),
+                            contents.regions().stream().flatMap(region -> region.buckets().values().stream()))
+                    .map(GitLfsPointer::sha256)
+                    .distinct()
+                    .sorted()
+                    .toList();
+        } catch (GitStorageException incomplete) {
+            return List.of();
         }
     }
 

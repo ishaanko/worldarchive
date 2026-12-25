@@ -26,6 +26,7 @@ import dev.ishaanko.worldarchive.model.DestinationStatus;
 import dev.ishaanko.worldarchive.model.OperationPhase;
 import dev.ishaanko.worldarchive.model.ProgressListener;
 import dev.ishaanko.worldarchive.model.SyncStatus;
+import dev.ishaanko.worldarchive.storage.git.RegionFileBuilder;
 import dev.ishaanko.worldarchive.ui.model.BackupOutcomeSummary;
 import dev.ishaanko.worldarchive.ui.model.BackupRow;
 import dev.ishaanko.worldarchive.ui.model.BackupText;
@@ -483,6 +484,86 @@ class RemoteUploadEndToEndTest {
         assertEquals(Optional.empty(), gitCopy(everywhere).message());
         assertEquals(List.of(storedHere, failedToMove, remoteOnly), List.copyOf(remoteBranches(former).keySet()));
         assertEquals(List.of(), List.copyOf(remoteBranches(current).keySet()));
+    }
+
+    /** Every upload names every object, whatever an earlier upload reported. */
+    @Test
+    void aLargeBackupFillsARemoteThatLostObjectsAndANewRemote() throws Exception {
+        Path remote = bareRepository(root.resolve("large.git"));
+        TestWorld world = largeWorld("Large");
+        engine = start(remoteConfig(world, remote, RemoteUpload.EVERY_BACKUP));
+        BackupResult first = engine.backupNow(world, BackupTrigger.MANUAL);
+        assertEquals(SyncStatus.SYNCED, gitCopy(first).syncStatus());
+        assertRemoteHoldsEveryObject(remote, world);
+
+        List<Path> stored = lfsObjects(remote);
+        for (int lost = 0; lost < stored.size(); lost += 50) {
+            Files.delete(stored.get(lost));
+        }
+        engine.clock.advance(Duration.ofHours(1));
+        BackupResult next = backup(world, 1);
+
+        assertEquals(SyncStatus.SYNCED, gitCopy(next).syncStatus());
+        assertRemoteHoldsEveryObject(remote, world);
+
+        engine.close();
+        Path other = bareRepository(root.resolve("other.git"));
+        engine = start(remoteConfig(world, other, RemoteUpload.EVERY_BACKUP));
+        BackupResult synced = await(engine.recovery.syncBackup(next.backupId(), ProgressListener.NO_OP));
+
+        assertEquals(SyncStatus.SYNCED, gitCopy(synced).syncStatus());
+        assertEquals(List.of(next.backupId()), List.copyOf(remoteBranches(other).keySet()));
+        git(other, "lfs", "fsck", "--objects", remoteMain(other));
+        assertTrue(lfsObjects(other).size() > 450, "the snapshot's objects are on the new remote");
+    }
+
+    /** One object the remote cannot store is enough to keep the whole backup off its branch list. */
+    @Test
+    void aLargeBackupIsOnlyOnTheRemoteWhenEveryObjectIs() throws Exception {
+        Path remote = bareRepository(root.resolve("partial.git"));
+        TestWorld world = largeWorld("Partial");
+        engine = start(remoteConfig(world, remote, RemoteUpload.EVERY_BACKUP));
+        Path blocked = GitCli.lfsObject(remote, bytes(300, 1_000)).getParent().getParent();
+        Files.createDirectories(blocked.getParent());
+        Files.writeString(blocked, "a file where the remote needs a folder");
+
+        BackupResult refused = engine.backupNow(world, BackupTrigger.MANUAL);
+
+        assertEquals(DestinationStatus.PENDING_SYNC, gitCopy(refused).status());
+        assertTrue(gitCopy(refused).message().orElseThrow().contains(blocked.getFileName() + "/"), gitCopy(refused).toString());
+        assertEquals("", git(remote, "for-each-ref"));
+
+        Files.delete(blocked);
+        BackupResult synced = await(engine.recovery.syncBackup(refused.backupId(), ProgressListener.NO_OP));
+
+        assertEquals(SyncStatus.SYNCED, gitCopy(synced).syncStatus());
+        assertEquals(List.of(refused.backupId()), List.copyOf(remoteBranches(remote).keySet()));
+        assertRemoteHoldsEveryObject(remote, world);
+    }
+
+    /** Enough objects for several pushes at once: whole files as older versions stored them, and buckets. */
+    private TestWorld largeWorld(String name) throws IOException {
+        TestWorld world = TestWorld.create(root.resolve("saves"), name);
+        for (int region = 0; region < 440; region++) {
+            world.write("region/r." + region + ".9.mca", bytes(300, 1_000 + region));
+        }
+        world.write("region/r.0.5.mca", RegionFileBuilder.scattered(60));
+        return world;
+    }
+
+    private void assertRemoteHoldsEveryObject(Path remote, TestWorld world) throws IOException {
+        Path local = engine.git.repositoryFor(world.id());
+        List<Path> objects = lfsObjects(local);
+        assertTrue(objects.size() > 450, objects.size() + " objects");
+        for (Path object : objects) {
+            assertEquals(-1, Files.mismatch(object, remote.resolve(local.relativize(object))), object.toString());
+        }
+    }
+
+    private static List<Path> lfsObjects(Path repository) throws IOException {
+        try (Stream<Path> files = Files.walk(repository.resolve("lfs").resolve("objects"))) {
+            return files.filter(Files::isRegularFile).sorted().toList();
+        }
     }
 
     private BackupResult backup(TestWorld world, int seed) throws Exception {
