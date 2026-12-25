@@ -225,6 +225,53 @@ class RemoteUploadEndToEndTest {
         assertEquals(made, List.copyOf(remoteBranches(remote).keySet()));
     }
 
+    /** A shared upload in any order would spend the space on parts of every backup, and none would be complete. */
+    @Test
+    void aRemoteThatRunsFullHoldsTheOldestBackupsWhole() throws Exception {
+        Path remote = bareRepository(root.resolve("full.git"));
+        TestWorld world = TestWorld.create(root.resolve("saves"), "Full");
+        engine = start(remoteConfig(world, remote, RemoteUpload.ONLY_WITH_SYNC));
+        List<BackupId> made = new ArrayList<>();
+        int room = 0;
+        for (int seed = 1; seed <= 4; seed++) {
+            for (int region = 1; region <= 3; region++) {
+                world.write("region/r." + region + ".9.mca", bytes(300, seed * 10 + region));
+            }
+            made.add(backup(world, seed).backupId());
+            engine.clock.advance(Duration.ofHours(1));
+            room = seed == 2 ? storedHere(world).size() : room;
+        }
+        try (LfsTestServer server = new LfsTestServer()) {
+            git(engine.git.repositoryFor(world.id()), "config", "lfs.url", server.url());
+            git(engine.git.repositoryFor(world.id()), "config", "lfs.transfer.maxretries", "1");
+            server.fullAfter(room);
+
+            await(engine.recovery.syncBackups(world.id(), made, ProgressListener.NO_OP));
+        }
+
+        assertEquals(made.subList(0, 2), List.copyOf(remoteBranches(remote).keySet()));
+        assertEquals(remoteBranches(remote).get(made.get(1)), remoteMain(remote));
+        for (BackupId backupId : made) {
+            assertEquals(made.indexOf(backupId) < 2 ? SyncStatus.SYNCED : SyncStatus.PENDING,
+                    listed(backupId).syncStatus());
+        }
+    }
+
+    /** The branches fit in one push only without main, which one backup alone would have moved. */
+    @Test
+    void aRemoteThatLimitsTheBranchesOfOnePushStillMovesItsMain() throws Exception {
+        Path remote = bareRepository(root.resolve("limited.git"));
+        hook(remote, "pre-receive", "[ $(wc -l) -le 3 ]");
+        TestWorld world = TestWorld.create(root.resolve("saves"), "Limited");
+        engine = start(remoteConfig(world, remote, RemoteUpload.ONLY_WITH_SYNC));
+        List<BackupId> made = backups(world, 3);
+
+        await(engine.recovery.syncBackups(world.id(), made, ProgressListener.NO_OP));
+
+        assertEquals(made, List.copyOf(remoteBranches(remote).keySet()));
+        assertEquals(remoteBranches(remote).get(made.getLast()), remoteMain(remote));
+    }
+
     /** The damaged backup is left out, so it costs the others neither their upload nor their shared push. */
     @Test
     void aCutShortObjectKeepsOnlyItsOwnBackupBack() throws Exception {

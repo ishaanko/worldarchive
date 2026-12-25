@@ -22,6 +22,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -175,14 +176,14 @@ final class GitRemote {
     }
 
     /**
-     * Uploads backups that share most of their objects with one listing, one upload of all objects and one push. They
-     * are synced together or not at all: whatever goes wrong, each then goes through {@link #sync} on its own.
+     * Uploads backups that share most of their objects with one listing and one push, and names each object once. The
+     * first backup whose objects do not all arrive ends the group: it and the ones after it go through {@link #sync}.
      */
     GitGroupSync syncGroup(List<BackupId> backupIds, List<GitSnapshot> local, LocalDate today)
             throws IOException, InterruptedException {
         Map<BackupId, GitSnapshot> here =
                 local.stream().collect(Collectors.toMap(GitSnapshot::backupId, snapshot -> snapshot));
-        List<GitSnapshot> group = new ArrayList<>();
+        Map<GitSnapshot, Set<GitLfsPointer>> group = new LinkedHashMap<>();
         Set<GitLfsPointer> objects = new HashSet<>();
         Optional<BackupId> nextGroup = Optional.empty();
         long growth = 0;
@@ -199,16 +200,18 @@ final class GitRemote {
                     nextGroup = Optional.of(snapshot.backupId());
                     break;
                 }
-                group.add(snapshot);
+                group.put(snapshot, added);
                 objects.addAll(added);
             }
             if (group.size() < 2) {
                 return new GitGroupSync(Set.of(), nextGroup);
             }
-            uploadGroup(group, objects, local);
-            recordUpload(today);
+            List<GitSnapshot> uploaded = uploadGroup(group, local);
+            if (!uploaded.isEmpty()) {
+                recordUpload(today);
+            }
             return new GitGroupSync(
-                    group.stream().map(GitSnapshot::backupId).collect(Collectors.toUnmodifiableSet()), nextGroup);
+                    uploaded.stream().map(GitSnapshot::backupId).collect(Collectors.toUnmodifiableSet()), nextGroup);
         } catch (GitStorageException exception) {
             LOGGER.warn("Sync: {} backups of world {} could not be uploaded together, so each goes alone: {}",
                     group.size(), worldId, SafeText.from(exception, "", 512));
@@ -216,22 +219,42 @@ final class GitRemote {
         }
     }
 
-    private void uploadGroup(List<GitSnapshot> group, Set<GitLfsPointer> objects, List<GitSnapshot> local)
+    private List<GitSnapshot> uploadGroup(Map<GitSnapshot, Set<GitLfsPointer>> group, List<GitSnapshot> local)
             throws IOException, InterruptedException, GitStorageException {
         Branches branches = branches();
+        List<GitSnapshot> complete = uploadObjects(group);
+        if (complete.isEmpty()) {
+            return complete;
+        }
         List<Publication> publications = new ArrayList<>();
-        for (GitSnapshot snapshot : group) {
+        for (GitSnapshot snapshot : complete) {
             publications.add(publication(snapshot, branches));
         }
         // Of two backups from the same second, the later one in the list takes main, as when each goes alone.
         GitSnapshot newest =
-                group.reversed().stream().max(Comparator.comparing(GitSnapshot::committedAt)).orElseThrow();
-        Optional<String> mainLease =
-                holdsNewer(branches, newest, local) ? Optional.empty() : mainLease(branches.main());
-        if (!objects.isEmpty() && !pushLfsObjects(objects)) {
-            throw new GitStorageException("Git LFS did not report every large file as uploaded");
+                complete.reversed().stream().max(Comparator.comparing(GitSnapshot::committedAt)).orElseThrow();
+        publish(publications, newest,
+                holdsNewer(branches, newest, local) ? Optional.empty() : mainLease(branches.main()));
+        return complete;
+    }
+
+    // One backup after the other: a remote that runs full then holds the first ones whole, not a part of each.
+    private List<GitSnapshot> uploadObjects(Map<GitSnapshot, Set<GitLfsPointer>> group)
+            throws IOException, InterruptedException {
+        List<GitSnapshot> complete = new ArrayList<>();
+        for (Map.Entry<GitSnapshot, Set<GitLfsPointer>> backup : group.entrySet()) {
+            try {
+                if (!backup.getValue().isEmpty() && !pushLfsObjects(backup.getValue())) {
+                    throw new GitStorageException("Git LFS did not report every large file as uploaded");
+                }
+            } catch (GitStorageException exception) {
+                LOGGER.warn("Sync: from backup {} on, the {} backups of world {} go alone: {}",
+                        backup.getKey().backupId(), group.size(), worldId, SafeText.from(exception, "", 512));
+                break;
+            }
+            complete.add(backup.getKey());
         }
-        publish(publications, newest, mainLease);
+        return complete;
     }
 
     /** A backup on its way to its branch. {@code oldNames} deletes the branches that hold its old form. */
@@ -387,6 +410,10 @@ final class GitRemote {
             if (!tookBranches(outcome, publications)) {
                 result = tryPush(leases, branches);
                 outcome = refOutcomes(result.standardOutput());
+                // A host that limits the branches of one push may take main now, as it would after a single backup.
+                if (publications.size() > 1 && tookBranches(outcome, publications)) {
+                    tryPush(leases, List.of(newest.refName() + ":" + MAIN));
+                }
             }
         }
         if (!tookBranches(outcome, publications)) {

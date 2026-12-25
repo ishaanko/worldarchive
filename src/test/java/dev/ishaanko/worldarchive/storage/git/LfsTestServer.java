@@ -21,6 +21,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /** A Git LFS server that can refuse an object, or stop answering uploads while it keeps their connections open. */
 public final class LfsTestServer implements AutoCloseable {
@@ -34,6 +35,7 @@ public final class LfsTestServer implements AutoCloseable {
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
     private final HttpServer server;
     private volatile int answers = Integer.MAX_VALUE;
+    private final AtomicInteger room = new AtomicInteger(Integer.MAX_VALUE);
     private volatile Duration delay = Duration.ZERO;
 
     public LfsTestServer() throws IOException {
@@ -51,6 +53,11 @@ public final class LfsTestServer implements AutoCloseable {
     /** Answers the next uploads of this object with HTTP 422, which Git LFS 3.7 does not report as a failure. */
     public void refuse(String id, int times) {
         refusals.put(id, times);
+    }
+
+    /** Takes this many more objects and then answers every upload with HTTP 507. */
+    public void fullAfter(int objects) {
+        room.set(objects);
     }
 
     public void hangAfter(int uploadsFromNow) {
@@ -95,6 +102,11 @@ public final class LfsTestServer implements AutoCloseable {
         String id = exchange.getRequestURI().getPath().substring("/object/".length());
         if (refusals.computeIfPresent(id, (_, left) -> left - 1) instanceof Integer left && left >= 0) {
             exchange.sendResponseHeaders(422, -1);
+            exchange.close();
+            return;
+        }
+        if (room.getAndDecrement() <= 0) {
+            exchange.sendResponseHeaders(507, -1);
             exchange.close();
             return;
         }
