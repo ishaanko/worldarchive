@@ -19,6 +19,8 @@ public final class NativeProcessFixture {
             case "ticks" -> ticks(Integer.parseInt(arguments[1]), Long.parseLong(arguments[2]));
             case "lfs-moving" -> lfsUpload(Integer.parseInt(arguments[1]), Long.parseLong(arguments[2]), true);
             case "lfs-retrying" -> lfsUpload(Integer.parseInt(arguments[1]), Long.parseLong(arguments[2]), false);
+            case "lfs-download" -> lfsDownload(Integer.parseInt(arguments[1]), Long.parseLong(arguments[2]),
+                    Integer.parseInt(arguments[3]));
             case "fail" -> fail(arguments[1], arguments[2]);
             case "spawn-inherited" -> spawnInherited(arguments);
             default -> throw new IllegalArgumentException("Unknown fixture operation");
@@ -56,6 +58,15 @@ public final class NativeProcessFixture {
             if (!moving) {
                 append(transfers, "upload 20/40 0/8388608 " + retried);
             }
+        }
+    }
+
+    /** What Git LFS writes while one object arrives slowly, or with 0 bytes while it only starts it again and again. */
+    private static void lfsDownload(int steps, long intervalMillis, int bytes) throws InterruptedException {
+        for (int step = 1; step <= steps; step++) {
+            System.out.print("Downloading LFS objects:   0% (0/1), " + step * bytes / 1_000 + " KB | 20 KB/s      \r");
+            System.out.flush();
+            Thread.sleep(intervalMillis);
         }
     }
 
