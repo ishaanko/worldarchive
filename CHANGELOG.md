@@ -71,6 +71,9 @@
   until the window was resized.
 - The Storage screen and the review marks in the world list could fail while a delete or cleanup
   of the same world was freeing space.
+- Converting old Git backups could report a failure after the backups were converted, when the
+  freed space could not be measured. The converted backups then still showed as synced, although
+  the remote held their old form.
 
 ## 0.6.0 (2026-12-21)
 
