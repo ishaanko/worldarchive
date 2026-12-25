@@ -5,8 +5,10 @@ import dev.ishaanko.worldarchive.model.BackupManifest;
 import dev.ishaanko.worldarchive.model.BackupRecord;
 import dev.ishaanko.worldarchive.model.BackupTrigger;
 import dev.ishaanko.worldarchive.model.DestinationResult;
+import dev.ishaanko.worldarchive.model.DestinationStatus;
 import dev.ishaanko.worldarchive.model.DestinationType;
 import dev.ishaanko.worldarchive.model.GameVersionStamp;
+import dev.ishaanko.worldarchive.model.SafeText;
 import dev.ishaanko.worldarchive.model.SyncStatus;
 import java.time.Instant;
 import java.util.Comparator;
@@ -22,6 +24,8 @@ public record BackupRow(
         long logicalSizeBytes,
         long changedFileCount,
         Optional<GameVersionStamp> gameVersion) {
+    private static final int MAXIMUM_PROBLEM_LENGTH = 120;
+
     public BackupRow {
         copies = copies.stream().sorted(Comparator.comparing(DestinationResult::destination)).toList();
     }
@@ -47,6 +51,16 @@ public record BackupRow(
                 .map(DestinationResult::syncStatus)
                 .findFirst()
                 .orElse(SyncStatus.NOT_CONFIGURED);
+    }
+
+    /** Why the last upload failed, in one sentence: a tooltip has no room for more. */
+    public Optional<String> uploadProblem() {
+        return copies.stream()
+                .filter(copy -> copy.destination() == DestinationType.GIT)
+                .filter(copy -> copy.status() == DestinationStatus.PENDING_SYNC)
+                .flatMap(copy -> copy.message().stream())
+                .map(message -> SafeText.clean(message.split("\\. ", 2)[0], MAXIMUM_PROBLEM_LENGTH))
+                .findFirst();
     }
 
     public boolean onRemote() {

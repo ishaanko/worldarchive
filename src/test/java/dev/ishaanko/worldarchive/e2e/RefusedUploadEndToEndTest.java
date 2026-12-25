@@ -154,7 +154,7 @@ class RefusedUploadEndToEndTest {
     void aRemoteThatTakesNoFilesAtAllIsNoReasonToReadThem() throws Exception {
         List<BackupId> made = backups(2);
         damage(2);
-        server.useUpBudget();
+        server.refuseQuestions(403, "This repository exceeded its LFS budget.");
 
         sync(made);
 
