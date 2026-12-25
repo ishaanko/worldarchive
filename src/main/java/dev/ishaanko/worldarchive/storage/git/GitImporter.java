@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -153,10 +154,10 @@ final class GitImporter {
         for (List<GitImportCandidate> batch : batches(incoming)) {
             List<String> commits = batch.stream().map(GitImportCandidate::commitId).toList();
             try {
-                List<String> blobs = smallBlobs(repository, commits);
-                repository.networkResult(lfsFetch(source, List.of(pointerTree(repository, blobs))));
+                List<List<String>> blobs = newSmallBlobs(repository, commits);
+                repository.networkResult(lfsFetch(source, trees(repository, blobs)));
                 if (!allArrived(world, blobs)) {
-                    // Asks again for each backup, so one bad object or a short loss of the connection costs few of them.
+                    // Each backup asks again for all it needs, so a short loss of the connection costs few of them.
                     repository.network(lfsFetch(source, commits));
                 }
             } catch (GitStorageException | IOException exception) {
@@ -166,7 +167,7 @@ final class GitImporter {
         }
     }
 
-    /** Without the player's own path filters, which do not know the names in a pointer tree and would skip all of it. */
+    /** Without the player's own path filters, which do not know the names in these trees and would skip all of them. */
     private static String[] lfsFetch(String source, List<String> revisions) {
         List<String> arguments = new ArrayList<>(List.of("-c", "remote.worldarchive-import.url=" + source,
                 "lfs", "fetch", "--include=", "--exclude=", "worldarchive-import"));
@@ -174,19 +175,21 @@ final class GitImporter {
         return arguments.toArray(String[]::new);
     }
 
-    /** Every blob of the commits that is small enough for a pointer, once, those of the first commit first. */
-    private static List<String> smallBlobs(GitRepository repository, List<String> commits)
+    /** For each commit, the blobs small enough for a pointer that no commit before it has. */
+    private static List<List<String>> newSmallBlobs(GitRepository repository, List<String> commits)
             throws IOException, InterruptedException, GitStorageException {
         ByteArrayOutputStream objects = new ByteArrayOutputStream();
         repository.stream(GitCommand.Input.utf8(String.join("\n", commits) + "\n"), output -> output.transferTo(objects),
-                "rev-list", "--no-walk=unsorted", "--objects", "--no-object-names", "--stdin");
-        List<String> blobs = new ArrayList<>();
+                "rev-list", "--no-walk=unsorted", "--in-commit-order", "--objects", "--no-object-names", "--stdin");
+        List<List<String>> blobs = new ArrayList<>();
         repository.stream(GitCommand.Input.of(objects.toByteArray()), output -> {
             BufferedReader lines = new BufferedReader(new InputStreamReader(output, StandardCharsets.UTF_8));
             for (String line = lines.readLine(); line != null; line = lines.readLine()) {
                 String[] fields = line.split(" ");
-                if (fields[1].equals("blob") && Long.parseLong(fields[2]) < GitLfsPointer.MAXIMUM_BYTES) {
-                    blobs.add(fields[0]);
+                if (fields[1].equals("commit")) {
+                    blobs.add(new ArrayList<>());
+                } else if (fields[1].equals("blob") && Long.parseLong(fields[2]) < GitLfsPointer.MAXIMUM_BYTES) {
+                    blobs.getLast().add(fields[0]);
                 }
             }
         }, "cat-file", "--batch-check");
@@ -194,22 +197,20 @@ final class GitImporter {
     }
 
     /**
-     * Git LFS reads every pointer of each commit it is given, also those that the commits share. This tree names each
-     * once, in an order that completes one backup after the other. No ref holds it, so the next compaction removes it.
+     * Git LFS reads every pointer of each commit it is given, also those that the commits share. These trees name each
+     * once, and still complete one backup after the other. No ref holds them, so the next compaction removes them.
      */
-    private static String pointerTree(GitRepository repository, List<String> blobs)
+    private static List<String> trees(GitRepository repository, List<List<String>> blobs)
             throws IOException, InterruptedException, GitStorageException {
-        StringBuilder tree = new StringBuilder();
-        for (int index = 0; index < blobs.size(); index++) {
-            // Git sorts the names as text, so they all have the same length.
-            tree.append("100644 blob ").append(blobs.get(index)).append('\t').append(1_000_000_000 + index).append('\n');
-        }
-        return GitRepository.objectId(repository.git(GitCommand.Input.utf8(tree.toString()), "mktree"));
+        String trees = blobs.stream()
+                .map(tree -> tree.stream().map(blob -> "100644 blob " + blob + "\t" + blob + "\n").collect(Collectors.joining()))
+                .collect(Collectors.joining("\n"));
+        return repository.git(GitCommand.Input.utf8(trees), "mktree", "--batch").lines().toList();
     }
 
-    private static boolean allArrived(GitWorldRepository world, List<String> blobs)
+    private static boolean allArrived(GitWorldRepository world, List<List<String>> blobs)
             throws IOException, InterruptedException, GitStorageException {
-        for (GitLfsPointer pointer : world.reader().pointers(blobs)) {
+        for (GitLfsPointer pointer : world.reader().pointers(blobs.stream().flatMap(List::stream).toList())) {
             if (!world.lfs().hasSize(pointer)) {
                 return false;
             }

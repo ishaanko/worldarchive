@@ -35,6 +35,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -400,8 +401,8 @@ class WorldGitSnapshotStoreTest {
     }
 
     /**
-     * Git LFS reads every pointer under each revision it is given, so an import gives it one that repeats none. The
-     * player's own path filters must not hide that one.
+     * Git LFS reads every pointer under each revision it is given, so an import gives it revisions that repeat none. One
+     * for each backup, so a download that breaks off leaves whole backups. The player's own path filters must not hide them.
      */
     @Test
     void anImportNamesEachPointerToGitLfsOnce() throws Exception {
@@ -409,9 +410,10 @@ class WorldGitSnapshotStoreTest {
         WorldId worldId = WorldId.create();
         WorldGitSnapshotStore source = store("source", GitDestinationConfig.DEFAULT_LFS_PATTERNS, Map.of(worldId, remote.toString()));
         Path world = world("Shared Pointers");
+        BackupId newest = null;
         for (int index = 0; index < 3; index++) {
             write(world.resolve("level.dat"), bytes(4_096, 300 + index));
-            backup(source, world, worldId, START.plusSeconds(60 * index));
+            newest = backup(source, world, worldId, START.plusSeconds(60 * index));
         }
         List<String> downloads = new ArrayList<>();
         Path repository = store("target", GitDestinationConfig.DEFAULT_LFS_PATTERNS, Map.of()).repositoryFor(worldId);
@@ -430,20 +432,22 @@ class WorldGitSnapshotStoreTest {
                     Set.copyOf(await(target.installImport(preview, preview.candidates())).values()));
         }
 
-        assertEquals(1, downloads.size(), downloads.toString());
-        List<String> pointers = new ArrayList<>();
-        for (String entry : git(repository, "ls-tree", "-r", "--full-tree", downloads.getFirst()).lines().toList()) {
-            String blob = git(repository, "cat-file", "blob", entry.split("[ \t]")[2]);
-            if (blob.startsWith("version https://git-lfs")) {
-                pointers.add(blob);
+        List<Integer> pointers = new ArrayList<>();
+        Set<String> named = new HashSet<>();
+        for (String revision : downloads) {
+            int count = 0;
+            for (String entry : git(repository, "ls-tree", "-r", "--full-tree", revision).lines().toList()) {
+                String blob = git(repository, "cat-file", "blob", entry.split("[ \\t]")[2]);
+                if (blob.startsWith("version https://git-lfs")) {
+                    assertTrue(named.add(blob), "named twice: " + blob);
+                    count++;
+                }
             }
+            pointers.add(count);
         }
-        assertEquals(4, pointers.size(), "three level.dat files and one region file");
-        assertEquals(4, Set.copyOf(pointers).size());
-        // The newest backup comes first, so a download that breaks off leaves whole backups.
-        String newestLevel = Digests.hex(Digests.sha256().digest(bytes(4_096, 302)));
-        assertTrue(pointers.subList(0, 2).stream().anyMatch(pointer -> pointer.contains(newestLevel)), pointers.toString());
-        assertTrue(pointers.get(2).contains(Digests.hex(Digests.sha256().digest(bytes(4_096, 301)))), pointers.toString());
+        assertEquals(List.of(2, 1, 1), pointers, "the newest backup in full, then the level.dat of each older one");
+        assertTrue(git(repository, "ls-tree", downloads.getFirst()).contains(
+                git(repository, "rev-parse", commit(target, worldId, newest) + ":level.dat").strip()));
     }
 
     @Test
