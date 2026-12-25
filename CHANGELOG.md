@@ -4,6 +4,8 @@
 
 ### Changed
 
+- With Git backups of many worlds, the backup list is brought up to date sooner after the game
+  starts, because several worlds are read at once.
 - The world list marks worlds that are near or over their storage limit without starting Git or
   reading the backup list again for each world. With many worlds that have a limit, the marks
   appear much sooner. A world near or over its limit is now also marked when Git cannot read its
