@@ -19,12 +19,16 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -51,6 +55,9 @@ final class GitRemote {
     private static final int LFS_PUSHES = 4;
     /** The Git LFS default for one push, shared by the pushes that run at once. */
     private static final int LFS_TRANSFERS = 8;
+    private static final Pattern LFS_COUNT = Pattern.compile("\\((\\d{1,9})/(\\d{1,9})\\)");
+    /** A group holds the repository lock for all its new objects, so it stops growing before that takes long. */
+    private static final long GROUP_BYTES = 64L * 1_024 * 1_024;
     private final GitRepository repository;
     private final WorldId worldId;
 
@@ -145,34 +152,109 @@ final class GitRemote {
     }
 
     DestinationResult upload(GitSnapshot snapshot, boolean moveMain, LocalDate day) {
-        return attempt(snapshot, day, () -> push(snapshot,
-                moveMain ? mainLease(branches().main()) : Optional.empty(), Optional.empty()));
+        return attempt(snapshot, day, () -> {
+            Optional<String> mainLease = moveMain ? mainLease(branches().main()) : Optional.empty();
+            repository.connectRemote();
+            pushLfsObjects(snapshot);
+            publish(List.of(new Publication(snapshot, Optional.empty(), List.of())), snapshot, mainLease);
+        });
     }
 
     DestinationResult sync(GitSnapshot snapshot, List<GitSnapshot> local, LocalDate today) {
         return attempt(snapshot, today, () -> {
             Branches branches = branches();
-            String name = branchName(snapshot.backupId(), snapshot.committedAt());
-            Optional<String> replacing = Optional.empty();
-            List<Change> oldNames = new ArrayList<>();
-            for (Branch branch : branches.of(snapshot.backupId())) {
-                if (branch.commitId().equals(snapshot.commitId()) || !holdsSameBackup(branch, snapshot.commitId())) {
-                    continue;
-                }
-                if (branch.refName().equals(name)) {
-                    replacing = Optional.of(branch.commitId());
-                } else {
-                    // Left behind, an old-named branch would keep the old form beside the new one.
-                    oldNames.add(Change.delete(branch));
-                }
-            }
+            Publication publication = publication(snapshot, branches);
             Optional<String> mainLease =
                     holdsNewer(branches, snapshot, local) ? Optional.empty() : mainLease(branches.main());
-            push(snapshot, mainLease, replacing);
-            if (!oldNames.isEmpty()) {
-                change(oldNames);
-            }
+            pushLfsObjects(snapshot);
+            publish(List.of(publication), snapshot, mainLease);
         });
+    }
+
+    /**
+     * Uploads backups that share most of their objects with one listing, one upload of all objects and one push. They
+     * are synced together or not at all: whatever goes wrong, each then goes through {@link #sync} on its own.
+     */
+    GitGroupSync syncGroup(List<BackupId> backupIds, List<GitSnapshot> local, LocalDate today)
+            throws IOException, InterruptedException {
+        Map<BackupId, GitSnapshot> here =
+                local.stream().collect(Collectors.toMap(GitSnapshot::backupId, snapshot -> snapshot));
+        List<GitSnapshot> group = new ArrayList<>();
+        Set<GitLfsPointer> objects = new HashSet<>();
+        Optional<BackupId> nextGroup = Optional.empty();
+        long growth = 0;
+        try {
+            for (GitSnapshot snapshot : backupIds.stream().map(here::get).filter(Objects::nonNull).toList()) {
+                Optional<Set<GitLfsPointer>> own = completeLfsObjects(snapshot);
+                if (own.isEmpty() || hasParents(snapshot)) {
+                    continue;
+                }
+                Set<GitLfsPointer> added = new HashSet<>(own.get());
+                added.removeAll(objects);
+                growth += group.isEmpty() ? 0 : added.stream().mapToLong(GitLfsPointer::size).sum();
+                if (growth > GROUP_BYTES) {
+                    nextGroup = Optional.of(snapshot.backupId());
+                    break;
+                }
+                group.add(snapshot);
+                objects.addAll(added);
+            }
+            if (group.size() < 2) {
+                return new GitGroupSync(Set.of(), nextGroup);
+            }
+            uploadGroup(group, objects, local);
+            recordUpload(today);
+            return new GitGroupSync(
+                    group.stream().map(GitSnapshot::backupId).collect(Collectors.toUnmodifiableSet()), nextGroup);
+        } catch (GitStorageException exception) {
+            LOGGER.warn("Sync: {} backups of world {} could not be uploaded together, so each goes alone: {}",
+                    group.size(), worldId, SafeText.from(exception, "", 512));
+            return new GitGroupSync(Set.of(), nextGroup);
+        }
+    }
+
+    private void uploadGroup(List<GitSnapshot> group, Set<GitLfsPointer> objects, List<GitSnapshot> local)
+            throws IOException, InterruptedException, GitStorageException {
+        Branches branches = branches();
+        List<Publication> publications = new ArrayList<>();
+        for (GitSnapshot snapshot : group) {
+            publications.add(publication(snapshot, branches));
+        }
+        // Of two backups from the same second, the later one in the list takes main, as when each goes alone.
+        GitSnapshot newest =
+                group.reversed().stream().max(Comparator.comparing(GitSnapshot::committedAt)).orElseThrow();
+        Optional<String> mainLease =
+                holdsNewer(branches, newest, local) ? Optional.empty() : mainLease(branches.main());
+        if (!objects.isEmpty() && !pushLfsObjects(objects)) {
+            throw new GitStorageException("Git LFS did not report every large file as uploaded");
+        }
+        publish(publications, newest, mainLease);
+    }
+
+    /** A backup on its way to its branch. {@code oldNames} deletes the branches that hold its old form. */
+    private record Publication(GitSnapshot snapshot, Optional<String> replacing, List<Change> oldNames) {
+        String branch() {
+            return branchName(snapshot.backupId(), snapshot.committedAt());
+        }
+    }
+
+    private Publication publication(GitSnapshot snapshot, Branches branches)
+            throws IOException, InterruptedException, GitStorageException {
+        String name = branchName(snapshot.backupId(), snapshot.committedAt());
+        Optional<String> replacing = Optional.empty();
+        List<Change> oldNames = new ArrayList<>();
+        for (Branch branch : branches.of(snapshot.backupId())) {
+            if (branch.commitId().equals(snapshot.commitId()) || !holdsSameBackup(branch, snapshot.commitId())) {
+                continue;
+            }
+            if (branch.refName().equals(name)) {
+                replacing = Optional.of(branch.commitId());
+            } else {
+                // Left behind, an old-named branch would keep the old form beside the new one.
+                oldNames.add(Change.delete(branch));
+            }
+        }
+        return new Publication(snapshot, replacing, oldNames);
     }
 
     private static boolean holdsNewer(Branches branches, GitSnapshot snapshot, List<GitSnapshot> local) {
@@ -277,52 +359,55 @@ final class GitRemote {
         }
     }
 
-    private void push(GitSnapshot snapshot, Optional<String> mainLease, Optional<String> replacing)
+    /** Pushes the branches, and main to the newest snapshot under its lease. Fails unless every branch is there. */
+    private void publish(List<Publication> publications, GitSnapshot newest, Optional<String> mainLease)
             throws IOException, InterruptedException, GitStorageException {
-        repository.connectRemote();
-        pushLfsObjects(snapshot);
-        String branch = branchName(snapshot.backupId(), snapshot.committedAt());
-        String branchRefspec = snapshot.refName() + ":" + branch;
-        List<String> lease = new ArrayList<>();
-        replacing.ifPresent(commit -> lease.add("--force-with-lease=" + branch + ":" + commit));
+        List<String> leases = new ArrayList<>();
+        List<String> branches = new ArrayList<>();
+        for (Publication publication : publications) {
+            publication.replacing().ifPresent(commit ->
+                    leases.add("--force-with-lease=" + publication.branch() + ":" + commit));
+            branches.add(publication.snapshot().refName() + ":" + publication.branch());
+        }
+        List<String> branchesAndMain = new ArrayList<>(branches);
         // A "+" before the refspec would switch the lease off.
-        mainLease.ifPresent(commit -> lease.add("--force-with-lease=" + MAIN + ":" + commit));
-        GitCommandResult result = mainLease.isPresent()
-                ? tryPush(lease, branchRefspec, snapshot.refName() + ":" + MAIN)
-                : tryPush(lease, branchRefspec);
+        mainLease.ifPresent(commit -> {
+            leases.add("--force-with-lease=" + MAIN + ":" + commit);
+            branchesAndMain.add(newest.refName() + ":" + MAIN);
+        });
+        GitCommandResult result = tryPush(leases, branchesAndMain);
         Map<String, Boolean> outcome = refOutcomes(result.standardOutput());
         if (outcome.get(MAIN) == Boolean.FALSE) {
             LOGGER.warn("The Git remote kept its main branch; it may be protected or have just changed. {}",
                     GitRepository.failureMessage(result));
-            // A pre-receive hook that protects main refuses the whole push, so the branch goes alone.
-            if (outcome.get(branch) != Boolean.TRUE) {
-                result = tryPush(lease, branchRefspec);
+            // A pre-receive hook that protects main refuses the whole push, so the branches go alone.
+            if (!tookBranches(outcome, publications)) {
+                result = tryPush(leases, branches);
                 outcome = refOutcomes(result.standardOutput());
             }
         }
-        if (outcome.get(branch) != Boolean.TRUE) {
+        if (!tookBranches(outcome, publications)) {
             throw new GitStorageException(GitRepository.failureMessage(result));
+        }
+        List<Change> oldNames = publications.stream().flatMap(done -> done.oldNames().stream()).toList();
+        if (!oldNames.isEmpty()) {
+            change(oldNames);
         }
     }
 
-    /** Names every object to the remote, so one that it lost is sent again. */
+    private static boolean tookBranches(Map<String, Boolean> outcome, List<Publication> publications) {
+        return publications.stream().allMatch(publication -> outcome.get(publication.branch()) == Boolean.TRUE);
+    }
+
     private void pushLfsObjects(GitSnapshot snapshot) throws IOException, InterruptedException, GitStorageException {
-        List<String> objects = completeLfsObjects(snapshot);
+        Set<GitLfsPointer> objects = completeLfsObjects(snapshot).orElse(Set.of());
         // Up to 0.3.1 a snapshot had the one before it as parent; only a push of the ref also sends that one's objects.
         if (objects.size() <= LFS_BATCH * LFS_PUSHES || hasParents(snapshot)) {
             repository.network("lfs", "push", remoteName(), snapshot.refName());
             return;
         }
-        int share = Math.ceilDiv(objects.size(), LFS_PUSHES);
-        List<List<String>> shares = new ArrayList<>();
-        for (int start = 0; start < objects.size(); start += share) {
-            shares.add(objects.subList(start, Math.min(start + share, objects.size())));
-        }
-        String transfers = "lfs.concurrenttransfers=" + LFS_TRANSFERS / LFS_PUSHES;
         try {
-            ParallelWork.<List<String>, GitStorageException>forEach(shares, LFS_PUSHES, ids ->
-                    repository.network(GitCommand.Input.utf8(String.join("\n", ids) + "\n"),
-                            "-c", transfers, "lfs", "push", "--object-id", remoteName(), "--stdin"));
+            pushLfsObjects(objects);
         } catch (GitStorageException exception) {
             // An older Git LFS takes object IDs only as arguments, and Windows limits how long those may be.
             if (!exception.getMessage().contains("unknown flag: --stdin")) {
@@ -330,6 +415,41 @@ final class GitRemote {
             }
             repository.network("lfs", "push", remoteName(), snapshot.refName());
         }
+    }
+
+    /**
+     * Names every object to the remote, so one that it lost is sent again. True when Git LFS counted each of them as
+     * done: Git LFS 3.7 also exits with success when the remote refuses an object with HTTP 422.
+     */
+    private boolean pushLfsObjects(Set<GitLfsPointer> objects)
+            throws IOException, InterruptedException, GitStorageException {
+        List<String> ids = objects.stream().map(GitLfsPointer::sha256).distinct().sorted().toList();
+        int pushes = ids.size() <= LFS_BATCH * LFS_PUSHES ? 1 : LFS_PUSHES;
+        int size = Math.ceilDiv(ids.size(), pushes);
+        List<List<String>> shares = new ArrayList<>();
+        for (int start = 0; start < ids.size(); start += size) {
+            shares.add(ids.subList(start, Math.min(start + size, ids.size())));
+        }
+        // A single push keeps the player's own setting.
+        List<String> command = new ArrayList<>(pushes == 1
+                ? List.of() : List.of("-c", "lfs.concurrenttransfers=" + LFS_TRANSFERS / pushes));
+        command.addAll(List.of("lfs", "push", "--object-id", remoteName(), "--stdin"));
+        AtomicBoolean complete = new AtomicBoolean(true);
+        ParallelWork.<List<String>, GitStorageException>forEach(shares, pushes, share -> {
+            String report = repository.network(GitCommand.Input.utf8(String.join("\n", share) + "\n"),
+                    command.toArray(String[]::new));
+            if (!tookAll(report, share.size())) {
+                complete.set(false);
+            }
+        });
+        return complete.get();
+    }
+
+    // The report repeats "Uploading LFS objects: 80% (4/5)" as it goes on; the last count is the result.
+    private static boolean tookAll(String report, int named) {
+        return LFS_COUNT.matcher(report).results().reduce((_, last) -> last)
+                .filter(last -> Integer.parseInt(last.group(1)) == named && Integer.parseInt(last.group(2)) == named)
+                .isPresent();
     }
 
     private boolean hasParents(GitSnapshot snapshot) throws IOException, InterruptedException, GitStorageException {
@@ -340,26 +460,25 @@ final class GitRemote {
      * Nothing unless every object is here in full: a push by object ID would send one that was cut short, while a push
      * of the snapshot refuses it.
      */
-    private List<String> completeLfsObjects(GitSnapshot snapshot) throws IOException, InterruptedException {
+    private Optional<Set<GitLfsPointer>> completeLfsObjects(GitSnapshot snapshot)
+            throws IOException, InterruptedException {
         try {
             GitSnapshotReader.Contents contents = new GitSnapshotReader(repository, new GitLfsObjects(repository))
                     .verify(snapshot, GitSnapshotReader.LfsCheck.SIZE);
-            return Stream.concat(contents.lfsFiles().values().stream(),
+            return Optional.of(Stream.concat(contents.lfsFiles().values().stream(),
                             contents.regions().stream().flatMap(region -> region.buckets().values().stream()))
-                    .map(GitLfsPointer::sha256)
-                    .distinct()
-                    .sorted()
-                    .toList();
+                    .collect(Collectors.toSet()));
         } catch (GitStorageException incomplete) {
-            return List.of();
+            return Optional.empty();
         }
     }
 
-    private GitCommandResult tryPush(List<String> lease, String... refspecs) throws IOException, InterruptedException {
+    private GitCommandResult tryPush(List<String> leases, List<String> refspecs)
+            throws IOException, InterruptedException {
         List<String> arguments = new ArrayList<>(List.of("push", "--porcelain", "--no-verify", "--progress"));
-        arguments.addAll(lease);
+        arguments.addAll(leases);
         arguments.add(remoteName());
-        arguments.addAll(List.of(refspecs));
+        arguments.addAll(refspecs);
         return repository.networkResult(arguments.toArray(String[]::new));
     }
 

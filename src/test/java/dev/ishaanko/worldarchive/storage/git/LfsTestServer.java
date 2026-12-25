@@ -12,6 +12,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -19,17 +20,20 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-/** A Git LFS server that can stop answering uploads while it keeps their connections open. */
-final class LfsTestServer implements AutoCloseable {
-    final Set<String> stored = ConcurrentHashMap.newKeySet();
+/** A Git LFS server that can refuse an object, or stop answering uploads while it keeps their connections open. */
+public final class LfsTestServer implements AutoCloseable {
+    public final Set<String> stored = ConcurrentHashMap.newKeySet();
     /** The object of every upload that arrived in full, in order. */
     final List<String> uploads = new CopyOnWriteArrayList<>();
+    /** Every object that a client asked about, once per question. */
+    public final List<String> named = new CopyOnWriteArrayList<>();
+    private final Map<String, Integer> refusals = new ConcurrentHashMap<>();
     private final CountDownLatch closed = new CountDownLatch(1);
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
     private final HttpServer server;
     private volatile int answers = Integer.MAX_VALUE;
 
-    LfsTestServer() throws IOException {
+    public LfsTestServer() throws IOException {
         server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
         server.setExecutor(executor);
         server.createContext("/objects/batch", this::batch);
@@ -37,15 +41,20 @@ final class LfsTestServer implements AutoCloseable {
         server.start();
     }
 
-    String url() {
+    public String url() {
         return "http://127.0.0.1:" + server.getAddress().getPort();
     }
 
-    void hangAfter(int uploadsFromNow) {
+    /** Answers the next uploads of this object with HTTP 422, which Git LFS 3.7 does not report as a failure. */
+    public void refuse(String id, int times) {
+        refusals.put(id, times);
+    }
+
+    public void hangAfter(int uploadsFromNow) {
         answers = uploads.size() + uploadsFromNow;
     }
 
-    void recover() {
+    public void recover() {
         answers = Integer.MAX_VALUE;
     }
 
@@ -56,6 +65,7 @@ final class LfsTestServer implements AutoCloseable {
         for (JsonElement element : request.getAsJsonArray("objects")) {
             JsonObject object = element.getAsJsonObject();
             String id = object.get("oid").getAsString();
+            named.add(id);
             if (!stored.contains(id)) {
                 JsonObject target = new JsonObject();
                 target.addProperty("href", url() + "/object/" + id);
@@ -75,6 +85,11 @@ final class LfsTestServer implements AutoCloseable {
     private void upload(HttpExchange exchange) throws IOException {
         exchange.getRequestBody().readAllBytes();
         String id = exchange.getRequestURI().getPath().substring("/object/".length());
+        if (refusals.computeIfPresent(id, (_, left) -> left - 1) instanceof Integer left && left >= 0) {
+            exchange.sendResponseHeaders(422, -1);
+            exchange.close();
+            return;
+        }
         boolean answered;
         synchronized (this) {
             answered = uploads.size() < answers;

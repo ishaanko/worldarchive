@@ -28,6 +28,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Queue;
 import java.util.Random;
+import java.util.Set;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -162,6 +163,7 @@ class ParallelLfsUploadTest {
         WorldGitSnapshotStore local = new WorldGitSnapshotStore(
                 settings(), Map.of(), new SystemGitCommandRunner(), executor);
         assertEquals(DestinationStatus.SUCCESS, local.createBackup(capture, ProgressListener.NO_OP).status());
+        BackupId parentBackup = capture.manifest().backupId();
         Path repository = local.repositoryFor(worldId);
         String parent = git(repository, GitCommand.Input.NONE, "rev-parse", snapshotRef()).strip();
         Files.write(capture.worldDirectory().resolve("region/r.0.0.mca"), new byte[] {1, 2, 3});
@@ -172,9 +174,13 @@ class ParallelLfsUploadTest {
                 "hash-object", "-t", "commit", "-w", "--stdin").strip();
         git(repository, GitCommand.Input.NONE, "update-ref", snapshotRef(), child);
 
+        GitGroupSync together = store(new SystemGitCommandRunner())
+                .syncSnapshots(worldId, List.of(parentBackup, capture.manifest().backupId()))
+                .toCompletableFuture().get(60, TimeUnit.SECONDS);
         DestinationResult synced = store(new SystemGitCommandRunner())
                 .syncSnapshot(worldId, capture.manifest().backupId()).toCompletableFuture().get(60, TimeUnit.SECONDS);
 
+        assertEquals(Set.of(), together.synced(), "a push by object ID would leave out the objects of the parent");
         assertEquals(SyncStatus.SYNCED, synced.syncStatus());
         assertEquals(FILES + 1, storedObjects());
     }
