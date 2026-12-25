@@ -25,6 +25,8 @@ import dev.ishaanko.worldarchive.storage.management.CleanupRequest;
 import dev.ishaanko.worldarchive.storage.management.CleanupResult;
 import dev.ishaanko.worldarchive.storage.management.StorageForecast;
 import dev.ishaanko.worldarchive.storage.management.StorageOverview;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -37,7 +39,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -350,6 +355,42 @@ class CleanupEndToEndTest {
         Files.writeString(engine.catalogFile(), "{\"schemaVersion\": 99, \"records\": []}");
         assertThrows(ExecutionException.class, () -> await(engine.cleanup.overview(world.id())));
         assertTrue(await(engine.cleanup.claimReviewNotice(world.id())));
+    }
+
+    @Test
+    void theStorageScreenOpensWhileObjectFoldersDisappear() throws Exception {
+        TestWorld world = TestWorld.create(root.resolve("saves"), "Busy");
+        engine = start(withLimit(world, StoragePolicy.MAXIMUM_BUDGET_BYTES));
+        engine.backupNow(world, BackupTrigger.MANUAL);
+        long bytes = await(engine.cleanup.overview(world.id())).gitBytes();
+        Path objects = engine.git.repositoryFor(world.id()).resolve("lfs/objects");
+        AtomicBoolean opened = new AtomicBoolean();
+        CompletableFuture<Void> deletes = CompletableFuture.runAsync(() -> {
+            while (!opened.get()) {
+                removeNewFolders(objects);
+            }
+        });
+        try {
+            for (int time = 0; time < 100; time++) {
+                assertEquals(bytes, await(engine.cleanup.overview(world.id())).gitBytes());
+            }
+        } finally {
+            opened.set(true);
+            deletes.get(30, TimeUnit.SECONDS);
+        }
+    }
+
+    private static void removeNewFolders(Path objects) {
+        try {
+            for (int folder = 0; folder < 100; folder++) {
+                Files.createDirectory(objects.resolve("gone" + folder));
+            }
+            for (int folder = 0; folder < 100; folder++) {
+                Files.delete(objects.resolve("gone" + folder));
+            }
+        } catch (IOException exception) {
+            throw new UncheckedIOException(exception);
+        }
     }
 
     private void assertReview(TestWorld world, Duration sinceFirstBackup, long limit, StorageForecast.State state,

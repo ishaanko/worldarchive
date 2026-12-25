@@ -6,6 +6,7 @@ import dev.ishaanko.worldarchive.support.ParallelWork;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.UncheckedIOException;
 import java.lang.foreign.Arena;
 import java.nio.ByteBuffer;
 import java.nio.channels.Channels;
@@ -24,11 +25,13 @@ import java.security.MessageDigest;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Stream;
 
 /**
  * The Git LFS objects of one repository. An object that turns out damaged is set aside at once: left in place, a download
@@ -250,6 +253,48 @@ final class GitLfsObjects {
             }
         });
         return sizes;
+    }
+
+    /**
+     * Also removes the folders that are empty now or were left empty before. Almost every object has a folder of its own,
+     * so folders without one would soon be most of what a walk of the repository reads.
+     */
+    void deleteAllExcept(Set<String> kept) throws IOException {
+        try {
+            emptied(objects, 2, kept);
+        } catch (UncheckedIOException exception) {
+            throw exception.getCause();
+        }
+    }
+
+    private static boolean emptied(Path folder, int levels, Set<String> kept) throws IOException {
+        List<Path> entries;
+        try (Stream<Path> listed = Files.list(folder)) {
+            entries = listed.toList();
+        }
+        boolean empty = true;
+        for (Path entry : entries) {
+            String name = entry.getFileName().toString();
+            if (levels > 0 && Files.isDirectory(entry, LinkOption.NOFOLLOW_LINKS)) {
+                empty &= emptied(entry, levels - 1, kept) && deletedFolder(entry);
+            } else if (GitRepository.isSha256(name) && !kept.contains(name)
+                    && Files.isRegularFile(entry, LinkOption.NOFOLLOW_LINKS)) {
+                Files.deleteIfExists(entry);
+            } else {
+                empty = false;
+            }
+        }
+        return empty;
+    }
+
+    /** Windows can refuse while another program uses the folder; the next compaction tries again. */
+    private static boolean deletedFolder(Path folder) {
+        try {
+            Files.deleteIfExists(folder);
+            return true;
+        } catch (IOException inUse) {
+            return false;
+        }
     }
 
     /** The next write to the repository empties the temporary folder. */

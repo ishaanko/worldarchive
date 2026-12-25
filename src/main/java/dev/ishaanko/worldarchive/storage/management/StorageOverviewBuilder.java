@@ -21,6 +21,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
@@ -162,6 +163,15 @@ final class StorageOverviewBuilder {
                 }
                 total[0] = Math.addExact(total[0], attributes.isRegularFile() ? attributes.size() : 0);
                 return FileVisitResult.CONTINUE;
+            }
+
+            // This walk takes no lock, so a delete or cleanup may remove files and folders under it.
+            @Override
+            public FileVisitResult visitFileFailed(Path file, IOException failure) throws IOException {
+                if (failure instanceof NoSuchFileException && Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) {
+                    return FileVisitResult.CONTINUE;
+                }
+                throw failure;
             }
         });
         return total[0];
