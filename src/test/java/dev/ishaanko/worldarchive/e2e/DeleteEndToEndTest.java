@@ -25,6 +25,7 @@ import dev.ishaanko.worldarchive.model.OperationPhase;
 import dev.ishaanko.worldarchive.model.OperationProgress;
 import dev.ishaanko.worldarchive.model.ProgressListener;
 import dev.ishaanko.worldarchive.model.SyncStatus;
+import dev.ishaanko.worldarchive.storage.git.GitSnapshot;
 import dev.ishaanko.worldarchive.ui.model.BackupRow;
 import dev.ishaanko.worldarchive.ui.model.DeleteBatchSummary;
 import java.io.IOException;
@@ -38,6 +39,7 @@ import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -51,6 +53,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 class DeleteEndToEndTest {
+    private static final Map<String, String> AUTHOR = Map.of(
+            "GIT_AUTHOR_NAME", "Someone", "GIT_AUTHOR_EMAIL", "someone@localhost",
+            "GIT_COMMITTER_NAME", "WorldArchive", "GIT_COMMITTER_EMAIL", "worldarchive@localhost");
     @TempDir
     Path root;
     private Engine engine;
@@ -105,10 +110,14 @@ class DeleteEndToEndTest {
         assertEquals(1, records.size());
         assertTrue(records.getFirst().result().destinations().stream()
                 .anyMatch(result -> result.destination() == DestinationType.GIT));
-        // The player reads that the delete failed.
+        assertEquals(DestinationStatus.SUCCESS, destination(deleted, DestinationType.ZIP).status());
+        assertTrue(archives(engine.zipFolder(world.id())).isEmpty());
         DeleteBatchSummary batch = DeleteBatchSummary.from(List.of(deleted), List.of(BackupRow.from(records.getFirst())));
-        assertEquals(BackupStatus.FAILED, batch.status());
-        assertEquals("No backups were deleted", batch.headline());
+        assertEquals(BackupStatus.PARTIAL_SUCCESS, batch.status(), batch.toString());
+        assertEquals(0, batch.deleted());
+        assertEquals(1, batch.details().size());
+        assertEquals(DestinationType.GIT, batch.details().getFirst().copy());
+        assertEquals(Optional.of(DestinationType.ZIP), batch.details().getFirst().removed());
     }
 
     @Test
@@ -445,6 +454,84 @@ class DeleteEndToEndTest {
         assertEquals(List.of(remoteOnly), backupIds(engine.records(world.id())));
         assertFalse(snapshotRefs(remote, withLocalCopy).isEmpty());
         assertFalse(snapshotRefs(remote, remoteOnly).isEmpty());
+    }
+
+    // A conversion gives a backup a new commit; a protected main then stays on the old one after a sync.
+    @Test
+    void aProtectedMainThatShowsAnOlderFormOfTheBackupFailsTheDeleteUntilItCanMove() throws Exception {
+        Path remote = bareRepository("protected-main.git");
+        Path protection = protectMain(remote);
+        TestWorld world = TestWorld.create(root.resolve("saves"), "Converted");
+        engine = start(Engine.onlyDestination(DestinationType.GIT,
+                Engine.world(world.id(), world.path(), Optional.of(remote.toString()), StoragePolicy.defaults())));
+        BackupId backupId = backups(world, 1).getFirst();
+        String oldForm = git(remote, "rev-parse", "refs/heads/main");
+        rewriteCommit(engine.git.repositoryFor(world.id()), GitSnapshot.refName(world.id(), backupId));
+        BackupResult synced = await(engine.recovery.syncBackup(backupId, ProgressListener.NO_OP));
+        assertEquals(SyncStatus.SYNCED, destination(synced, DestinationType.GIT).syncStatus(), synced.toString());
+        String before = git(remote, "for-each-ref", "--format=%(refname) %(objectname)");
+        assertEquals(2, before.lines().map(line -> line.substring(line.indexOf(' '))).distinct().count(), before);
+        assertEquals(oldForm, git(remote, "rev-parse", "refs/heads/main"));
+
+        BackupResult refused = delete(backupId);
+
+        assertEquals(BackupStatus.FAILED, refused.status(), refused.toString());
+        assertEquals(before, git(remote, "for-each-ref", "--format=%(refname) %(objectname)"));
+        assertEquals(List.of(backupId), backupIds(engine.records(world.id())));
+        assertEquals(1, await(engine.git.listSnapshots(Optional.of(world.id()))).size());
+
+        git(remote, "update-ref", "-d", GitCli.remoteBranch(remote, backupId));
+        assertEquals(BackupStatus.FAILED, delete(backupId).status(), "main alone still shows the backup");
+
+        Files.delete(protection);
+        BackupResult deleted = delete(backupId);
+
+        assertEquals(BackupStatus.SUCCESS, deleted.status(), deleted.toString());
+        assertEquals(List.of(), snapshotRefs(remote, backupId));
+    }
+
+    @Test
+    void aProtectedMainThatShowsNoBackupStaysAndDoesNotStopADelete() throws Exception {
+        Path remote = bareRepository("own-main.git");
+        String tree = GitCli.git(remote, new byte[0], Map.of(), "mktree").strip();
+        byte[] message = "My notes\n".getBytes(StandardCharsets.UTF_8);
+        String own = GitCli.git(remote, message, AUTHOR, "commit-tree", tree).strip();
+        git(remote, "update-ref", "refs/heads/main", own);
+        protectMain(remote);
+        TestWorld world = TestWorld.create(root.resolve("saves"), "Unrelated");
+        engine = start(Engine.onlyDestination(DestinationType.GIT,
+                Engine.world(world.id(), world.path(), Optional.of(remote.toString()), StoragePolicy.defaults())));
+        BackupId backupId = backups(world, 1).getFirst();
+        assertFalse(snapshotRefs(remote, backupId).isEmpty());
+
+        BackupResult deleted = delete(backupId);
+
+        assertEquals(BackupStatus.SUCCESS, deleted.status(), deleted.toString());
+        assertEquals(List.of("refs/heads/main"), refs(remote));
+        assertEquals(own, git(remote, "rev-parse", "refs/heads/main").strip());
+    }
+
+    private static Path protectMain(Path remote) throws IOException {
+        Path hook = Files.createDirectories(remote.resolve("hooks")).resolve("update");
+        Files.writeString(hook, """
+                #!/bin/sh
+                case "$1 $2" in
+                "refs/heads/main 0000000000000000000000000000000000000000") exit 0 ;;
+                "refs/heads/main "*) echo "main is protected" >&2; exit 1 ;;
+                esac
+                """);
+        assertTrue(hook.toFile().setExecutable(true));
+        return hook;
+    }
+
+    /** Gives the snapshot another commit with the same message and time, as a conversion does. */
+    private static void rewriteCommit(Path repository, String refName) throws Exception {
+        String object = git(repository, "cat-file", "commit", refName);
+        byte[] message = object.substring(object.indexOf("\n\n") + 2).getBytes(StandardCharsets.UTF_8);
+        Map<String, String> identity = new HashMap<>(AUTHOR);
+        identity.put("GIT_COMMITTER_DATE", git(repository, "log", "-1", "--format=%ct +0000", refName).strip());
+        String tree = git(repository, "rev-parse", refName + "^{tree}").strip();
+        git(repository, "update-ref", refName, GitCli.git(repository, message, identity, "commit-tree", tree).strip());
     }
 
     private List<BackupId> backups(TestWorld world, int count) throws Exception {

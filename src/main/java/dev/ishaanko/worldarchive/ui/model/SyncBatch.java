@@ -55,11 +55,16 @@ public record SyncBatch(List<BackupRow> rows) {
         Map<BackupId, BackupRow> byId = rows.stream()
                 .collect(Collectors.toMap(BackupRow::backupId, Function.identity()));
         int uploaded = 0;
+        int notSent = 0;
         List<Failure> failures = new ArrayList<>();
         for (BackupResult result : results) {
             Optional<DestinationResult> git = result.destination(DestinationType.GIT);
             if (git.filter(SyncBatch::onRemote).isPresent()) {
                 uploaded++;
+                continue;
+            }
+            if (git.filter(copy -> copy.status() == DestinationStatus.SKIPPED).isPresent()) {
+                notSent++;
                 continue;
             }
             BackupRow row = byId.get(result.backupId());
@@ -69,7 +74,7 @@ public record SyncBatch(List<BackupRow> rows) {
                             .map(reason -> ending(SafeText.clean(reason, MAXIMUM_MESSAGE_LENGTH)))
                             .filter(reason -> !reason.isEmpty())));
         }
-        return new Summary(uploaded, results.size(), failures);
+        return new Summary(uploaded, notSent, results.size(), failures);
     }
 
     // An upload error opens with the same words every time and names its cause last.
@@ -88,14 +93,18 @@ public record SyncBatch(List<BackupRow> rows) {
         return git.status() == DestinationStatus.SUCCESS && git.syncStatus() == SyncStatus.SYNCED;
     }
 
-    public record Summary(int uploaded, int total, List<Failure> failures) {
+    /** Uploaded also counts backups the remote already held; not sent counts the ones Sync has nothing to send for. */
+    public record Summary(int uploaded, int notSent, int total, List<Failure> failures) {
         public static final int MAXIMUM_SHOWN = 3;
 
         public BackupStatus status() {
-            if (failures.isEmpty()) {
+            if (uploaded == total) {
                 return BackupStatus.SUCCESS;
             }
-            return uploaded == 0 ? BackupStatus.FAILED : BackupStatus.PARTIAL_SUCCESS;
+            if (uploaded > 0) {
+                return BackupStatus.PARTIAL_SUCCESS;
+            }
+            return failures.isEmpty() ? BackupStatus.SKIPPED : BackupStatus.FAILED;
         }
 
         public List<Failure> shown() {

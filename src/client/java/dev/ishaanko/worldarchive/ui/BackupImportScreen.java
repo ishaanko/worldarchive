@@ -7,6 +7,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Supplier;
 import net.minecraft.ChatFormatting;
+import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.CommonComponents;
@@ -40,14 +41,18 @@ public final class BackupImportScreen extends ColumnScreen {
         EditBox remoteBox = new EditBox(font, left(), 62, contentWidth(), 20, address);
         remoteBox.setMaxLength(2048);
         remoteBox.setValue(remote);
-        remoteBox.setResponder(value -> remote = value);
         remoteBox.active = !busy;
         addRenderableWidget(remoteBox);
-        addButton(Component.translatable("screen.worldarchive.import.find_in_repository"), left(), 86,
+        Button findInRepository = addButton(
+                Component.translatable("screen.worldarchive.import.find_in_repository"), left(), 86,
                 contentWidth(), () -> preview(
                         () -> imports.previewGit(remote),
-                        Component.translatable("screen.worldarchive.import.checking")))
-                .active = !busy && !remote.isBlank();
+                        Component.translatable("screen.worldarchive.import.checking")));
+        findInRepository.active = !busy && !remote.isBlank();
+        remoteBox.setResponder(value -> {
+            remote = value;
+            findInRepository.active = !value.isBlank();
+        });
         addLine(Component.translatable("screen.worldarchive.import.from_folder"), 114, 14);
         addButton(Component.translatable("screen.worldarchive.import.choose_folder"), left(), 128,
                 contentWidth(), this::chooseZipFolder).active = !busy;

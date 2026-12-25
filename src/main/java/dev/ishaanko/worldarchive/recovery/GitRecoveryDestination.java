@@ -38,6 +38,10 @@ final class GitRecoveryDestination implements RecoveryDestination {
             + " remote in its settings, so the backup was kept. Add the remote again in the world's settings,"
             + " then delete the backup again.";
 
+    private static final String IMPORTED = "Imported backups are not uploaded to this world's remote.";
+
+    private static final String NO_LOCAL_COPY = "WorldArchive found no copy on this computer to upload.";
+
     private final WorldGitSnapshotStore git;
 
     private final FileImportSourceRegistry sources;
@@ -186,14 +190,23 @@ final class GitRecoveryDestination implements RecoveryDestination {
         }
     }
 
+    /** A copy that Sync cannot send comes back as skipped with the reason; its record must stay as it is. */
     DestinationResult sync(BackupRecord record, DestinationResult copy) throws Exception {
         requireArtifact(record, copy);
         WorldId worldId = record.manifest().worldId();
         BackupId backupId = record.manifest().backupId();
-        if (copy.ownership() != ArtifactOwnership.MANAGED || !storedHere(worldId, backupId)) {
-            return copy;
+        if (copy.ownership() != ArtifactOwnership.MANAGED) {
+            return notSent(copy, IMPORTED);
+        }
+        if (!storedHere(worldId, backupId)) {
+            // Never uploaded and not found here, for example on an unplugged drive: that stays a failed sync.
+            return copy.syncStatus() == SyncStatus.SYNCED ? notSent(copy, NO_LOCAL_COPY) : copy;
         }
         return RecoverySupport.awaitStopped(git.syncSnapshot(worldId, backupId));
+    }
+
+    private static DestinationResult notSent(DestinationResult copy, String reason) {
+        return DestinationResult.skipped(DestinationType.GIT, reason).withSync(copy.syncStatus());
     }
 
     GitConversion convert(WorldId worldId, ProgressListener listener) throws Exception {

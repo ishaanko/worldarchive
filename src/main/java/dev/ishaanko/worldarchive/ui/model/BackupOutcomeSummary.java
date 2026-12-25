@@ -7,7 +7,6 @@ import dev.ishaanko.worldarchive.model.DestinationResult;
 import dev.ishaanko.worldarchive.model.DestinationStatus;
 import dev.ishaanko.worldarchive.model.DestinationType;
 import dev.ishaanko.worldarchive.model.SafeText;
-import dev.ishaanko.worldarchive.model.SyncStatus;
 import dev.ishaanko.worldarchive.model.VerificationStatus;
 import java.util.List;
 import java.util.function.Function;
@@ -41,17 +40,17 @@ public record BackupOutcomeSummary(
     private static BackupOutcomeSummary synchronization(BackupResult result) {
         List<DestinationResult> git = result.destinations().stream()
                 .filter(destination -> destination.destination() == DestinationType.GIT)
-                .filter(DestinationResult::isDurable)
+                .filter(destination -> destination.status() != DestinationStatus.FAILED)
                 .toList();
         BackupStatus status = synchronizationStatus(git);
         String headline = switch (status) {
             case SUCCESS -> "Backup synchronized";
             case PARTIAL_SUCCESS -> "Backup synchronization pending";
             case FAILED -> "Backup synchronization failed";
-            case SKIPPED -> "Backup synchronization skipped";
+            case SKIPPED -> "Backup not sent to the remote";
         };
         return new BackupOutcomeSummary(status, headline,
-                lines(git, destination -> synchronizationPhrase(destination.syncStatus())));
+                lines(git, BackupOutcomeSummary::synchronizationPhrase));
     }
 
     private static BackupOutcomeSummary verification(BackupResult result) {
@@ -91,8 +90,11 @@ public record BackupOutcomeSummary(
         };
     }
 
-    private static String synchronizationPhrase(SyncStatus status) {
-        return switch (status) {
+    private static String synchronizationPhrase(DestinationResult git) {
+        if (git.status() == DestinationStatus.SKIPPED) {
+            return "not sent";
+        }
+        return switch (git.syncStatus()) {
             case SYNCED -> "synced";
             case NOT_CONFIGURED -> "not configured";
             case NOT_SYNCED -> "not synced";
@@ -111,7 +113,7 @@ public record BackupOutcomeSummary(
     }
 
     private static BackupStatus synchronizationStatus(List<DestinationResult> git) {
-        if (git.isEmpty()) {
+        if (git.isEmpty() || git.getFirst().status() == DestinationStatus.SKIPPED) {
             return BackupStatus.SKIPPED;
         }
         return switch (git.getFirst().syncStatus()) {
