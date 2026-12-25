@@ -4,10 +4,92 @@
 
 ### Changed
 
+- The first Git backup of a large world is faster. On a 3.3 GB world it took 6.5 seconds instead
+  of 11.1 on a computer with 16 logical processors. With fewer processors the gain is smaller.
+- Uploading the next Git backup of a large world to a distant remote usually takes less time,
+  because WorldArchive asks the remote about its files in four parts at once.
+- Sync of many waiting backups is several times faster, because WorldArchive uploads up to ten of
+  them together and asks the remote about the files they share only once. When the remote stops
+  answering, Sync gives up after a few waits instead of waiting for every backup.
+- After many Git backups were deleted, the Storage screen, the review marks in the world list, and
+  later deletes and cleanups no longer read the empty folders that the deleted backups left behind.
+  They are removed the next time a Git backup is deleted from this computer. This helps most on a
+  hard disk.
+- With Git backups of many worlds, the backup list is brought up to date sooner after the game
+  starts, because several worlds are read at once.
 - The world list marks worlds that are near or over their storage limit without starting Git or
   reading the backup list again for each world. With many worlds that have a limit, the marks
   appear much sooner. A world near or over its limit is now also marked when Git cannot read its
   backups.
+- ZIP backups pack region files with much less processor time. Archives of a typical world are
+  about 0.7% larger.
+- The Storage screen finds backups in the old Git format with far fewer Git processes: 2 instead
+  of 102 for a world with 101 backups that are all in the new format.
+- Closing the game soon after it started no longer waits for the backup scan or for the removal
+  of world copies that a crash left behind. The next start does both again.
+- The ZIP folder can be changed to a folder that already holds all the listed ZIP backups, for
+  example after the settings were reset or a drive got a new letter. If only some of them are
+  there, WorldArchive says how many and changes nothing.
+- Importing many Git backups of one world is faster: files that the backups share are looked up
+  and checked once instead of once per backup.
+
+### Fixed
+
+- A Git backup could be shown as synced although the remote had refused one of its large files, so
+  it could not be restored from there. This happened with a damaged file on servers such as
+  Forgejo. A backup is now marked as synced and listed on the remote only when every large file
+  arrived. When a file is damaged on this computer, the message says so and what to do. When a
+  file was lost here and the remote has it, Sync brings it back. A backup that an earlier version
+  marked by mistake keeps its mark until you sync it again.
+- A world that was open in another game window could be backed up from the world list in the
+  middle of a save. WorldArchive now asks you to close it there first.
+- The first upload to a repository that already had other content replaced its `main` branch.
+  Backups now go to their own branches, and `main` moves only when WorldArchive wrote it.
+- Cleanup deleted the local Git copy of a protected backup even when its ZIP archive was
+  damaged. The backup now keeps both copies, and the result says why.
+- Freeing space after a delete or cleanup could remove files that other Git backups still use
+  when Git could not read part of the repository. A finished delete is also no longer reported
+  as failed when its space cannot be freed.
+- A backup of an open world could hold player data that is newer than its chunks when the game was
+  paused or autosaved during the copy, so items moved into a chest could be missing or doubled
+  after a restore. A backup now holds the world as of one save. If the game changes a file before
+  it is copied, WorldArchive saves the world again, at most twice.
+- A backup that still copied a world when it was opened again could mix the old session with the
+  new one. That backup now fails and says why.
+- Cancelling the first backup after starting the game could make every later backup fail until
+  the game was restarted.
+- Deleting a converted backup reported success while a protected `main` on the remote still
+  showed the backup.
+- Deleting a ZIP backup reported success when WorldArchive's default ZIP folder did not exist,
+  for example right after the settings were reset, although the archive was still in the folder
+  used before. The delete now fails and the backup stays in the list.
+- Deleting a backup when only one of its two copies could be deleted said "No backups were
+  deleted". It now says which copy was deleted, which is left, and what to do.
+- Deleting a backup after the world's Git remote address changed now says that a copy at the
+  earlier address may still be there.
+- Sync counted backups as uploaded that it never sent. It now says how many were uploaded or
+  already on the remote, and how many were not sent because they are imported or have no copy on
+  this computer.
+- Making a new world with the same folder name as a deleted one dropped the deleted world's ZIP
+  folder and remote address, and could block saving settings.
+- Git backups, syncs, and deletes of a world failed on Windows after Git was stopped while it
+  wrote a pack file.
+- An upload to a Git remote that stopped answering could block verify, restore and the next
+  backup of that world for a long time. It now usually stops after about 5 to 7 minutes without
+  progress, also on a slow connection. On a very slow one it can take longer; the longest measured
+  wait was 20 minutes, with a remote that took all data but never confirmed a file. The backup
+  then shows "Remote sync pending", and **Sync** tries the upload again.
+- On a very slow connection, uploading a large world now rarely has to send a large file again
+  from the start.
+- "Find Backups in Repository" on the Import screen stayed grey after an address was entered,
+  until the window was resized.
+- The Storage screen and the review marks in the world list could fail while a delete or cleanup
+  of the same world was freeing space.
+- The Storage screen counted the Git backups of a world as 0 bytes when the folder that holds them
+  could not be opened. It now shows an error instead.
+- Converting old Git backups could report a failure after the backups were converted, when the
+  freed space could not be measured. The converted backups then still showed as synced, although
+  the remote held their old form.
 
 ## 0.6.0 (2026-12-21)
 

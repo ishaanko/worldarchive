@@ -16,14 +16,9 @@ import dev.ishaanko.worldarchive.storage.zip.ZipBackupStore;
 import dev.ishaanko.worldarchive.storage.zip.ZipBackupStoreResolver;
 import dev.ishaanko.worldarchive.support.AsyncTasks;
 import dev.ishaanko.worldarchive.support.Digests;
+import dev.ishaanko.worldarchive.support.FileSystemSafety;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.FileVisitResult;
-import java.nio.file.Files;
-import java.nio.file.LinkOption;
-import java.nio.file.Path;
-import java.nio.file.SimpleFileVisitor;
-import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.time.Clock;
 import java.time.Instant;
@@ -146,25 +141,7 @@ final class StorageOverviewBuilder {
     }
 
     long repositoryBytes(WorldId worldId) throws IOException {
-        Path root = git.repositoryFor(worldId);
-        if (!Files.exists(root, LinkOption.NOFOLLOW_LINKS)) {
-            return 0;
-        }
-        if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) {
-            throw new IOException("The Git repository " + root + " is not a folder");
-        }
-        long[] total = {0};
-        Files.walkFileTree(root, new SimpleFileVisitor<>() {
-            @Override
-            public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) throws IOException {
-                if (attributes.isSymbolicLink()) {
-                    throw new IOException("The Git repository " + root + " contains a link: " + file);
-                }
-                total[0] = Math.addExact(total[0], attributes.isRegularFile() ? attributes.size() : 0);
-                return FileVisitResult.CONTINUE;
-            }
-        });
-        return total[0];
+        return FileSystemSafety.treeBytes(git.repositoryFor(worldId));
     }
 
     private static String fingerprint(

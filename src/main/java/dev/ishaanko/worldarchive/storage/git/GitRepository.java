@@ -135,14 +135,25 @@ final class GitRepository {
     }
 
     GitCommandResult networkResult(String... arguments) throws IOException, InterruptedException {
-        return run(directory, Map.of("GIT_LFS_FORCE_PROGRESS", "1"), GitCommand.Input.NONE,
-                Optional.of(settings.commandTimeout()), inRepository(arguments));
+        return networkResult(GitCommand.Input.NONE, false, arguments);
+    }
+
+    // For every "git lfs push". A "git push" sends no LFS objects: only the pre-push hook would, and it is skipped.
+    String uploadLfs(GitCommand.Input input, String... arguments)
+            throws IOException, InterruptedException, GitStorageException {
+        return checked(networkResult(input, true, arguments));
+    }
+
+    private GitCommandResult networkResult(GitCommand.Input input, boolean lfsUpload, String... arguments)
+            throws IOException, InterruptedException {
+        return runner.run(command(directory, Map.of("GIT_LFS_FORCE_PROGRESS", "1"), input,
+                Optional.of(settings.commandTimeout()), lfsUpload, inRepository(arguments)));
     }
 
     void stream(GitCommand.Input input, GitCommandRunner.OutputReader reader, String... arguments)
             throws IOException, InterruptedException, GitStorageException {
         GitCommandResult result = runner.stream(
-                command(directory, Map.of(), input, Optional.empty(), inRepository(arguments)), reader);
+                command(directory, Map.of(), input, Optional.empty(), false, inRepository(arguments)), reader);
         if (!result.successful()) {
             throw new GitStorageException(failureMessage(result));
         }
@@ -244,14 +255,15 @@ final class GitRepository {
     }
 
     private GitCommand command(Path workingDirectory, Map<String, String> environment, GitCommand.Input input,
-            Optional<Duration> idleLimit, String... arguments) {
+            Optional<Duration> idleLimit, boolean lfsUpload, String... arguments) {
         List<String> command = Stream.concat(Stream.of(settings.executable()), Stream.of(arguments)).toList();
-        return new GitCommand(command, workingDirectory, environment, input, idleLimit, settings.maximumOutputBytes());
+        return new GitCommand(command, workingDirectory, environment, input, idleLimit, lfsUpload,
+                settings.maximumOutputBytes());
     }
 
     private GitCommandResult run(Path workingDirectory, Map<String, String> environment, GitCommand.Input input,
             Optional<Duration> idleLimit, String... arguments) throws IOException, InterruptedException {
-        return runner.run(command(workingDirectory, environment, input, idleLimit, arguments));
+        return runner.run(command(workingDirectory, environment, input, idleLimit, false, arguments));
     }
 
     private String checked(GitCommandResult result) throws GitStorageException {

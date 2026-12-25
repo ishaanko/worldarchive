@@ -42,6 +42,7 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 /** ZIP backups through the real engine: deletes that fail, cancels, lost checksum files, and missing folders. */
@@ -137,7 +138,9 @@ class ZipEndToEndTest {
 
         assertEquals(BackupStatus.FAILED, result.status());
         String message = destination(result).message().orElseThrow();
-        assertTrue(message.contains(folder.toString()) && message.contains("cannot be created or reached"), message);
+        // Windows reports a folder below a file as missing, exactly like one on a drive that is not connected.
+        String reason = OS.WINDOWS.isCurrentOs() ? " cannot be reached. " : " cannot be created or reached (";
+        assertTrue(message.contains(folder + reason), message);
     }
 
     /** Settings that were lost point at the default ZIP folder again, while the backups are in the folder used before. */

@@ -176,7 +176,8 @@ final class SerializedBackupCoordinatorTest {
         CountDownLatch captured = new CountDownLatch(1);
 
         CompletableFuture<BackupResult> exit = coordinator.createBackup(request(BackupTrigger.WORLD_EXIT),
-                CaptureKind.CLOSED_WORLD, captured::countDown, exitProgress::add);
+                WorldSaver.CLOSED_WORLD, captures(SourceCaptureObserver.NONE).markCopying(world), captured::countDown,
+                exitProgress::add);
 
         assertTrue(captured.await(5, TimeUnit.SECONDS));
         awaitCondition(() -> exitProgress.stream().anyMatch(progress -> progress.phase() == OperationPhase.QUEUED));
@@ -381,6 +382,11 @@ final class SerializedBackupCoordinatorTest {
         assertEquals(OperationPhase.COMPLETE, reported.getLast().phase());
     }
 
+    private FileSystemBackupCaptureFactory captures(SourceCaptureObserver observer) {
+        return new FileSystemBackupCaptureFactory(
+                temporaryDirectory.resolve("capture-temp"), Optional.empty(), observer);
+    }
+
     private SerializedBackupCoordinator coordinator(BackupBackend... backends) {
         return coordinator(SourceCaptureObserver.NONE, new LockingWorldOperationGate(), backends);
     }
@@ -391,7 +397,7 @@ final class SerializedBackupCoordinatorTest {
             BackupBackend... backends) {
         return new SerializedBackupCoordinator(
                 catalog,
-                new FileSystemBackupCaptureFactory(temporaryDirectory.resolve("capture-temp"), Optional.empty(), observer),
+                captures(observer),
                 inventories,
                 request -> List.of(backends),
                 new LockingWorldOperationGate(),

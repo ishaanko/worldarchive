@@ -33,7 +33,10 @@ import java.util.function.Function;
  */
 final class GitSnapshotWriter {
     private static final int BUFFER_BYTES = 64 * 1_024;
-    private static final int BUCKETS_AT_ONCE = Math.ceilDiv(GitLfsObjects.FLUSHES, ParallelWork.CPU_WORKERS);
+    /** Eight with all their buckets keep the disk busy; on few processors that many would slow the game down. */
+    private static final int REGIONS_AT_ONCE = Math.min(8, 2 * ParallelWork.CPU_WORKERS);
+    /** Whole files can be large, and copying and hashing them is work for the processors, not for the disk alone. */
+    private static final int WHOLE_FILES_AT_ONCE = 16;
     private final GitRepository repository;
     private final GitLfsObjects lfs;
 
@@ -56,7 +59,7 @@ final class GitSnapshotWriter {
         List<WorldInventory.Entry> whole = capture.inventory().files().stream()
                 .filter(file -> lfsPaths.contains(file.path()) && !regions.containsKey(file.path()))
                 .toList();
-        ParallelWork.forEach(whole, GitLfsObjects.FLUSHES,
+        ParallelWork.forEach(whole, WHOLE_FILES_AT_ONCE,
                 file -> lfs.store(captured(capture, file), file.path(), new GitLfsPointer(file.sha256(), file.size())));
         lfs.flushPlaced();
         GitSnapshotManifest manifest = GitSnapshotManifest.create(regions.isEmpty()
@@ -110,7 +113,7 @@ final class GitSnapshotWriter {
             Function<WorldInventory.Entry, Path> source, Map<String, GitRegionFile> previous)
             throws IOException, InterruptedException, GitStorageException {
         SortedMap<String, GitRegionFile> regions = new ConcurrentSkipListMap<>();
-        ParallelWork.<WorldInventory.Entry, GitStorageException>forEach(files, ParallelWork.CPU_WORKERS, file -> {
+        ParallelWork.<WorldInventory.Entry, GitStorageException>forEach(files, REGIONS_AT_ONCE, file -> {
             GitRegionFile before = previous.get(file.path());
             if (before != null && before.isOf(file) && hasBuckets(before)) {
                 regions.put(file.path(), before);
@@ -147,7 +150,7 @@ final class GitSnapshotWriter {
             }
             Region region = parsed.get();
             SortedMap<Integer, GitLfsPointer> buckets = new ConcurrentSkipListMap<>();
-            ParallelWork.<Integer, GitStorageException>forEach(region.bucketNumbers(), BUCKETS_AT_ONCE,
+            ParallelWork.<Integer, GitStorageException>forEach(region.bucketNumbers(), Region.BUCKETS,
                     number -> buckets.put(number, storeBucket(region, number, file)));
             ByteBuffer stored = region.compacted(arena);
             RegionIndex index = new RegionIndex(

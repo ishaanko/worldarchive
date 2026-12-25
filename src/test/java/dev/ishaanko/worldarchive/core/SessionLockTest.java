@@ -96,9 +96,10 @@ final class SessionLockTest {
     private CapturedBackup capture(SourceCaptureObserver observer) throws IOException, InterruptedException {
         CreateBackupRequest request = new CreateBackupRequest(
                 WorldId.create(), world, "World", Optional.empty(), BackupTrigger.MANUAL);
-        return new FileSystemBackupCaptureFactory(temporaryDirectory.resolve("captures"), Optional.empty(), observer)
-                .capture(request, CaptureKind.CLOSED_WORLD, BackupId.create(), Instant.now(), Optional.empty(),
-                        CaptureProgressListener.NO_OP);
+        FileSystemBackupCaptureFactory factory = new FileSystemBackupCaptureFactory(
+                temporaryDirectory.resolve("captures"), Optional.empty(), observer);
+        return factory.capture(request, WorldSaver.CLOSED_WORLD, factory.markCopying(world), BackupId.create(),
+                Instant.now(), Optional.empty(), CaptureProgressListener.NO_OP);
     }
 
     private SourceCaptureObserver duringTheCopy(Opening opening) {

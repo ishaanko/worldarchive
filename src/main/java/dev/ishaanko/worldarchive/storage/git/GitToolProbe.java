@@ -35,7 +35,8 @@ public final class GitToolProbe {
         List<String> command = Stream.concat(Stream.of(settings.executable()), Stream.of(arguments)).toList();
         try {
             GitCommandResult result = runner.run(new GitCommand(command, workingDirectory, Map.of(),
-                    GitCommand.Input.NONE, Optional.of(settings.commandTimeout()), settings.maximumOutputBytes()));
+                    GitCommand.Input.NONE, Optional.of(settings.commandTimeout()), false,
+                    settings.maximumOutputBytes()));
             String output = result.standardOutput().isBlank() ? result.standardError() : result.standardOutput();
             String text = SafeText.of(output, result.successful() ? "version reported" : "the check failed", 512);
             return result.successful() ? Result.available(text) : Result.failed(text);

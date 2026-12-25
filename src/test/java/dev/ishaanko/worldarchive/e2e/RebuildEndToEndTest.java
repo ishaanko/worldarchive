@@ -12,6 +12,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import dev.ishaanko.worldarchive.config.StoragePolicy;
 import dev.ishaanko.worldarchive.config.WorldArchiveConfig;
+import dev.ishaanko.worldarchive.config.WorldConfig;
 import dev.ishaanko.worldarchive.core.SourceCaptureObserver;
 import dev.ishaanko.worldarchive.importing.ImportSummary;
 import dev.ishaanko.worldarchive.model.BackupId;
@@ -20,12 +21,18 @@ import dev.ishaanko.worldarchive.model.BackupStatus;
 import dev.ishaanko.worldarchive.model.BackupTrigger;
 import dev.ishaanko.worldarchive.model.DestinationResult;
 import dev.ishaanko.worldarchive.model.DestinationType;
+import dev.ishaanko.worldarchive.model.ProgressListener;
 import dev.ishaanko.worldarchive.model.SyncStatus;
+import java.io.OutputStream;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.FileTime;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -97,12 +104,18 @@ class RebuildEndToEndTest {
     }
 
     @Test
-    void aBrokenRepositoryHidesNoOtherBackup() throws Exception {
+    void aBrokenRepositoryHidesNoOtherBackupAndForgetsNoDeletion() throws Exception {
         engine = start(Engine.defaultConfig());
         TestWorld broken = TestWorld.create(engine, "Broken");
-        TestWorld healthy = TestWorld.create(engine, "Healthy");
+        BackupId deleted = engine.backupNow(broken, BackupTrigger.MANUAL).backupId();
+        assertEquals(BackupStatus.SUCCESS, engine.delete(deleted, ProgressListener.NO_OP).status());
+        engine.clock.advance(Duration.ofMinutes(1));
         BackupId brokenBackup = engine.backupNow(broken, BackupTrigger.MANUAL).backupId();
-        BackupId healthyBackup = engine.backupNow(healthy, BackupTrigger.MANUAL).backupId();
+        List<BackupId> healthyBackups = new ArrayList<>();
+        for (int world = 0; world < 5; world++) {
+            TestWorld healthy = TestWorld.create(engine, "Healthy " + world);
+            healthyBackups.add(engine.backupNow(healthy, BackupTrigger.MANUAL).backupId());
+        }
         engine.close();
         Files.delete(engine.catalogFile());
         Files.writeString(engine.git.repositoryFor(broken.id()).resolve("HEAD"), "not a ref\n");
@@ -110,10 +123,68 @@ class RebuildEndToEndTest {
         engine = start(Engine.defaultConfig());
         ImportSummary summary = await(engine.imports.rebuildLocal());
 
-        assertEquals(2, summary.added(), summary.message());
-        assertTrue(summary.issues() > 0, summary.message());
+        assertEquals(6, summary.added(), summary.message());
+        assertEquals(1, summary.issues(), summary.message());
         assertEquals(Set.of(DestinationType.ZIP), copies(brokenBackup));
-        assertEquals(Set.of(DestinationType.GIT, DestinationType.ZIP), copies(healthyBackup));
+        for (BackupId healthyBackup : healthyBackups) {
+            assertEquals(Set.of(DestinationType.GIT, DestinationType.ZIP), copies(healthyBackup));
+        }
+        assertTrue(Files.readString(engine.storage.resolve("deleted-backups.txt")).contains(deleted.toString()),
+                "the unreadable repository may still hold the deleted backup");
+    }
+
+    // A remote that reads its settings from a pipe holds the scan at the first world until the pipe closes.
+    @Test
+    void aWorldThatChangesWhileTheScanIsAtAnotherIsReadAgain() throws Exception {
+        assumeTrue(FileSystems.getDefault().supportedFileAttributeViews().contains("posix"), "Windows has no mkfifo");
+        Path pipe = root.resolve("pipe");
+        assertEquals(0, new ProcessBuilder("mkfifo", pipe.toString()).start().waitFor());
+        List<TestWorld> worlds = new ArrayList<>();
+        List<WorldConfig> configs = new ArrayList<>();
+        for (String name : List.of("One", "Two")) {
+            Path remote = Files.createDirectories(root.resolve(name + ".git"));
+            new ProcessBuilder("git", "init", "--bare", "--quiet", remote.toString()).start().waitFor();
+            TestWorld world = TestWorld.create(root.resolve("saves"), name);
+            worlds.add(world);
+            configs.add(
+                    Engine.world(world.id(), world.path(), Optional.of(remote.toString()), StoragePolicy.defaults()));
+        }
+        WorldArchiveConfig config = Engine.onlyDestination(DestinationType.GIT, configs.toArray(WorldConfig[]::new));
+        engine = start(config);
+        List<BackupId> removed = new ArrayList<>();
+        for (TestWorld world : worlds) {
+            removed.add(engine.backupNow(world, BackupTrigger.MANUAL).backupId());
+        }
+        engine.clock.advance(Duration.ofMinutes(1));
+        for (TestWorld world : worlds) {
+            engine.backupNow(world, BackupTrigger.MANUAL);
+        }
+        engine.close();
+        Files.writeString(engine.catalogFile(), "not-json");
+        for (TestWorld world : worlds) {
+            Files.writeString(root.resolve(world.name() + ".git").resolve("config"),
+                    "\n[include]\n\tpath = " + pipe + "\n", StandardOpenOption.APPEND);
+        }
+
+        engine = start(config);
+        CompletableFuture<ImportSummary> rebuild = engine.imports.rebuildLocal().toCompletableFuture();
+        try (OutputStream _ = Files.newOutputStream(pipe, StandardOpenOption.WRITE)) {
+            Files.move(Files.createFile(root.resolve("empty")), pipe, StandardCopyOption.REPLACE_EXISTING);
+            List<CompletableFuture<Boolean>> deletions = new ArrayList<>();
+            for (int world = 0; world < 2; world++) {
+                deletions.add(engine.git.deleteLocalSnapshot(worlds.get(world).id(), removed.get(world))
+                        .toCompletableFuture());
+            }
+            // The scan holds the repository it is at, so only the other world can change.
+            assertEquals(true, await(CompletableFuture.anyOf(deletions.toArray(CompletableFuture[]::new))));
+            int changed = deletions.getFirst().isDone() ? 0 : 1;
+            deletions.get(1 - changed).cancel(true);
+            await(engine.git.compactCurrentStorage(worlds.get(changed).id()));
+        }
+        ImportSummary summary = await(rebuild);
+
+        assertEquals(0, summary.issues(), summary.message());
+        assertEquals(3, summary.added(), summary.message());
     }
 
     // Reads show in access times, so the test is skipped on a drive that does not record them.

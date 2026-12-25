@@ -5,6 +5,7 @@ import static dev.ishaanko.worldarchive.e2e.TestWorld.assertSameFiles;
 import static dev.ishaanko.worldarchive.e2e.TestWorld.bytes;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -26,9 +27,16 @@ import dev.ishaanko.worldarchive.storage.management.CleanupResult;
 import dev.ishaanko.worldarchive.storage.management.StorageForecast;
 import dev.ishaanko.worldarchive.storage.management.StorageOverview;
 import dev.ishaanko.worldarchive.support.FileSystemSafety;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.AclEntry;
+import java.nio.file.attribute.AclEntryPermission;
+import java.nio.file.attribute.AclEntryType;
+import java.nio.file.attribute.AclFileAttributeView;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
@@ -38,13 +46,17 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 class CleanupEndToEndTest {
@@ -351,6 +363,84 @@ class CleanupEndToEndTest {
         Files.writeString(engine.catalogFile(), "{\"schemaVersion\": 99, \"records\": []}");
         assertThrows(ExecutionException.class, () -> await(engine.cleanup.overview(world.id())));
         assertTrue(await(engine.cleanup.claimReviewNotice(world.id())));
+    }
+
+    @Test
+    void theStorageScreenOpensWhileObjectFoldersDisappear() throws Exception {
+        TestWorld world = TestWorld.create(root.resolve("saves"), "Busy");
+        engine = start(withLimit(world, StoragePolicy.MAXIMUM_BUDGET_BYTES));
+        engine.backupNow(world, BackupTrigger.MANUAL);
+        long bytes = await(engine.cleanup.overview(world.id())).gitBytes();
+        Path objects = engine.git.repositoryFor(world.id()).resolve("lfs/objects");
+        AtomicBoolean opened = new AtomicBoolean();
+        CompletableFuture<Void> deletes = CompletableFuture.runAsync(() -> {
+            while (!opened.get()) {
+                removeNewFolders(objects);
+            }
+        });
+        try {
+            for (int time = 0; time < 100; time++) {
+                assertEquals(bytes, await(engine.cleanup.overview(world.id())).gitBytes());
+            }
+        } finally {
+            opened.set(true);
+            deletes.get(30, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    void aGitFolderThatCannotBeReadFailsTheStorageScreenInsteadOfLookingSmaller() throws Exception {
+        TestWorld world = TestWorld.create(root.resolve("saves"), "Locked");
+        engine = start(withLimit(world, StoragePolicy.MAXIMUM_BUDGET_BYTES));
+        engine.backupNow(world, BackupTrigger.MANUAL);
+        long bytes = await(engine.cleanup.overview(world.id())).gitBytes();
+        Path repository = engine.git.repositoryFor(world.id());
+        Path objects = repository.resolve("lfs/objects");
+        // Windows opens what is inside a folder that it may not list.
+        List<Path> folders = OS.WINDOWS.isCurrentOs() ? List.of(objects) : List.of(objects, repository.getParent());
+
+        for (Path folder : folders) {
+            try (AutoCloseable _ = unreadable(folder)) {
+                Assumptions.assumeFalse(Files.isReadable(folder), "this user can read every folder");
+                ExecutionException failure = assertThrows(ExecutionException.class,
+                        () -> await(engine.cleanup.overview(world.id())));
+                assertInstanceOf(AccessDeniedException.class, failure.getCause());
+            }
+        }
+
+        assertEquals(bytes, await(engine.cleanup.overview(world.id())).gitBytes());
+    }
+
+    /** Close it to make the folder readable again. */
+    private static AutoCloseable unreadable(Path folder) throws IOException {
+        AclFileAttributeView windows = Files.getFileAttributeView(folder, AclFileAttributeView.class);
+        if (windows == null) {
+            Set<PosixFilePermission> before = Files.getPosixFilePermissions(folder);
+            Files.setPosixFilePermissions(folder, Set.of());
+            return () -> Files.setPosixFilePermissions(folder, before);
+        }
+        List<AclEntry> before = windows.getAcl();
+        List<AclEntry> denied = new ArrayList<>(before);
+        denied.addFirst(AclEntry.newBuilder()
+                .setType(AclEntryType.DENY)
+                .setPrincipal(windows.getOwner())
+                .setPermissions(AclEntryPermission.LIST_DIRECTORY)
+                .build());
+        windows.setAcl(denied);
+        return () -> windows.setAcl(before);
+    }
+
+    private static void removeNewFolders(Path objects) {
+        try {
+            for (int folder = 0; folder < 100; folder++) {
+                Files.createDirectory(objects.resolve("gone" + folder));
+            }
+            for (int folder = 0; folder < 100; folder++) {
+                Files.delete(objects.resolve("gone" + folder));
+            }
+        } catch (IOException exception) {
+            throw new UncheckedIOException(exception);
+        }
     }
 
     private void assertReview(TestWorld world, Duration sinceFirstBackup, long limit, StorageForecast.State state,

@@ -3,6 +3,7 @@ package dev.ishaanko.worldarchive.storage.git;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -16,6 +17,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 /** How the runner starts, feeds, limits, reads and stops real processes. */
@@ -37,6 +39,37 @@ class SystemGitCommandRunnerTest {
         assertThrows(GitCommandTimeoutException.class, () -> runner.run(notReading));
         assertTrue(Duration.ofNanos(System.nanoTime() - started).compareTo(Duration.ofSeconds(8)) < 0);
         assertTrue(runner.run(reporting).successful(), "two seconds of progress outlast a 0.6 second idle limit");
+    }
+
+    @Test
+    void anLfsObjectThatKeepsMovingOutlastsTheIdleLimitAndOneThatOnlyStartsAgainDoesNot() throws Exception {
+        Duration idle = Duration.ofSeconds(1);
+        GitCommand moving = lfsUpload(List.of("lfs-moving", "15", "200"), Optional.of(idle));
+        GitCommand retrying = lfsUpload(List.of("lfs-retrying", "15", "200"), Optional.of(idle));
+
+        assertTrue(runner.run(moving).successful(), "three seconds of one slow object outlast a 1 second idle limit");
+        assertThrows(GitCommandTimeoutException.class, () -> runner.run(retrying));
+    }
+
+    /** A dead download therefore has no short limit: it ends when Git LFS gives up by itself. */
+    @Test
+    void anLfsDownloadOutlastsTheIdleLimitWhileItWritesAnything() throws Exception {
+        Duration idle = Duration.ofSeconds(1);
+        GitCommand slow =
+                command(List.of("lfs-download", "15", "200", "20000"), Optional.of(idle), GitCommand.Input.NONE);
+        GitCommand dead = command(List.of("lfs-download", "15", "200", "0"), Optional.of(idle), GitCommand.Input.NONE);
+
+        assertTrue(runner.run(slow).successful(), "three seconds of one slow object outlast a 1 second idle limit");
+        assertTrue(runner.run(dead).successful(), "Git LFS ended the download, not the limit");
+    }
+
+    /** Git LFS flushes that file to disk after every line, which made imports a third slower on an SSD. */
+    @Test
+    void onlyAnLfsUploadWritesTheProgressFileOfGitLfs() throws Exception {
+        List<String> variable = List.of("environment", "GIT_LFS_PROGRESS");
+
+        assertEquals("null", runner.run(command(variable, Optional.empty(), GitCommand.Input.NONE)).standardOutput());
+        assertNotEquals("null", runner.run(lfsUpload(variable, Optional.empty())).standardOutput());
     }
 
     @Test
@@ -95,7 +128,10 @@ class SystemGitCommandRunnerTest {
             assertTrue(runner.run(command).successful());
             assertTrue(Duration.ofNanos(System.nanoTime() - started).compareTo(Duration.ofSeconds(10)) < 0);
         } finally {
-            ProcessHandle.of(Long.parseLong(Files.readString(childPid))).ifPresent(ProcessHandle::destroyForcibly);
+            long orphan = Long.parseLong(Files.readString(childPid));
+            ProcessHandle.of(orphan).ifPresent(ProcessHandle::destroyForcibly);
+            // Windows cannot delete the temporary folder while the process still runs in it.
+            assertEventuallyDead(orphan);
         }
     }
 
@@ -112,7 +148,7 @@ class SystemGitCommandRunnerTest {
     @Test
     void outputPastTheLimitIsCutAndFlagged() throws Exception {
         GitCommand command = new GitCommand(fixture(List.of("output", "abc", "2000")), temporaryDirectory, Map.of(),
-                GitCommand.Input.NONE, Optional.empty(), 1_024);
+                GitCommand.Input.NONE, Optional.empty(), false, 1_024);
 
         GitCommandResult result = runner.run(command);
 
@@ -136,18 +172,23 @@ class SystemGitCommandRunnerTest {
 
     private String environment(String name, Map<String, String> environment) throws IOException, InterruptedException {
         GitCommand command = new GitCommand(fixture(List.of("environment", name)), temporaryDirectory, environment,
-                GitCommand.Input.NONE, Optional.empty(), 1_024);
+                GitCommand.Input.NONE, Optional.empty(), false, 1_024);
         GitCommandResult result = runner.run(command);
         assertTrue(result.successful());
         return result.standardOutput();
     }
 
     private GitCommand command(List<String> fixtureArguments, Optional<Duration> idleLimit, GitCommand.Input input) {
-        return new GitCommand(fixture(fixtureArguments), temporaryDirectory, Map.of(), input, idleLimit, 4_096);
+        return new GitCommand(fixture(fixtureArguments), temporaryDirectory, Map.of(), input, idleLimit, false, 4_096);
+    }
+
+    private GitCommand lfsUpload(List<String> fixtureArguments, Optional<Duration> idleLimit) {
+        return new GitCommand(fixture(fixtureArguments), temporaryDirectory, Map.of(), GitCommand.Input.NONE, idleLimit,
+                true, 4_096);
     }
 
     private static List<String> fixture(List<String> fixtureArguments) {
-        String program = System.getProperty("os.name").startsWith("Windows") ? "java.exe" : "java";
+        String program = OS.WINDOWS.isCurrentOs() ? "java.exe" : "java";
         List<String> arguments = new ArrayList<>(List.of(
                 Path.of(System.getProperty("java.home"), "bin", program).toString(),
                 "-cp",

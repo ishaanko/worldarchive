@@ -2,6 +2,7 @@ package dev.ishaanko.worldarchive.e2e;
 
 import static dev.ishaanko.worldarchive.e2e.Engine.await;
 import static dev.ishaanko.worldarchive.e2e.TestWorld.bytes;
+import static dev.ishaanko.worldarchive.e2e.TestWorld.deleteTree;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -636,14 +637,6 @@ class DeleteEndToEndTest {
         try (Stream<Path> files = Files.walk(folder)) {
             return files.filter(file -> file.toString().endsWith(".zip") || file.toString().endsWith(".sha256"))
                     .toList();
-        }
-    }
-
-    private static void deleteTree(Path folder) throws IOException {
-        try (Stream<Path> paths = Files.walk(folder)) {
-            for (Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) {
-                Files.delete(path);
-            }
         }
     }
 }

@@ -4,9 +4,16 @@ import java.io.IOException;
 import java.time.Duration;
 
 public final class GitCommandTimeoutException extends IOException {
+    private static final String OPENING = "Git made no progress for ";
+
     public GitCommandTimeoutException(Duration idleLimit) {
-        super("Git made no progress for " + describe(idleLimit)
+        super(OPENING + describe(idleLimit)
                 + " and was stopped. Check the network connection and try again.");
+    }
+
+    /** Whether a result's message, which is all that is left of the exception there, reports this timeout. */
+    public static boolean isReasonOf(String message) {
+        return message.contains(OPENING);
     }
 
     private static String describe(Duration limit) {

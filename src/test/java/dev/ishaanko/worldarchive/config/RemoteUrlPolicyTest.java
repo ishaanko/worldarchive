@@ -3,6 +3,7 @@ package dev.ishaanko.worldarchive.config;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import java.io.File;
 import java.nio.file.Path;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -46,7 +47,7 @@ final class RemoteUrlPolicyTest {
                 "https://example.invalid/ghp%255Fabcdefghijklmnopqrstuvwxyz/repository.git",
                 "git@example.invalid:glpat-abcdefghijklmnopqrstuvwxyz.git",
                 "git://example.invalid/team/archive.git",
-                temporaryDirectory.resolve("bad<name>.git").toString());
+                temporaryDirectory + File.separator + "bad<name>.git");
         for (String remote : rejected) {
             assertThrows(IllegalArgumentException.class, () -> RemoteUrlPolicy.validateConfiguredPlain(remote), remote);
         }

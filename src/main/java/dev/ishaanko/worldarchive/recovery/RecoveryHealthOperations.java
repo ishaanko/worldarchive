@@ -18,10 +18,12 @@ import dev.ishaanko.worldarchive.model.SyncStatus;
 import dev.ishaanko.worldarchive.model.VerificationStatus;
 import dev.ishaanko.worldarchive.model.WorldId;
 import dev.ishaanko.worldarchive.storage.git.GitConversion;
+import dev.ishaanko.worldarchive.storage.git.GitGroupSync;
 import java.io.IOException;
 import java.time.Clock;
 import java.util.ArrayList;
 import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -31,6 +33,8 @@ import org.slf4j.LoggerFactory;
 
 final class RecoveryHealthOperations {
     private static final Logger LOGGER = LoggerFactory.getLogger("WorldArchive");
+    /** A group holds the world's lock in one stretch, and a cancel marks none of the group as synced. */
+    private static final int SYNC_GROUP = 10;
 
     private final BackupCatalog catalog;
     private final Map<DestinationType, RecoveryDestination> destinations;
@@ -79,6 +83,14 @@ final class RecoveryHealthOperations {
 
     // Asks the remote even for a copy listed as synced: the remote may have been replaced or emptied since.
     BackupResult sync(BackupId backupId, ProgressListener listener, CancellableTask<?> task) throws Exception {
+        return sync(backupId, new RemoteSilence(), listener, task);
+    }
+
+    private BackupResult sync(
+            BackupId backupId,
+            RemoteSilence silence,
+            ProgressListener listener,
+            CancellableTask<?> task) throws Exception {
         return RecoverySupport.inWorldOf(catalog, operationGate, backupId, task, current -> {
             Optional<DestinationResult> local = RecoverySupport.copy(current, DestinationType.GIT);
             if (local.isEmpty()) {
@@ -88,7 +100,7 @@ final class RecoveryHealthOperations {
             report(listener, operationId, current, BackupOperation.SYNC, OperationPhase.PREPARING, 0, 1,
                     "Preparing Git synchronization");
             task.checkpoint();
-            DestinationResult synced = upload(current, local.get());
+            DestinationResult synced = upload(current, local.get(), silence);
             boolean notSent = synced.status() == DestinationStatus.SKIPPED;
             BackupRecord updated = notSent ? current : task.mandatoryCommit(() -> update(backupId, existing ->
                     existing.destination() == DestinationType.GIT && existing.isDurable() ? synced : existing));
@@ -117,21 +129,94 @@ final class RecoveryHealthOperations {
             throw new BackupRecoveryException("The same backup was selected twice");
         }
         List<BackupResult> results = new ArrayList<>();
-        for (BackupId backupId : backupIds) {
-            task.checkpoint();
-            try {
-                results.add(sync(backupId, listener, task));
-            } catch (InterruptedException interrupted) {
-                throw interrupted;
-            } catch (Exception failure) {
-                task.checkpoint();
-                String reason = SafeText.from(failure, "The upload failed", 300);
-                LOGGER.warn("Sync: backup {} could not be uploaded: {}", backupId, reason);
-                results.add(new BackupResult(backupId, worldId,
-                        List.of(DestinationResult.failed(DestinationType.GIT, reason)), clock.instant()));
+        RemoteSilence silence = new RemoteSilence();
+        while (results.size() < backupIds.size()) {
+            List<BackupId> group = backupIds.subList(
+                    results.size(), Math.min(results.size() + SYNC_GROUP, backupIds.size()));
+            GroupResults together = syncGroup(worldId, group, silence, listener, task);
+            for (BackupId backupId : group) {
+                if (together.nextGroup().equals(Optional.of(backupId))) {
+                    break;
+                }
+                BackupResult synced = together.synced().get(backupId);
+                results.add(synced != null ? synced : syncAlone(worldId, backupId, silence, listener, task));
             }
         }
         return results;
+    }
+
+    private record GroupResults(Map<BackupId, BackupResult> synced, Optional<BackupId> nextGroup) {
+        private static final GroupResults NONE = new GroupResults(Map.of(), Optional.empty());
+    }
+
+    private GroupResults syncGroup(
+            WorldId worldId,
+            List<BackupId> backupIds,
+            RemoteSilence silence,
+            ProgressListener listener,
+            CancellableTask<?> task) throws Exception {
+        if (backupIds.size() < 2) {
+            return GroupResults.NONE;
+        }
+        task.checkpoint();
+        try (WorldOperationGate.Permit _ = operationGate.enter(worldId)) {
+            task.checkpoint();
+            OperationId operationId = OperationId.create();
+            List<BackupRecord> records = new ArrayList<>();
+            for (BackupId backupId : backupIds) {
+                catalog.find(backupId).filter(record -> record.manifest().worldId().equals(worldId))
+                        .ifPresent(records::add);
+            }
+            if (records.size() < 2) {
+                return GroupResults.NONE;
+            }
+            report(listener, operationId, records.getFirst(), BackupOperation.SYNC, OperationPhase.PREPARING, 0, 1,
+                    "Preparing Git synchronization");
+            task.checkpoint();
+            GitGroupSync uploaded = git.syncGroup(worldId, records, silence);
+            Map<BackupId, BackupResult> synced = new HashMap<>();
+            task.mandatoryCommit(() -> {
+                for (BackupId backupId : uploaded.synced()) {
+                    synced.put(backupId, update(backupId, copy ->
+                            copy.destination() == DestinationType.GIT && copy.isDurable()
+                                    ? copy.withState(DestinationStatus.SUCCESS, Optional.empty(), SyncStatus.SYNCED)
+                                    : copy).result());
+                }
+                return null;
+            });
+            task.checkpoint();
+            records.stream().filter(record -> synced.containsKey(record.manifest().backupId())).forEach(record ->
+                    report(listener, operationId, record, BackupOperation.SYNC, OperationPhase.COMPLETE, 1, 1,
+                            "Git synchronization complete"));
+            return new GroupResults(synced, uploaded.nextGroup());
+        } catch (InterruptedException interrupted) {
+            throw interrupted;
+        } catch (Exception failure) {
+            task.checkpoint();
+            LOGGER.warn("Sync: several backups of world {} could not be uploaded together, so each goes alone: {}",
+                    worldId, SafeText.from(failure, "The upload failed", 300));
+            return GroupResults.NONE;
+        }
+    }
+
+    private BackupResult syncAlone(
+            WorldId worldId,
+            BackupId backupId,
+            RemoteSilence silence,
+            ProgressListener listener,
+            CancellableTask<?> task) throws InterruptedException {
+        task.checkpoint();
+        try {
+            return sync(backupId, silence, listener, task);
+        } catch (InterruptedException interrupted) {
+            throw interrupted;
+        } catch (Exception failure) {
+            task.checkpoint();
+            String reason = SafeText.from(failure, "The upload failed", 300);
+            LOGGER.warn("Sync: backup {} could not be uploaded: {}", backupId, reason);
+            return new BackupResult(backupId, worldId,
+                    List.of(DestinationResult.failed(DestinationType.GIT, reason)), clock.instant());
+        }
     }
 
     GitConversion convertGit(WorldId worldId, ProgressListener listener, CancellableTask<?> task) throws Exception {
@@ -184,10 +269,11 @@ final class RecoveryHealthOperations {
                 : copy;
     }
 
-    private DestinationResult upload(BackupRecord record, DestinationResult local) throws InterruptedException {
+    private DestinationResult upload(BackupRecord record, DestinationResult local, RemoteSilence silence)
+            throws InterruptedException {
         DestinationResult uploaded;
         try {
-            uploaded = git.sync(record, local);
+            uploaded = git.sync(record, local, silence);
         } catch (InterruptedException interrupted) {
             throw interrupted;
         } catch (Exception failure) {

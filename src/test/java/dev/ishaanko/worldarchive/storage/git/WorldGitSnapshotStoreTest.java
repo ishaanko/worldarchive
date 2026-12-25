@@ -23,15 +23,19 @@ import dev.ishaanko.worldarchive.model.WorldId;
 import dev.ishaanko.worldarchive.support.Digests;
 import java.io.IOException;
 import java.io.RandomAccessFile;
+import java.lang.foreign.Arena;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -43,11 +47,14 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 /** Git storage behavior that the end-to-end suite cannot reach through the engine. */
@@ -130,7 +137,7 @@ class WorldGitSnapshotStoreTest {
 
     @Test
     void aLinkInTheCaptureFolderNeverBecomesPartOfASnapshot() throws Exception {
-        Assumptions.assumeFalse(isWindows(), "creating a symbolic link needs extra rights on Windows");
+        Assumptions.assumeFalse(OS.WINDOWS.isCurrentOs(), "creating a symbolic link needs extra rights on Windows");
         Path world = world("Linked");
         WorldId worldId = WorldId.create();
         BackupCapture capture = capture(world, worldId, START);
@@ -229,6 +236,51 @@ class WorldGitSnapshotStoreTest {
         assertEquals(Set.of(capture.manifest().backupId()), await(store.remoteSnapshotCommits(worldId)).keySet());
     }
 
+    /** Git LFS starts a dead transfer again every second here, and writes its progress line each time. */
+    @Test
+    void anLfsUploadThatOnlyRetriesIsPendingAndALaterSyncSendsTheRest() throws Exception {
+        WorldId worldId = WorldId.create();
+        Path remote = bareRepository("hanging.git");
+        GitBackendSettings impatient = new GitBackendSettings(true, temporaryDirectory.resolve("hanging"),
+                FolderOrigin.DEFAULT, "git", "origin", Optional.empty(), GitDestinationConfig.DEFAULT_LFS_PATTERNS,
+                Duration.ofSeconds(4), 1_024 * 1_024);
+        WorldGitSnapshotStore store = new WorldGitSnapshotStore(
+                impatient, Map.of(worldId, remote.toString()), new SystemGitCommandRunner(), executor);
+        Path world = world("Hanging");
+        backup(store, world, worldId, START);
+        for (int file = 0; file < 40; file++) {
+            write(world.resolve("region/r." + file + ".9.mca"), bytes(4_096, 900 + file));
+        }
+        BackupCapture capture = capture(world, worldId, START.plusSeconds(60));
+        try (LfsTestServer server = new LfsTestServer()) {
+            Path repository = store.repositoryFor(worldId);
+            git(repository, "config", "lfs.url", server.url());
+            git(repository, "config", "lfs.activitytimeout", "1");
+            git(repository, "config", "lfs.transfer.maxretrydelay", "0");
+            server.hangAfter(10);
+
+            DestinationResult pending = store.createBackup(capture, ProgressListener.NO_OP);
+            Set<String> processes = ProcessHandle.current().descendants()
+                    .map(process -> process.info().command().orElse(""))
+                    .filter(command -> command.contains("git"))
+                    .collect(Collectors.toSet());
+            Set<BackupId> remoteBackups = await(store.remoteSnapshotCommits(worldId)).keySet();
+            List<String> arrived = List.copyOf(server.uploads);
+            server.recover();
+            DestinationResult synced = await(store.syncSnapshot(worldId, capture.manifest().backupId()));
+
+            assertEquals(DestinationStatus.PENDING_SYNC, pending.status(), pending.message().orElse(""));
+            assertTrue(pending.message().orElseThrow().contains("no progress"), pending.message().orElseThrow());
+            assertEquals(Set.of(), processes);
+            assertFalse(remoteBackups.contains(capture.manifest().backupId()));
+            assertEquals(10, arrived.size());
+            assertEquals(SyncStatus.SYNCED, synced.syncStatus(), synced.message().orElse(""));
+            assertEquals(server.stored.size(), server.uploads.size(), "Sync sends only what is missing");
+            assertTrue(server.stored.size() >= 40);
+            assertTrue(await(store.remoteSnapshotCommits(worldId)).containsKey(capture.manifest().backupId()));
+        }
+    }
+
     @Test
     void deleteReportsWhatItFoundAndRemovesBackupsFromTheRemoteInOneOperation() throws Exception {
         Path remote = bareRepository("remote.git");
@@ -266,7 +318,7 @@ class WorldGitSnapshotStoreTest {
     /** A player's global Git configuration that signs every push, which most hosts refuse, never reaches WorldArchive. */
     @Test
     void aGlobalConfigurationThatSignsPushesNeverFailsAnUploadOrADelete() throws Exception {
-        Assumptions.assumeFalse(isWindows(), "the Git that reads the global configuration is a shell script");
+        Assumptions.assumeFalse(OS.WINDOWS.isCurrentOs(), "the Git that reads the global configuration is a shell script");
         Path global = Files.writeString(temporaryDirectory.resolve("global.gitconfig"),
                 "[push]\n    gpgSign = true\n[gpg]\n    program = false\n");
         Path git = Files.writeString(temporaryDirectory.resolve("git-with-global-config"),
@@ -349,6 +401,127 @@ class WorldGitSnapshotStoreTest {
         assertTrue(hydrated.valid(), hydrated.message());
     }
 
+    /**
+     * Git LFS reads every pointer under each revision it is given, so an import gives it revisions that repeat none. One
+     * for each backup, so a download that breaks off leaves whole backups. The player's own path filters must not hide them.
+     */
+    @Test
+    void anImportNamesEachPointerToGitLfsOnce() throws Exception {
+        Path remote = bareRepository("shared-pointers.git");
+        WorldId worldId = WorldId.create();
+        WorldGitSnapshotStore source = store("source", GitDestinationConfig.DEFAULT_LFS_PATTERNS, Map.of(worldId, remote.toString()));
+        Path world = world("Shared Pointers");
+        BackupId newest = null;
+        for (int index = 0; index < 3; index++) {
+            write(world.resolve("level.dat"), bytes(4_096, 300 + index));
+            newest = backup(source, world, worldId, START.plusSeconds(60 * index));
+        }
+        List<String> downloads = new ArrayList<>();
+        Path repository = store("target", GitDestinationConfig.DEFAULT_LFS_PATTERNS, Map.of()).repositoryFor(worldId);
+        WorldGitSnapshotStore target = new WorldGitSnapshotStore(
+                settings("target", GitDestinationConfig.DEFAULT_LFS_PATTERNS), Map.of(), before(command -> {
+                    List<String> arguments = command.arguments();
+                    if (arguments.contains("lfs") && arguments.contains("fetch")) {
+                        Files.writeString(repository.resolve("config"), "[lfs]\n\tfetchinclude = *.dat,*.mca\n",
+                                StandardOpenOption.APPEND);
+                        downloads.addAll(arguments.subList(arguments.indexOf("worldarchive-import") + 1, arguments.size()));
+                    }
+                }), executor);
+
+        try (GitPreparedImport preview = await(target.prepareImport(remote.toString()))) {
+            assertEquals(Set.of(GitImportInstallStatus.ADDED),
+                    Set.copyOf(await(target.installImport(preview, preview.candidates())).values()));
+        }
+
+        List<Integer> pointers = new ArrayList<>();
+        Set<String> named = new HashSet<>();
+        for (String revision : downloads) {
+            int count = 0;
+            for (String entry : git(repository, "ls-tree", "-r", "--full-tree", revision).lines().toList()) {
+                String blob = git(repository, "cat-file", "blob", entry.split("[ \\t]")[2]);
+                if (blob.startsWith("version https://git-lfs")) {
+                    assertTrue(named.add(blob), "named twice: " + blob);
+                    count++;
+                }
+            }
+            pointers.add(count);
+        }
+        assertEquals(List.of(2, 1, 1), pointers, "the newest backup in full, then the level.dat of each older one");
+        assertTrue(git(repository, "ls-tree", downloads.getFirst()).contains(
+                git(repository, "rev-parse", commit(target, worldId, newest) + ":level.dat").strip()));
+    }
+
+    @Test
+    void aGitLfsThatFetchesNothingForATreeStillImports() throws Exception {
+        Path remote = bareRepository("old-git-lfs.git");
+        WorldId worldId = WorldId.create();
+        WorldGitSnapshotStore source = store("source", GitDestinationConfig.DEFAULT_LFS_PATTERNS, Map.of(worldId, remote.toString()));
+        Path world = world("Old Git LFS");
+        backup(source, world, worldId, START);
+        write(world.resolve("level.dat"), bytes(4_096, 16));
+        BackupId newest = backup(source, world, worldId, START.plusSeconds(60));
+        String commit = commit(source, worldId, newest);
+        WorldGitSnapshotStore target = new WorldGitSnapshotStore(
+                settings("target", GitDestinationConfig.DEFAULT_LFS_PATTERNS), Map.of(),
+                on(List.of("lfs", "fetch"), (command, system) -> command.arguments().contains(commit)
+                        ? system.run(command)
+                        : new GitCommandResult(0, "", "", false, false)), executor);
+
+        try (GitPreparedImport preview = await(target.prepareImport(remote.toString()))) {
+            assertEquals(Set.of(GitImportInstallStatus.ADDED),
+                    Set.copyOf(await(target.installImport(preview, preview.candidates())).values()));
+        }
+    }
+
+    /** A bucket rots after the newest backup passed; the next one finds that and sets it aside, and the oldest needs it. */
+    @Test
+    void afterAFailureAnImportChecksAgainWhatItHadProven() throws Exception {
+        Path remote = bareRepository("rotting.git");
+        WorldId worldId = WorldId.create();
+        WorldGitSnapshotStore source = store("source", GitDestinationConfig.DEFAULT_LFS_PATTERNS, Map.of(worldId, remote.toString()));
+        Path world = world("Rotting");
+        Path region = world.resolve("region/r.1.0.mca");
+        write(region, twoBuckets(1));
+        BackupId oldest = backup(source, world, worldId, START);
+        write(region, twoBuckets(2));
+        BackupId middle = backup(source, world, worldId, START.plusSeconds(60));
+        write(region, twoBuckets(1));
+        BackupId newest = backup(source, world, worldId, START.plusSeconds(120));
+
+        AtomicInteger checks = new AtomicInteger();
+        Path bucket = lfsObject(store("target", GitDestinationConfig.DEFAULT_LFS_PATTERNS, Map.of())
+                .repositoryFor(worldId), bytesOfBucket(twoBuckets(1), 0));
+        WorldGitSnapshotStore target = new WorldGitSnapshotStore(
+                settings("target", GitDestinationConfig.DEFAULT_LFS_PATTERNS), Map.of(), before(command -> {
+                    if (command.arguments().contains("ls-tree") && checks.incrementAndGet() == 2) {
+                        flipOneByte(bucket);
+                    }
+                }), executor);
+
+        try (GitPreparedImport preview = await(target.prepareImport(remote.toString()))) {
+            assertEquals(Map.of(newest, GitImportInstallStatus.ADDED, middle, GitImportInstallStatus.FAILED,
+                            oldest, GitImportInstallStatus.FAILED),
+                    await(target.installImport(preview, preview.candidates())));
+        }
+    }
+
+    /** The first bucket is always the same; the seed changes only the second. */
+    private static byte[] twoBuckets(int seed) {
+        return new RegionFileBuilder(4)
+                .chunk(0, 2, 1, RegionFileBuilder.payload(900, 77)).timestamp(0, 1_700_000_000)
+                .chunk(8, 3, 1, RegionFileBuilder.payload(900, seed)).timestamp(8, 1_700_000_000 + seed)
+                .bytes();
+    }
+
+    private static byte[] bytesOfBucket(byte[] regionFile, int number) {
+        try (Arena arena = Arena.ofConfined()) {
+            ByteBuffer bucket = Region.parse(ByteBuffer.wrap(regionFile)).orElseThrow().encode(number, arena);
+            byte[] bytes = new byte[bucket.remaining()];
+            bucket.get(bytes);
+            return bytes;
+        }
+    }
+
     @Test
     void aRefUpdateThatFailsAfterItAppliedStillPublishesTheSnapshot() throws Exception {
         GitCommandRunner lostAnswer = onRefUpdate((command, system) -> {
@@ -418,13 +591,17 @@ class WorldGitSnapshotStoreTest {
     }
 
     /** The system runner, except for what it does with a ref transaction. */
-    private static GitCommandRunner onRefUpdate(RefUpdate refUpdate) {
+    private static GitCommandRunner onRefUpdate(Replacement replacement) {
+        return on(List.of("update-ref", "--stdin"), replacement);
+    }
+
+    private static GitCommandRunner on(List<String> words, Replacement replacement) {
         SystemGitCommandRunner system = new SystemGitCommandRunner();
         return new GitCommandRunner() {
             @Override
             public GitCommandResult run(GitCommand command) throws IOException, InterruptedException {
-                return command.arguments().contains("update-ref") && command.arguments().contains("--stdin")
-                        ? refUpdate.run(command, system)
+                return command.arguments().containsAll(words)
+                        ? replacement.run(command, system)
                         : system.run(command);
             }
 
@@ -436,8 +613,30 @@ class WorldGitSnapshotStoreTest {
         };
     }
 
-    private interface RefUpdate {
+    private interface Replacement {
         GitCommandResult run(GitCommand command, GitCommandRunner system) throws IOException, InterruptedException;
+    }
+
+    private interface Before {
+        void run(GitCommand command) throws IOException;
+    }
+
+    private static GitCommandRunner before(Before before) {
+        SystemGitCommandRunner system = new SystemGitCommandRunner();
+        return new GitCommandRunner() {
+            @Override
+            public GitCommandResult run(GitCommand command) throws IOException, InterruptedException {
+                before.run(command);
+                return system.run(command);
+            }
+
+            @Override
+            public GitCommandResult stream(GitCommand command, OutputReader reader)
+                    throws IOException, InterruptedException, GitStorageException {
+                before.run(command);
+                return system.stream(command, reader);
+            }
+        };
     }
 
     private void assertRestores(WorldGitSnapshotStore store, BackupCapture capture, Path world) throws Exception {
@@ -561,10 +760,6 @@ class WorldGitSnapshotStoreTest {
         byte[] value = new byte[length];
         new Random(seed).nextBytes(value);
         return value;
-    }
-
-    private static boolean isWindows() {
-        return System.getProperty("os.name").startsWith("Windows");
     }
 
     private static <T> T await(CompletionStage<T> stage) throws Exception {

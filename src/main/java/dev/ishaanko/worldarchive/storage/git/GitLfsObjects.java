@@ -6,6 +6,7 @@ import dev.ishaanko.worldarchive.support.ParallelWork;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.UncheckedIOException;
 import java.lang.foreign.Arena;
 import java.nio.ByteBuffer;
 import java.nio.channels.Channels;
@@ -24,19 +25,21 @@ import java.security.MessageDigest;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Stream;
 
 /**
  * The Git LFS objects of one repository. An object that turns out damaged is set aside at once: left in place, a download
  * would skip it and the next backup would reuse it.
  */
 final class GitLfsObjects {
-    /** A flush mostly waits for the disk, so more of them at once than processors still helps. */
-    static final int FLUSHES = 16;
+    /** A flush mostly waits for the disk, and one write of the disk's journal can serve all that wait for it. */
+    private static final int FLUSHES = 128;
     private static final int BUFFER_BYTES = 64 * 1_024;
     private final Path objects;
     private final Path temporary;
@@ -185,9 +188,12 @@ final class GitLfsObjects {
         }
     }
 
-    void flushPlaced() throws IOException, InterruptedException {
-        flushFolders(placed);
+    /** @return the objects whose names are safe now, also those that a backup placed before it failed */
+    Set<Path> flushPlaced() throws IOException, InterruptedException {
+        Set<Path> flushed = Set.copyOf(placed);
+        flushFolders(flushed);
         placed.clear();
+        return flushed;
     }
 
     /** Runs a download and flushes what it added, also when it failed part way, because Git LFS does not. */
@@ -249,6 +255,48 @@ final class GitLfsObjects {
         return sizes;
     }
 
+    /**
+     * Also removes the folders that are empty now or were left empty before. Almost every object has a folder of its own,
+     * so folders without one would soon be most of what a walk of the repository reads.
+     */
+    void deleteAllExcept(Set<String> kept) throws IOException {
+        try {
+            emptied(objects, 2, kept);
+        } catch (UncheckedIOException exception) {
+            throw exception.getCause();
+        }
+    }
+
+    private static boolean emptied(Path folder, int levels, Set<String> kept) throws IOException {
+        List<Path> entries;
+        try (Stream<Path> listed = Files.list(folder)) {
+            entries = listed.toList();
+        }
+        boolean empty = true;
+        for (Path entry : entries) {
+            String name = entry.getFileName().toString();
+            if (levels > 0 && Files.isDirectory(entry, LinkOption.NOFOLLOW_LINKS)) {
+                empty &= emptied(entry, levels - 1, kept) && deletedFolder(entry);
+            } else if (GitRepository.isSha256(name) && !kept.contains(name)
+                    && Files.isRegularFile(entry, LinkOption.NOFOLLOW_LINKS)) {
+                Files.deleteIfExists(entry);
+            } else {
+                empty = false;
+            }
+        }
+        return empty;
+    }
+
+    /** Windows can refuse while another program uses the folder; the next compaction tries again. */
+    private static boolean deletedFolder(Path folder) {
+        try {
+            Files.deleteIfExists(folder);
+            return true;
+        } catch (IOException inUse) {
+            return false;
+        }
+    }
+
     /** The next write to the repository empties the temporary folder. */
     private void setAside(Path object) throws IOException {
         Files.createDirectories(temporary);
@@ -296,6 +344,6 @@ final class GitLfsObjects {
     }
 
     private static GitStorageException missing(GitLfsPointer pointer) {
-        return new GitStorageException("A Git LFS object of this backup is missing or damaged: " + pointer.sha256());
+        return new GitDamagedObjectException(pointer);
     }
 }

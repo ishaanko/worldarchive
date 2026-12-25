@@ -22,6 +22,7 @@ import dev.ishaanko.worldarchive.storage.zip.ZipBackupArtifact;
 import dev.ishaanko.worldarchive.storage.zip.ZipBackupStore;
 import dev.ishaanko.worldarchive.storage.zip.ZipBackupStoreResolver;
 import dev.ishaanko.worldarchive.support.AsyncTasks;
+import dev.ishaanko.worldarchive.support.ParallelWork;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
@@ -34,6 +35,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -118,7 +121,7 @@ final class LocalBackupScan {
         return kept;
     }
 
-    private Set<WorldId> scanGit(Found found, boolean askRemotes) throws InterruptedException {
+    private Set<WorldId> scanGit(Found found, boolean askRemotes) throws Exception {
         if (!git.rootListable()) {
             found.incomplete();
         }
@@ -129,27 +132,38 @@ final class LocalBackupScan {
             found.unreadable("the Git folder " + git.repositoryRoot(), failure);
             return Set.of();
         }
+        Map<WorldId, CompletionStage<List<GitSnapshot>>> listings = new ConcurrentHashMap<>();
+        ParallelWork.<WorldId, Exception>forEach(worlds, ParallelWork.CPU_WORKERS, world -> {
+            CompletionStage<List<GitSnapshot>> listing = git.listSnapshots(Optional.of(world));
+            listings.put(world, listing);
+            // Waits without failing, so one unreadable repository does not stop the others. The loop below reports it.
+            AsyncTasks.await(listing.handle((_, _) -> null));
+        });
         for (WorldId world : worlds) {
-            List<GitSnapshot> snapshots;
+            List<GitSnapshot> unlisted;
             try {
-                snapshots = AsyncTasks.await(git.listSnapshots(Optional.of(world)));
+                unlisted = unlisted(found, AsyncTasks.await(listings.get(world)));
+                if (!unlisted.isEmpty()) {
+                    // A conversion or a deletion may have moved the refs while the scan was busy with other worlds.
+                    unlisted = unlisted(found, AsyncTasks.await(git.listSnapshots(Optional.of(world))));
+                }
             } catch (InterruptedException interrupted) {
                 throw interrupted;
             } catch (Exception failure) {
                 found.unreadable("the Git repository " + git.repositoryFor(world), failure);
                 continue;
             }
-            List<GitSnapshot> unlisted = new ArrayList<>();
-            for (GitSnapshot snapshot : snapshots) {
-                if (found.unlisted(snapshot.backupId(), DestinationType.GIT, snapshot.refName())) {
-                    unlisted.add(snapshot);
-                }
-            }
             if (!unlisted.isEmpty()) {
                 discoverGit(found, world, unlisted, askRemotes ? remoteCommits(world) : Map.of());
             }
         }
         return worlds;
+    }
+
+    private static List<GitSnapshot> unlisted(Found found, List<GitSnapshot> snapshots) {
+        return snapshots.stream()
+                .filter(snapshot -> found.unlisted(snapshot.backupId(), DestinationType.GIT, snapshot.refName()))
+                .toList();
     }
 
     private Map<BackupId, String> remoteCommits(WorldId world) throws InterruptedException {

@@ -15,6 +15,7 @@ import dev.ishaanko.worldarchive.model.SyncStatus;
 import dev.ishaanko.worldarchive.model.WorldId;
 import dev.ishaanko.worldarchive.storage.git.GitConversion;
 import dev.ishaanko.worldarchive.storage.git.GitDeletion;
+import dev.ishaanko.worldarchive.storage.git.GitGroupSync;
 import dev.ishaanko.worldarchive.storage.git.GitSnapshot;
 import dev.ishaanko.worldarchive.storage.git.GitVerification;
 import dev.ishaanko.worldarchive.storage.git.WorldGitSnapshotStore;
@@ -191,7 +192,7 @@ final class GitRecoveryDestination implements RecoveryDestination {
     }
 
     /** A copy that Sync cannot send comes back as skipped with the reason; its record must stay as it is. */
-    DestinationResult sync(BackupRecord record, DestinationResult copy) throws Exception {
+    DestinationResult sync(BackupRecord record, DestinationResult copy, RemoteSilence silence) throws Exception {
         requireArtifact(record, copy);
         WorldId worldId = record.manifest().worldId();
         BackupId backupId = record.manifest().backupId();
@@ -202,7 +203,31 @@ final class GitRecoveryDestination implements RecoveryDestination {
             // Never uploaded and not found here, for example on an unplugged drive: that stays a failed sync.
             return copy.syncStatus() == SyncStatus.SYNCED ? notSent(copy, NO_LOCAL_COPY) : copy;
         }
-        return RecoverySupport.awaitStopped(git.syncSnapshot(worldId, backupId));
+        if (silence.message().isPresent()) {
+            return DestinationResult.pendingSync(
+                    DestinationType.GIT, copy.artifactId().orElseThrow(), silence.message().get());
+        }
+        DestinationResult uploaded = RecoverySupport.awaitStopped(git.syncSnapshot(worldId, backupId));
+        silence.observe(uploaded);
+        return uploaded;
+    }
+
+    /** Uploads the backups that can go together; it leaves the others to {@link #sync}. */
+    GitGroupSync syncGroup(WorldId worldId, List<BackupRecord> records, RemoteSilence silence) throws Exception {
+        List<BackupId> sendable = records.stream()
+                .filter(record -> RecoverySupport.copy(record, DestinationType.GIT)
+                        .filter(copy -> copy.ownership() == ArtifactOwnership.MANAGED && namesArtifact(record, copy))
+                        .isPresent())
+                .map(record -> record.manifest().backupId())
+                .toList();
+        if (sendable.size() < 2 || !git.remoteConfigured(worldId) || silence.message().isPresent()) {
+            return new GitGroupSync(Set.of(), Optional.empty());
+        }
+        GitGroupSync uploaded = RecoverySupport.awaitStopped(git.syncSnapshots(worldId, sendable));
+        if (!uploaded.synced().isEmpty()) {
+            silence.answered();
+        }
+        return uploaded;
     }
 
     private static DestinationResult notSent(DestinationResult copy, String reason) {
@@ -222,9 +247,13 @@ final class GitRecoveryDestination implements RecoveryDestination {
         return copy.withState(DestinationStatus.SUCCESS, note, copy.syncStatus());
     }
 
-    private static void requireArtifact(BackupRecord record, DestinationResult copy) {
+    private static boolean namesArtifact(BackupRecord record, DestinationResult copy) {
         String expected = GitSnapshot.refName(record.manifest().worldId(), record.manifest().backupId());
-        if (!copy.artifactId().filter(expected::equals).isPresent()) {
+        return copy.artifactId().filter(expected::equals).isPresent();
+    }
+
+    private static void requireArtifact(BackupRecord record, DestinationResult copy) {
+        if (!namesArtifact(record, copy)) {
             throw new BackupRecoveryException("The backup list names another Git snapshot for this backup");
         }
     }

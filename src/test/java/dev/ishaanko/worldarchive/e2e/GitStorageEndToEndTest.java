@@ -13,6 +13,7 @@ import static dev.ishaanko.worldarchive.e2e.GitCli.remoteMain;
 import static dev.ishaanko.worldarchive.e2e.Engine.await;
 import static dev.ishaanko.worldarchive.e2e.TestWorld.assertSameFiles;
 import static dev.ishaanko.worldarchive.e2e.TestWorld.bytes;
+import static dev.ishaanko.worldarchive.e2e.TestWorld.deleteTree;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -50,7 +51,6 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -61,6 +61,7 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 /** Git storage through the real engine: odd world content, deletes, broken remotes, repairs and imports. */
@@ -429,7 +430,7 @@ class GitStorageEndToEndTest {
 
     @Test
     void aGameFolderReachedThroughALinkBacksUpAndRestores() throws Exception {
-        Assumptions.assumeFalse(System.getProperty("os.name").startsWith("Windows"), "links need extra rights on Windows");
+        Assumptions.assumeFalse(OS.WINDOWS.isCurrentOs(), "links need extra rights on Windows");
         Path linked = Files.createSymbolicLink(root.resolve("linked-game"), Files.createDirectories(root.resolve("real-game")));
         engine = start(linked, Engine.onlyDestination(DestinationType.GIT));
         TestWorld world = TestWorld.create(engine, "Linked");
@@ -557,14 +558,7 @@ class GitStorageEndToEndTest {
         Path pack = index.resolveSibling(name + ".pack");
         byte[] bytes = Files.readAllBytes(pack);
         Arrays.fill(bytes, offset, offset + length, (byte) 0xff);
+        assertTrue(pack.toFile().setWritable(true), "Windows replaces no read-only file");
         Files.move(Files.write(index.resolveSibling("damaged"), bytes), pack, StandardCopyOption.REPLACE_EXISTING);
-    }
-
-    private static void deleteTree(Path folder) throws IOException {
-        try (Stream<Path> paths = Files.walk(folder)) {
-            for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) {
-                Files.delete(path);
-            }
-        }
     }
 }

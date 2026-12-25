@@ -33,6 +33,7 @@ import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -110,11 +111,45 @@ class RegionBucketsEndToEndTest {
         assertEquals(firstObjects.size() + 1, secondObjects.size(), "only the changed chunk's bucket is new");
         assertEquals(secondObjects, lfsObjects(world), "a backup with no change writes no object");
 
+        Files.createDirectories(engine.git.repositoryFor(world.id()).resolve("lfs/objects/left/before"));
         assertEquals(BackupStatus.SUCCESS, engine.delete(first, ProgressListener.NO_OP).status());
         Set<String> kept = lfsObjects(world);
         assertEquals(referencedObjects(world, second.backupId()), kept);
         assertEquals(secondObjects.size() - 1, kept.size(), "the bucket only the deleted backup used is gone");
+        assertEquals(List.of(), emptyFolders(world), "each empty folder would slow down every later walk");
         assertRestoresChunks(files, restore(third.backupId(), "Edits restored"));
+    }
+
+    /** What can be gone of an object that the last backup stored. */
+    enum Loss {
+        OBJECT, ITS_FOLDER_TOO, LAST_BYTE
+    }
+
+    @ParameterizedTest
+    @EnumSource(Loss.class)
+    void aBackupStoresAReusedBucketAgainWhenItDisappearedOrShrankSinceTheLastOne(Loss loss) throws Exception {
+        engine = start(root, Engine.onlyDestination(DestinationType.GIT));
+        TestWorld world = regionWorld(engine.saves, "Lost");
+        BackupId first = engine.backupNow(world, BackupTrigger.MANUAL).backupId();
+        Set<String> stored = lfsObjects(world);
+        Path repository = engine.git.repositoryFor(world.id());
+        Path object = lfsObject(repository,
+                pointedObject(repository, GitSnapshot.refName(world.id(), first), "region/r.1.0.mca", "b00"));
+        byte[] content = Files.readAllBytes(object);
+        Files.delete(object);
+        if (loss == Loss.ITS_FOLDER_TOO) {
+            Files.delete(object.getParent());
+        } else if (loss == Loss.LAST_BYTE) {
+            Files.write(object, Arrays.copyOf(content, content.length - 1));
+        }
+        engine.clock.advance(Duration.ofMinutes(1));
+
+        BackupResult second = engine.backupNow(world, BackupTrigger.MANUAL);
+
+        assertEquals(BackupStatus.SUCCESS, second.status(), second.destinations().toString());
+        assertArrayEquals(content, Files.readAllBytes(object));
+        assertEquals(stored, lfsObjects(world));
+        assertRestoresChunks(world.files(), restore(second.backupId(), "Lost restored"));
     }
 
     @Test
@@ -222,6 +257,20 @@ class RegionBucketsEndToEndTest {
         try (Stream<Path> files = Files.walk(objects)) {
             return files.filter(Files::isRegularFile).map(file -> file.getFileName().toString()).collect(Collectors.toSet());
         }
+    }
+
+    private List<Path> emptyFolders(TestWorld world) throws IOException {
+        List<Path> empty = new ArrayList<>();
+        try (Stream<Path> files = Files.walk(engine.git.repositoryFor(world.id()).resolve("lfs").resolve("objects"))) {
+            for (Path folder : files.filter(Files::isDirectory).toList()) {
+                try (Stream<Path> entries = Files.list(folder)) {
+                    if (entries.findAny().isEmpty()) {
+                        empty.add(folder);
+                    }
+                }
+            }
+        }
+        return empty;
     }
 
     /** The SHA-256 of every LFS object the snapshot's pointers name. */
