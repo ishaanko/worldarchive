@@ -35,6 +35,9 @@
 
 ### Fixed
 
+- The **Cancel** button on the message that shows a world exit backup did nothing when it was
+  clicked. It now cancels the backup, also while a world that you open again waits for it and
+  while Minecraft closes.
 - A Git backup could be shown as synced although the remote had refused one of its large files, so
   it could not be restored from there. This happened with a damaged file on servers such as
   Forgejo. A backup is now marked as synced and listed on the remote only when every large file
