@@ -30,6 +30,10 @@ final class GitRecoveryDestination implements RecoveryDestination {
     private static final String DELETED_HERE_ONLY = "Deleted from this computer. This world has no Git remote in"
             + " its settings now, so the copy uploaded to its remote before was not deleted there.";
 
+    // Must also be true when the remote could not be listed first. The delete summary shows 160 characters.
+    private static final String FORMER_REMOTE = "This computer and the world's Git remote no longer have this backup."
+            + " If it was uploaded to another address before, that copy is still there.";
+
     private static final String KEPT_ON_REMOTE = "Only a copy on a Git remote is left, and this world has no"
             + " remote in its settings, so the backup was kept. Add the remote again in the world's settings,"
             + " then delete the backup again.";
@@ -109,24 +113,34 @@ final class GitRecoveryDestination implements RecoveryDestination {
             WorldId worldId,
             Set<BackupId> backupIds,
             Map<BackupId, DestinationResult> copies) {
+        boolean remote = git.remoteConfigured(worldId);
+        // A failed upload to a new address replaces the synced mark of the former one.
+        Set<BackupId> maybeUploaded = backupIds.stream()
+                .filter(backupId -> Set.of(SyncStatus.SYNCED, SyncStatus.PENDING, SyncStatus.FAILED)
+                        .contains(copies.get(backupId).syncStatus()))
+                .collect(Collectors.toSet());
+        Set<BackupId> onRemote;
         Map<BackupId, GitDeletion> deletions;
         try {
+            onRemote = remote && !maybeUploaded.isEmpty() ? listedOnRemote(worldId) : Set.of();
             deletions = RecoverySupport.awaitStopped(git.deleteSnapshots(worldId, backupIds));
         } catch (Exception failure) {
             String reason = SafeText.from(failure, "The Git delete failed", 1_024);
             return backupIds.stream().collect(Collectors.toMap(
                     backupId -> backupId, backupId -> DestinationResult.failed(DestinationType.GIT, reason)));
         }
-        boolean remote = git.remoteConfigured(worldId);
         Map<BackupId, DestinationResult> results = new LinkedHashMap<>();
         for (BackupId backupId : backupIds) {
             DestinationResult copy = copies.get(backupId);
             GitDeletion deletion = deletions.getOrDefault(backupId, new GitDeletion(
                     GitDeletion.Outcome.FAILED, "Git did not report on this backup; delete it again"));
             boolean synced = copy.syncStatus() == SyncStatus.SYNCED;
+            Optional<String> note = remote
+                    ? Optional.of(FORMER_REMOTE)
+                            .filter(_ -> maybeUploaded.contains(backupId) && !onRemote.contains(backupId))
+                    : Optional.of(DELETED_HERE_ONLY).filter(_ -> synced);
             results.put(backupId, switch (deletion.outcome()) {
-                case DELETED -> deleted(copy, !remote && synced ? Optional.of(DELETED_HERE_ONLY) : Optional.empty());
-                case NOT_FOUND -> deleted(copy, Optional.empty());
+                case DELETED, NOT_FOUND -> deleted(copy, note);
                 case REMOTE_NOT_CONFIGURED -> synced
                         ? DestinationResult.failed(DestinationType.GIT, KEPT_ON_REMOTE)
                         : deleted(copy, Optional.empty());
@@ -134,6 +148,18 @@ final class GitRecoveryDestination implements RecoveryDestination {
             });
         }
         return results;
+    }
+
+    // Without a list the delete still goes on: it reports an unreachable remote itself, and creates a repository that
+    // was removed by hand.
+    private Set<BackupId> listedOnRemote(WorldId worldId) throws InterruptedException {
+        try {
+            return RecoverySupport.awaitStopped(git.remoteSnapshotCommits(worldId)).keySet();
+        } catch (InterruptedException interrupted) {
+            throw interrupted;
+        } catch (Exception failure) {
+            return Set.of();
+        }
     }
 
     private DestinationResult deleteLocalOnly(WorldId worldId, BackupId backupId, DestinationResult copy) {
