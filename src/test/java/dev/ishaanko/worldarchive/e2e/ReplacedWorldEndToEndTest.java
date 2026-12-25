@@ -1,6 +1,7 @@
 package dev.ishaanko.worldarchive.e2e;
 
 import static dev.ishaanko.worldarchive.e2e.Engine.await;
+import static dev.ishaanko.worldarchive.e2e.TestWorld.deleteTree;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
@@ -20,10 +21,8 @@ import dev.ishaanko.worldarchive.settings.SettingsService;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
-import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -52,7 +51,7 @@ class ReplacedWorldEndToEndTest {
         try (Engine engine = new Engine(root, clock, saved, SourceCaptureObserver.NONE)) {
             settings.addConfigurationGuard(engine.graph::admitSettingsChange);
             BackupResult backup = engine.backupNow(deleted, BackupTrigger.MANUAL);
-            deleteFolder(deleted.path());
+            deleteTree(deleted.path());
             TestWorld created = TestWorld.create(engine, "New World");
             assertNotEquals(deleted.id(), created.id());
 
@@ -77,13 +76,5 @@ class ReplacedWorldEndToEndTest {
         var store = new WorldArchiveConfigStore(
                 root.resolve("config/worldarchive.json"), new DefaultDestinations(root.resolve("worldarchive")));
         return new SettingsService(store, root.resolve("saves"), new WorldIdentityStore(), Runnable::run, clock);
-    }
-
-    private static void deleteFolder(Path folder) throws Exception {
-        try (Stream<Path> files = Files.walk(folder)) {
-            for (Path file : files.sorted(Comparator.reverseOrder()).toList()) {
-                Files.delete(file);
-            }
-        }
     }
 }

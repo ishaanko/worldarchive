@@ -3,6 +3,7 @@ package dev.ishaanko.worldarchive.e2e;
 import static dev.ishaanko.worldarchive.e2e.Engine.await;
 import static dev.ishaanko.worldarchive.e2e.TestWorld.assertSameFiles;
 import static dev.ishaanko.worldarchive.e2e.TestWorld.bytes;
+import static dev.ishaanko.worldarchive.e2e.TestWorld.deleteTree;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -40,6 +41,7 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -248,7 +250,7 @@ class BackupRestoreEndToEndTest {
 
     @Test
     void aSavesFolderReachedThroughALinkReceivesTheRestoredWorldWhereItReallyIs() throws Exception {
-        Assumptions.assumeFalse(System.getProperty("os.name").startsWith("Windows"), "links need extra rights on Windows");
+        Assumptions.assumeFalse(OS.WINDOWS.isCurrentOs(), "links need extra rights on Windows");
         Path realSaves = Files.createDirectories(root.resolve("shared-saves"));
         Files.createSymbolicLink(root.resolve("saves"), realSaves);
         engine = start(Engine.onlyDestination(DestinationType.ZIP));
@@ -283,14 +285,6 @@ class BackupRestoreEndToEndTest {
     private List<String> savesFolders() throws IOException {
         try (Stream<Path> folders = Files.list(engine.saves)) {
             return folders.map(folder -> folder.getFileName().toString()).sorted().toList();
-        }
-    }
-
-    private static void deleteTree(Path folder) throws IOException {
-        try (Stream<Path> paths = Files.walk(folder)) {
-            for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) {
-                Files.delete(path);
-            }
         }
     }
 
