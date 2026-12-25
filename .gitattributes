@@ -5,3 +5,5 @@
 gradlew text eol=lf
 *.sh text eol=lf
 *.zip binary
+# Windows checks out text with CRLF, but the golden files must keep the bytes that WorldArchive wrote.
+*.sha256 -text

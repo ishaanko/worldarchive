@@ -54,6 +54,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 /** Git storage behavior that the end-to-end suite cannot reach through the engine. */
@@ -136,7 +137,7 @@ class WorldGitSnapshotStoreTest {
 
     @Test
     void aLinkInTheCaptureFolderNeverBecomesPartOfASnapshot() throws Exception {
-        Assumptions.assumeFalse(isWindows(), "creating a symbolic link needs extra rights on Windows");
+        Assumptions.assumeFalse(OS.WINDOWS.isCurrentOs(), "creating a symbolic link needs extra rights on Windows");
         Path world = world("Linked");
         WorldId worldId = WorldId.create();
         BackupCapture capture = capture(world, worldId, START);
@@ -317,7 +318,7 @@ class WorldGitSnapshotStoreTest {
     /** A player's global Git configuration that signs every push, which most hosts refuse, never reaches WorldArchive. */
     @Test
     void aGlobalConfigurationThatSignsPushesNeverFailsAnUploadOrADelete() throws Exception {
-        Assumptions.assumeFalse(isWindows(), "the Git that reads the global configuration is a shell script");
+        Assumptions.assumeFalse(OS.WINDOWS.isCurrentOs(), "the Git that reads the global configuration is a shell script");
         Path global = Files.writeString(temporaryDirectory.resolve("global.gitconfig"),
                 "[push]\n    gpgSign = true\n[gpg]\n    program = false\n");
         Path git = Files.writeString(temporaryDirectory.resolve("git-with-global-config"),
@@ -759,10 +760,6 @@ class WorldGitSnapshotStoreTest {
         byte[] value = new byte[length];
         new Random(seed).nextBytes(value);
         return value;
-    }
-
-    private static boolean isWindows() {
-        return System.getProperty("os.name").startsWith("Windows");
     }
 
     private static <T> T await(CompletionStage<T> stage) throws Exception {

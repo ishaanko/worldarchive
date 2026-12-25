@@ -235,7 +235,9 @@ class GitConversionEndToEndTest {
         BackupId unreadable = newBackup(world, 600);
         Path repository = engine.git.repositoryFor(world.id());
         String tree = git(repository, "rev-parse", GitSnapshot.refName(world.id(), unreadable) + "^{tree}").strip();
-        Files.delete(repository.resolve("objects").resolve(tree.substring(0, 2)).resolve(tree.substring(2)));
+        Path object = repository.resolve("objects").resolve(tree.substring(0, 2)).resolve(tree.substring(2));
+        assertTrue(object.toFile().setWritable(true), "Windows deletes no read-only file");
+        Files.delete(object);
 
         assertThrows(ExecutionException.class, () -> await(engine.git.oldFormatSnapshotCount(world.id())));
     }

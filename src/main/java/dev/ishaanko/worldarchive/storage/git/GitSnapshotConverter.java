@@ -6,15 +6,11 @@ import dev.ishaanko.worldarchive.model.OperationPhase;
 import dev.ishaanko.worldarchive.model.OperationProgress;
 import dev.ishaanko.worldarchive.model.ProgressListener;
 import dev.ishaanko.worldarchive.model.SafeText;
+import dev.ishaanko.worldarchive.support.FileSystemSafety;
 import dev.ishaanko.worldarchive.support.Observers;
 import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.nio.channels.ClosedByInterruptException;
 import java.lang.foreign.Arena;
-import java.nio.file.Files;
-import java.nio.file.LinkOption;
-import java.nio.file.Path;
-import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -24,7 +20,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -42,7 +37,7 @@ final class GitSnapshotConverter {
     }
 
     GitConversion convert(ProgressListener listener) throws IOException, InterruptedException, GitStorageException {
-        long before = repositoryBytes();
+        long before = FileSystemSafety.treeBytes(repository.directory());
         List<GitSnapshot> snapshots = world.snapshots().stream()
                 .sorted(Comparator.comparing(GitSnapshot::committedAt).thenComparing(snapshot -> snapshot.refName()))
                 .toList();
@@ -231,27 +226,11 @@ final class GitSnapshotConverter {
     // The snapshots have moved by now, so failing here would hide from the backup list which ones.
     private long bytesFreedSince(long before) {
         try {
-            return Math.max(0, before - repositoryBytes());
-        } catch (IOException | UncheckedIOException failure) {
+            return Math.max(0, before - FileSystemSafety.treeBytes(repository.directory()));
+        } catch (IOException failure) {
             LOGGER.warn("The space that converting backups of world {} freed could not be measured: {}",
                     world.worldId(), SafeText.from(failure, "the Git folder cannot be read", 512));
             return 0;
-        }
-    }
-
-    private long repositoryBytes() throws IOException {
-        Path folder = repository.directory();
-        if (!Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) {
-            return 0;
-        }
-        try (Stream<Path> files = Files.walk(folder)) {
-            long total = 0;
-            for (Path file : files.toList()) {
-                BasicFileAttributes attributes = Files.readAttributes(file, BasicFileAttributes.class,
-                        LinkOption.NOFOLLOW_LINKS);
-                total += attributes.isRegularFile() ? attributes.size() : 0;
-            }
-            return total;
         }
     }
 }

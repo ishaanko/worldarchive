@@ -9,6 +9,7 @@ import static dev.ishaanko.worldarchive.e2e.GitCli.remoteMain;
 
 import static dev.ishaanko.worldarchive.e2e.Engine.await;
 import static dev.ishaanko.worldarchive.e2e.TestWorld.bytes;
+import static dev.ishaanko.worldarchive.e2e.TestWorld.deleteTree;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -42,6 +43,7 @@ import dev.ishaanko.worldarchive.ui.model.BackupRow;
 import dev.ishaanko.worldarchive.ui.model.BackupText;
 import dev.ishaanko.worldarchive.ui.model.DeleteBatchSummary;
 import dev.ishaanko.worldarchive.ui.model.SyncBatch;
+import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -49,7 +51,6 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -498,10 +499,12 @@ class RemoteUploadEndToEndTest {
         assertEquals(Set.copyOf(made), remoteBranches(remote).keySet());
     }
 
+    /** Git runs the command in a shell, which on Windows drops backslashes. */
     private void uploadPack(TestWorld world, String script) throws Exception {
         Path command = Files.writeString(root.resolve("scripted-upload-pack"), "#!/bin/sh\n" + script + "\n");
         assertTrue(command.toFile().setExecutable(true));
-        git(engine.git.repositoryFor(world.id()), "config", "remote.origin.uploadpack", command.toString());
+        git(engine.git.repositoryFor(world.id()), "config", "remote.origin.uploadpack",
+                command.toString().replace('\\', '/'));
     }
 
     /** Sync through the real recovery service, with a time limit of seconds. */
@@ -573,11 +576,7 @@ class RemoteUploadEndToEndTest {
         engine = start(remoteConfig(world, remote, RemoteUpload.EVERY_BACKUP));
         BackupResult uploaded = backup(world, 1);
         assertEquals(SyncStatus.SYNCED, listed(uploaded.backupId()).syncStatus());
-        try (Stream<Path> files = Files.walk(remote)) {
-            for (Path file : files.sorted(Comparator.reverseOrder()).toList()) {
-                Files.delete(file);
-            }
-        }
+        deleteTree(remote);
         bareRepository(root.resolve("replaced.git"));
 
         BackupResult synced = await(engine.recovery.syncBackup(uploaded.backupId(), ProgressListener.NO_OP));
@@ -767,14 +766,11 @@ class RemoteUploadEndToEndTest {
     /** Every listing shows main at one commit, and main is at the other one as soon as the listing ends. */
     private void changeMainAfterEachListing(TestWorld world, Path remote, String listed, String after)
             throws Exception {
-        Path uploadPack = Files.writeString(root.resolve("racing-upload-pack"), """
-                #!/bin/sh
+        uploadPack(world, """
                 git --git-dir='%1$s' update-ref refs/heads/main %2$s
                 git-upload-pack "$@"
                 git --git-dir='%1$s' update-ref refs/heads/main %3$s
                 """.formatted(remote, listed, after));
-        assertTrue(uploadPack.toFile().setExecutable(true));
-        git(engine.git.repositoryFor(world.id()), "config", "remote.origin.uploadpack", uploadPack.toString());
     }
 
     private static String commitToMain(Path remote, String message) throws Exception {
@@ -866,7 +862,8 @@ class RemoteUploadEndToEndTest {
         BackupResult refused = engine.backupNow(world, BackupTrigger.MANUAL);
 
         assertEquals(DestinationStatus.PENDING_SYNC, gitCopy(refused).status());
-        assertTrue(gitCopy(refused).message().orElseThrow().contains(blocked.getFileName() + "/"), gitCopy(refused).toString());
+        assertTrue(gitCopy(refused).message().orElseThrow().contains(blocked.getFileName() + File.separator),
+                gitCopy(refused).toString());
         assertEquals("", git(remote, "for-each-ref"));
 
         Files.delete(blocked);
