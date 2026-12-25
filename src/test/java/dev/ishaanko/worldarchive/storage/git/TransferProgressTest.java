@@ -11,10 +11,13 @@ class TransferProgressTest {
     private static final int LIMIT = 300;
     private static final int OBJECT = 262_144;
 
-    /** The buffers take each object for 60 seconds, and 30 seconds later Git LFS gives it up and tries the next. */
+    /**
+     * The buffers take each object for 60 seconds, and 30 seconds later Git LFS gives it up and tries the next. The
+     * object that arrived before shows in the count only later.
+     */
     @Test
     void anObjectThatOnlyFillsTheBuffersOfADeadConnectionDoesNotExtendTheWait() {
-        int silence = longestWait(1_200, second -> {
+        int silence = longestWait(500, second -> {
             String start = "upload " + (second / 90 + 1) + "/40 ";
             String object = "/" + OBJECT + " region/r." + second / 90 + ".0.mca\n";
             int step = second % 90;
@@ -23,6 +26,19 @@ class TransferProgressTest {
             }
             return step > 60 ? "" : start + (OBJECT - 60 + step) + object;
         }, second -> second < 250 ? "0/40" : "1/40");
+
+        assertTrue(silence >= LIMIT, "waited only " + silence + " s without progress");
+    }
+
+    /** Every object goes over the line, which takes 100 seconds, but none is ever confirmed. */
+    @Test
+    void aServerThatTakesEverythingAndConfirmsNothingIsGivenUp() {
+        int silence = longestWait(1_200, second -> {
+            int step = second % 130;
+            String object = "/" + OBJECT + " region/r." + second / 130 + ".0.mca\n";
+            return step > 100 && step < 129 ? "" : "upload " + (second / 130 + 1) + "/40 "
+                    + (step == 129 ? 0 : OBJECT - 100 + step) + object;
+        }, _ -> "0/40");
 
         assertTrue(silence >= LIMIT, "waited only " + silence + " s without progress");
     }
