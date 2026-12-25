@@ -25,6 +25,9 @@ cleanup.
 - Java 25
 - Mod Menu (optional)
 - Git 2.29 or newer and Git LFS on `PATH`, for Git backups only
+- Git LFS 3.8.0 or newer if your Git server has the "pure SSH" protocol for Git
+  LFS turned on, as some self-hosted GitLab and Gitea servers do. With an older
+  version, each import from such a server adds only one more backup
 
 Without Git or Git LFS, the Git destination turns off and ZIP backups still
 work.
