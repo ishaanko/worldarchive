@@ -218,7 +218,8 @@ final class BackupOperationScreen<T> extends ColumnScreen {
             lines.add(Component.translatable("screen.worldarchive.operation.convert_unchanged", summary.unchanged()));
         }
         if (summary.converted() > 0) {
-            lines.add(Component.translatable("screen.worldarchive.operation.convert_freed", summary.freed()));
+            summary.freed().ifPresent(freed -> lines.add(
+                    Component.translatable("screen.worldarchive.operation.convert_freed", freed)));
             lines.add(Component.translatable("screen.worldarchive.operation.convert_sync"));
         }
         summary.shown().forEach(failure -> lines.add(

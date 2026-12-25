@@ -18,6 +18,7 @@ import dev.ishaanko.worldarchive.support.FileSystemSafety;
 import dev.ishaanko.worldarchive.support.Observers;
 import dev.ishaanko.worldarchive.support.PortablePath;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.channels.ClosedByInterruptException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -31,6 +32,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -415,7 +417,7 @@ final class GitWorldRepository {
     void compactQuietly() {
         try {
             compact();
-        } catch (IOException | GitStorageException exception) {
+        } catch (IOException | UncheckedIOException | GitStorageException exception) {
             LOGGER.warn("Git could not free the space of old backups of world {}: {}",
                     worldId, SafeText.from(exception, "", 512));
         } catch (InterruptedException exception) {
@@ -425,7 +427,7 @@ final class GitWorldRepository {
 
     GitConversion convert(ProgressListener listener) throws IOException, InterruptedException, GitStorageException {
         if (!repository.exists()) {
-            return new GitConversion(List.of(), 0, List.of(), 0, false);
+            return new GitConversion(List.of(), 0, List.of(), OptionalLong.empty(), false);
         }
         return locked(() -> {
             repository.prepare();

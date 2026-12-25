@@ -5,12 +5,13 @@ import dev.ishaanko.worldarchive.model.SafeText;
 import dev.ishaanko.worldarchive.storage.git.GitConversion;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Optional;
 
 public record GitConversionSummary(
         BackupStatus status,
         int converted,
         int unchanged,
-        String freed,
+        Optional<String> freed,
         List<Failure> shown,
         int more) {
     public static final int MAXIMUM_SHOWN = 3;
@@ -31,7 +32,10 @@ public record GitConversionSummary(
                 .map(failure -> new Failure(BackupText.dateTime(failure.createdAt()),
                         SafeText.clean(failure.reason(), MAXIMUM_REASON_LENGTH)))
                 .toList();
+        Optional<String> freed = conversion.bytesFreed().isPresent()
+                ? Optional.of(BackupText.bytes(conversion.bytesFreed().getAsLong()))
+                : Optional.empty();
         return new GitConversionSummary(status, converted, conversion.unchanged(),
-                BackupText.bytes(conversion.bytesFreed()), shown, failed - shown.size());
+                freed, shown, failed - shown.size());
     }
 }

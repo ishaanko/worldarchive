@@ -53,15 +53,7 @@ final class GitSnapshotWriter {
     Written write(BackupCapture capture, List<String> lfsPatterns, Map<String, GitRegionFile> previous)
             throws IOException, InterruptedException, GitStorageException {
         Set<String> lfsPaths = lfsPaths(capture);
-        Map<String, GitRegionFile> regions = bucketed(capture.inventory().files().stream()
-                .filter(file -> lfsPaths.contains(file.path()) && Region.isRegionFile(file.path()))
-                .toList(), file -> captured(capture, file), previous);
-        List<WorldInventory.Entry> whole = capture.inventory().files().stream()
-                .filter(file -> lfsPaths.contains(file.path()) && !regions.containsKey(file.path()))
-                .toList();
-        ParallelWork.forEach(whole, WHOLE_FILES_AT_ONCE,
-                file -> lfs.store(captured(capture, file), file.path(), new GitLfsPointer(file.sha256(), file.size())));
-        lfs.flushPlaced();
+        Map<String, GitRegionFile> regions = lfs.placing(() -> storeLfsFiles(capture, lfsPaths, previous));
         GitSnapshotManifest manifest = GitSnapshotManifest.create(regions.isEmpty()
                 ? GitSnapshotManifest.WHOLE_FILES_VERSION
                 : GitSnapshotManifest.REGION_BUCKETS_VERSION, capture.manifest(), lfsPatterns);
@@ -82,6 +74,20 @@ final class GitSnapshotWriter {
         });
     }
 
+    /** @return the region files that parse; each other file is one object */
+    private Map<String, GitRegionFile> storeLfsFiles(BackupCapture capture, Set<String> lfsPaths,
+            Map<String, GitRegionFile> previous) throws IOException, InterruptedException, GitStorageException {
+        Map<String, GitRegionFile> regions = bucketed(capture.inventory().files().stream()
+                .filter(file -> lfsPaths.contains(file.path()) && Region.isRegionFile(file.path()))
+                .toList(), file -> captured(capture, file), previous);
+        List<WorldInventory.Entry> whole = capture.inventory().files().stream()
+                .filter(file -> lfsPaths.contains(file.path()) && !regions.containsKey(file.path()))
+                .toList();
+        ParallelWork.forEach(whole, WHOLE_FILES_AT_ONCE,
+                file -> lfs.store(captured(capture, file), file.path(), new GitLfsPointer(file.sha256(), file.size())));
+        return regions;
+    }
+
     /**
      * Writes the bucket format of an older snapshot: the same tree with each region file that parses replaced.
      *
@@ -89,13 +95,14 @@ final class GitSnapshotWriter {
      */
     Optional<Written> convert(String oldCommit, GitSnapshotManifest old, Map<String, GitLfsPointer> regionFiles,
             Map<String, GitRegionFile> previous) throws IOException, InterruptedException, GitStorageException {
-        Map<String, GitRegionFile> regions = bucketed(regionFiles.entrySet().stream()
+        List<WorldInventory.Entry> files = regionFiles.entrySet().stream()
                 .map(file -> new WorldInventory.Entry(file.getKey(), file.getValue().size(), file.getValue().sha256()))
-                .toList(), file -> lfs.path(file.sha256()), previous);
+                .toList();
+        Map<String, GitRegionFile> regions =
+                lfs.placing(() -> bucketed(files, file -> lfs.path(file.sha256()), previous));
         if (regions.isEmpty()) {
             return Optional.empty();
         }
-        lfs.flushPlaced();
         GitSnapshotManifest manifest = GitSnapshotManifest.create(
                 GitSnapshotManifest.REGION_BUCKETS_VERSION, old.manifest(), old.lfsPatterns());
         String tree = GitRepository.objectId(repository.git("rev-parse", "--verify", oldCommit + "^{tree}"));
