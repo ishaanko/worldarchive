@@ -475,7 +475,7 @@ class RemoteUploadEndToEndTest {
         for (BackupId backupId : List.of(storedHere, failedToMove, remoteOnly)) {
             BackupRow row = BackupRow.from(engine.catalog.find(backupId).orElseThrow());
             BackupResult deleted = engine.delete(backupId, ProgressListener.NO_OP);
-            String shown = String.join("\n", DeleteBatchSummary.from(List.of(deleted), List.of(row)).details());
+            String shown = DeleteBatchSummary.from(List.of(deleted), List.of(row)).shown().getLast().reason();
             assertTrue(shown.endsWith("that copy is still there."), shown);
         }
         BackupResult everywhere = engine.delete(onCurrent, ProgressListener.NO_OP);
