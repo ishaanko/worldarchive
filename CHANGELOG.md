@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- With Git backups of many worlds, the backup list is brought up to date sooner after the game
+  starts, because several worlds are read at once.
+
 ## 0.6.0 (2026-12-21)
 
 ### Changed
