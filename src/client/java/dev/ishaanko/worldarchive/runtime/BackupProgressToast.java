@@ -12,6 +12,7 @@ import net.minecraft.client.gui.components.toasts.Toast;
 import net.minecraft.client.gui.components.toasts.ToastManager;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.FormattedCharSequence;
+import net.minecraft.util.Mth;
 
 final class BackupProgressToast implements Toast {
     private static final Component TITLE =
@@ -24,10 +25,16 @@ final class BackupProgressToast implements Toast {
             Component.translatable("screen.worldarchive.backup_toast.cancelling");
 
     private static final int WIDTH = 200;
-    private static final int HEIGHT = 40;
     private static final int TEXT_X = 8;
-    private static final int MAX_ROWS = 2;
-    private static final long FINISHED_VISIBLE_MS = 6_000;
+    private static final int TEXT_TOP = 19;
+    private static final int LINE_HEIGHT = 10;
+    private static final int MIN_ROWS = 2;
+    // With more rows a toast needs more than the five slots there are, and would never be shown.
+    private static final int MAX_ROWS = 13;
+    private static final int BAR_SPACE = 8;
+    private static final int BOTTOM_MARGIN = 3;
+    private static final long FINISHED_VISIBLE_MS = 3_000;
+    private static final long FINISHED_VISIBLE_MS_PER_ROW = 1_500;
     private static final int BACKGROUND = 0xF0161616;
     private static final int BORDER = 0xFFA0A0A0;
     private static final int TITLE_COLOR = 0xFFFFFFFF;
@@ -81,13 +88,20 @@ final class BackupProgressToast implements Toast {
                 : new State(message, RUNNING_COLOR, progress.fraction(), current.phase()));
     }
 
-    void finish(Component message, Notice.Severity severity) {
+    /** The toast manager never gives a visible toast more slots, so one that needs more goes away: false. */
+    boolean finish(Component message, Notice.Severity severity) {
         int color = switch (severity) {
             case SUCCESS -> SUCCESS_COLOR;
             case WARNING -> WARNING_COLOR;
             case ERROR -> ERROR_COLOR;
         };
-        state.set(new State(message, color, OptionalDouble.of(1), Phase.FINISHED));
+        State finished = new State(message, color, OptionalDouble.of(1), Phase.FINISHED);
+        if (slots(finished) > slots(state.get())) {
+            visibility = Toast.Visibility.HIDE;
+            return false;
+        }
+        state.set(finished);
+        return true;
     }
 
     boolean mouseClicked(double mouseX, double mouseY) {
@@ -115,7 +129,8 @@ final class BackupProgressToast implements Toast {
 
     @Override
     public float yPos(int firstSlotIndex) {
-        top = Toast.super.yPos(firstSlotIndex);
+        // The default multiplies by the height, which puts a tall toast below its slots.
+        top = firstSlotIndex * SLOT_HEIGHT;
         return top;
     }
 
@@ -130,7 +145,8 @@ final class BackupProgressToast implements Toast {
             return;
         }
         if (hideAtVisibleMs == Long.MAX_VALUE) {
-            hideAtVisibleMs = visibleTimeMs + FINISHED_VISIBLE_MS;
+            hideAtVisibleMs = visibleTimeMs + FINISHED_VISIBLE_MS
+                    + FINISHED_VISIBLE_MS_PER_ROW * rows(state.get());
         }
         if (visibleTimeMs >= hideAtVisibleMs) {
             visibility = Toast.Visibility.HIDE;
@@ -143,19 +159,20 @@ final class BackupProgressToast implements Toast {
             Font ignored,
             long visibleTimeMs) {
         State current = state.get();
-        graphics.fill(0, 0, WIDTH, HEIGHT, BACKGROUND);
-        graphics.outline(0, 0, WIDTH, HEIGHT, BORDER);
+        int height = height(current);
+        graphics.fill(0, 0, WIDTH, height, BACKGROUND);
+        graphics.outline(0, 0, WIDTH, height, BORDER);
         graphics.text(font, TITLE, TEXT_X, 7, TITLE_COLOR, false);
         if (current.phase() == Phase.CANCELLABLE) {
             renderButton(graphics);
         }
-        int y = 19;
+        int y = TEXT_TOP;
         for (FormattedCharSequence line : linesFor(current.message())) {
             graphics.text(font, line, TEXT_X, y, current.color(), false);
-            y += 10;
+            y += LINE_HEIGHT;
         }
         if (current.phase() != Phase.FINISHED) {
-            renderBar(graphics, current.fraction(), visibleTimeMs);
+            renderBar(graphics, height - BAR_SPACE + 1, current.fraction(), visibleTimeMs);
         }
     }
 
@@ -195,9 +212,9 @@ final class BackupProgressToast implements Toast {
 
     private void renderBar(
             GuiGraphicsExtractor graphics,
+            int barY,
             OptionalDouble fraction,
             long visibleTimeMs) {
-        int barY = HEIGHT - 7;
         int barWidth = WIDTH - TEXT_X * 2;
         graphics.fill(TEXT_X, barY, TEXT_X + barWidth, barY + 3, BAR_BACKGROUND);
         if (fraction.isPresent()) {
@@ -221,7 +238,20 @@ final class BackupProgressToast implements Toast {
 
     @Override
     public int height() {
-        return HEIGHT;
+        return height(state.get());
+    }
+
+    private int height(State current) {
+        return TEXT_TOP + rows(current) * LINE_HEIGHT
+                + (current.phase() == Phase.FINISHED ? BOTTOM_MARGIN : BAR_SPACE);
+    }
+
+    private int rows(State current) {
+        return Math.max(MIN_ROWS, linesFor(current.message()).size());
+    }
+
+    private int slots(State current) {
+        return Mth.positiveCeilDiv(height(current), SLOT_HEIGHT);
     }
 
     private List<FormattedCharSequence> linesFor(Component message) {

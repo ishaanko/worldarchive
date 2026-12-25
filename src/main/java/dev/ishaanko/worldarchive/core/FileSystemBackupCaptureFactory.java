@@ -138,8 +138,8 @@ public final class FileSystemBackupCaptureFactory {
 
         private void requireWorldStillClosed() throws IOException {
             if (worldOpenedAgain) {
-                throw new IOException("The world was opened again while WorldArchive still copied it, so no backup was"
-                        + " made. Try the backup again.");
+                throw new IOException(
+                        "The world was opened again while WorldArchive still copied it. Try the backup again.");
             }
         }
 

@@ -2,6 +2,7 @@ package dev.ishaanko.worldarchive.ui;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -24,9 +25,7 @@ class LangKeysTest {
 
     @Test
     void everyKeyTheCodeNamesHasEnglishText() throws IOException {
-        Set<String> english = matches(
-                KEY_IN_LANG_FILE,
-                Files.readString(Path.of("src/main/resources/assets/worldarchive/lang/en_us.json")));
+        Set<String> english = english();
         Set<String> named = new TreeSet<>();
         for (Path root : Set.of(Path.of("src/main/java"), Path.of("src/client/java"))) {
             try (Stream<Path> files = Files.walk(root)) {
@@ -38,6 +37,17 @@ class LangKeysTest {
         assertFalse(named.isEmpty());
         named.removeAll(english);
         assertEquals(Set.of(), named);
+    }
+
+    /** WorldArchive 0.6.0 keeps this key in last-background-warning.txt for the next start, which can be an update. */
+    @Test
+    void aNoticeKeptByAnOlderVersionHasEnglishText() throws IOException {
+        assertTrue(english().contains("screen.worldarchive.notice.exit_failed"));
+    }
+
+    private static Set<String> english() throws IOException {
+        Path file = Path.of("src/main/resources/assets/worldarchive/lang/en_us.json");
+        return matches(KEY_IN_LANG_FILE, Files.readString(file));
     }
 
     private static Set<String> matches(Pattern pattern, String text) {
