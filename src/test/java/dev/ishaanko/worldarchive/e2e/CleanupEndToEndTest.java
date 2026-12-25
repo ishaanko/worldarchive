@@ -5,6 +5,7 @@ import static dev.ishaanko.worldarchive.e2e.TestWorld.assertSameFiles;
 import static dev.ishaanko.worldarchive.e2e.TestWorld.bytes;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -27,9 +28,14 @@ import dev.ishaanko.worldarchive.storage.management.StorageForecast;
 import dev.ishaanko.worldarchive.storage.management.StorageOverview;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.AclEntry;
+import java.nio.file.attribute.AclEntryPermission;
+import java.nio.file.attribute.AclEntryType;
+import java.nio.file.attribute.AclFileAttributeView;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
@@ -378,6 +384,43 @@ class CleanupEndToEndTest {
             opened.set(true);
             deletes.get(30, TimeUnit.SECONDS);
         }
+    }
+
+    @Test
+    void aGitFolderThatCannotBeReadFailsTheStorageScreenInsteadOfLookingSmaller() throws Exception {
+        TestWorld world = TestWorld.create(root.resolve("saves"), "Locked");
+        engine = start(withLimit(world, StoragePolicy.MAXIMUM_BUDGET_BYTES));
+        engine.backupNow(world, BackupTrigger.MANUAL);
+        long bytes = await(engine.cleanup.overview(world.id())).gitBytes();
+        Path objects = engine.git.repositoryFor(world.id()).resolve("lfs/objects");
+
+        try (AutoCloseable _ = unreadable(objects)) {
+            Assumptions.assumeFalse(Files.isReadable(objects), "this user can read every folder");
+            ExecutionException failure = assertThrows(ExecutionException.class,
+                    () -> await(engine.cleanup.overview(world.id())));
+            assertInstanceOf(AccessDeniedException.class, failure.getCause());
+        }
+
+        assertEquals(bytes, await(engine.cleanup.overview(world.id())).gitBytes());
+    }
+
+    /** Close it to make the folder readable again. */
+    private static AutoCloseable unreadable(Path folder) throws IOException {
+        AclFileAttributeView windows = Files.getFileAttributeView(folder, AclFileAttributeView.class);
+        if (windows == null) {
+            Set<PosixFilePermission> before = Files.getPosixFilePermissions(folder);
+            Files.setPosixFilePermissions(folder, Set.of());
+            return () -> Files.setPosixFilePermissions(folder, before);
+        }
+        List<AclEntry> before = windows.getAcl();
+        List<AclEntry> denied = new ArrayList<>(before);
+        denied.addFirst(AclEntry.newBuilder()
+                .setType(AclEntryType.DENY)
+                .setPrincipal(windows.getOwner())
+                .setPermissions(AclEntryPermission.LIST_DIRECTORY)
+                .build());
+        windows.setAcl(denied);
+        return () -> windows.setAcl(before);
     }
 
     private static void removeNewFolders(Path objects) {
