@@ -12,7 +12,6 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import dev.ishaanko.worldarchive.config.StoragePolicy;
 import dev.ishaanko.worldarchive.config.WorldArchiveConfig;
-import dev.ishaanko.worldarchive.config.WorldConfig;
 import dev.ishaanko.worldarchive.core.SourceCaptureObserver;
 import dev.ishaanko.worldarchive.importing.ImportSummary;
 import dev.ishaanko.worldarchive.model.BackupId;
@@ -23,20 +22,24 @@ import dev.ishaanko.worldarchive.model.DestinationResult;
 import dev.ishaanko.worldarchive.model.DestinationType;
 import dev.ishaanko.worldarchive.model.ProgressListener;
 import dev.ishaanko.worldarchive.model.SyncStatus;
-import java.io.OutputStream;
-import java.nio.file.FileSystems;
+import dev.ishaanko.worldarchive.model.VerificationStatus;
+import dev.ishaanko.worldarchive.model.WorldId;
+import dev.ishaanko.worldarchive.support.LockedFile;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
-import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.FileTime;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
@@ -81,7 +84,7 @@ class RebuildEndToEndTest {
     }
 
     @Test
-    void aBackupListDamagedInOneRecordKeepsTheOthersAndTheSyncState() throws Exception {
+    void aBackupListDamagedInOneRecordKeepsTheOthersAsTheyWere() throws Exception {
         Path remote = Files.createDirectories(root.resolve("remote.git"));
         new ProcessBuilder("git", "init", "--bare", "--quiet", remote.toString()).start().waitFor();
         TestWorld world = TestWorld.create(root.resolve("saves"), "Mirrored");
@@ -99,8 +102,10 @@ class RebuildEndToEndTest {
         engine = start(config);
         await(engine.imports.rebuildLocal());
 
-        assertEquals(SyncStatus.SYNCED, gitCopy(synced).syncStatus());
+        assertEquals(SyncStatus.NOT_SYNCED, gitCopy(synced).syncStatus(), "the next Sync proves it");
         assertEquals(SyncStatus.SYNCED, gitCopy(remoteOnly).syncStatus());
+        await(engine.recovery.verifyBackup(remoteOnly, ProgressListener.NO_OP));
+        assertEquals(VerificationStatus.VERIFIED, gitCopy(remoteOnly).verificationStatus());
     }
 
     @Test
@@ -133,54 +138,42 @@ class RebuildEndToEndTest {
                 "the unreadable repository may still hold the deleted backup");
     }
 
-    // A remote that reads its settings from a pipe holds the scan at the first world until the pipe closes.
+    // The scan makes the lock file of the first world it reads, and then waits for the list of import sources.
     @Test
     void aWorldThatChangesWhileTheScanIsAtAnotherIsReadAgain() throws Exception {
-        assumeTrue(FileSystems.getDefault().supportedFileAttributeViews().contains("posix"), "Windows has no mkfifo");
-        Path pipe = root.resolve("pipe");
-        assertEquals(0, new ProcessBuilder("mkfifo", pipe.toString()).start().waitFor());
-        List<TestWorld> worlds = new ArrayList<>();
-        List<WorldConfig> configs = new ArrayList<>();
-        for (String name : List.of("One", "Two")) {
-            Path remote = Files.createDirectories(root.resolve(name + ".git"));
-            new ProcessBuilder("git", "init", "--bare", "--quiet", remote.toString()).start().waitFor();
-            TestWorld world = TestWorld.create(root.resolve("saves"), name);
-            worlds.add(world);
-            configs.add(
-                    Engine.world(world.id(), world.path(), Optional.of(remote.toString()), StoragePolicy.defaults()));
-        }
-        WorldArchiveConfig config = Engine.onlyDestination(DestinationType.GIT, configs.toArray(WorldConfig[]::new));
+        WorldArchiveConfig config = Engine.onlyDestination(DestinationType.GIT);
         engine = start(config);
-        List<BackupId> removed = new ArrayList<>();
-        for (TestWorld world : worlds) {
-            removed.add(engine.backupNow(world, BackupTrigger.MANUAL).backupId());
-        }
-        engine.clock.advance(Duration.ofMinutes(1));
-        for (TestWorld world : worlds) {
+        Map<Path, TestWorld> worlds = new LinkedHashMap<>();
+        Map<Path, BackupId> removed = new LinkedHashMap<>();
+        for (String name : List.of("One", "Two")) {
+            TestWorld world = TestWorld.create(engine, name);
+            Path repository = engine.git.repositoryFor(world.id());
+            Path lockFile = repository.resolveSibling(repository.getFileName() + ".worldarchive.lock");
+            worlds.put(lockFile, world);
+            removed.put(lockFile, engine.backupNow(world, BackupTrigger.MANUAL).backupId());
+            engine.clock.advance(Duration.ofMinutes(1));
             engine.backupNow(world, BackupTrigger.MANUAL);
         }
         engine.close();
-        Files.writeString(engine.catalogFile(), "not-json");
-        for (TestWorld world : worlds) {
-            Files.writeString(root.resolve(world.name() + ".git").resolve("config"),
-                    "\n[include]\n\tpath = " + pipe + "\n", StandardOpenOption.APPEND);
+        Files.delete(engine.catalogFile());
+        for (Path lockFile : worlds.keySet()) {
+            Files.delete(lockFile);
         }
 
         engine = start(config);
-        CompletableFuture<ImportSummary> rebuild = engine.imports.rebuildLocal().toCompletableFuture();
-        try (OutputStream _ = Files.newOutputStream(pipe, StandardOpenOption.WRITE)) {
-            Files.move(Files.createFile(root.resolve("empty")), pipe, StandardCopyOption.REPLACE_EXISTING);
-            List<CompletableFuture<Boolean>> deletions = new ArrayList<>();
-            for (int world = 0; world < 2; world++) {
-                deletions.add(engine.git.deleteLocalSnapshot(worlds.get(world).id(), removed.get(world))
-                        .toCompletableFuture());
-            }
-            // The scan holds the repository it is at, so only the other world can change.
-            assertEquals(true, await(CompletableFuture.anyOf(deletions.toArray(CompletableFuture[]::new))));
-            int changed = deletions.getFirst().isDone() ? 0 : 1;
-            deletions.get(1 - changed).cancel(true);
-            await(engine.git.compactCurrentStorage(worlds.get(changed).id()));
-        }
+        CompletionStage<ImportSummary> rebuild =
+                new LockedFile(engine.storage.resolve("import-sources.json")).withLock(() -> {
+                    CompletionStage<ImportSummary> started = engine.imports.rebuildLocal();
+                    try {
+                        Path other = untouched(worlds.keySet());
+                        WorldId changed = worlds.get(other).id();
+                        assertTrue(await(engine.git.deleteLocalSnapshot(changed, removed.get(other))));
+                        await(engine.git.compactCurrentStorage(changed));
+                    } catch (Exception failure) {
+                        throw new IOException(failure);
+                    }
+                    return started;
+                });
         ImportSummary summary = await(rebuild);
 
         assertEquals(0, summary.issues(), summary.message());
@@ -283,6 +276,16 @@ class RebuildEndToEndTest {
         return engine.catalog.find(backupId).orElseThrow().result().destinations().stream()
                 .map(DestinationResult::destination)
                 .collect(Collectors.toSet());
+    }
+
+    /** Waits for the first of the two files and returns the other one. */
+    private static Path untouched(Collection<Path> files) throws InterruptedException {
+        long deadline = System.nanoTime() + Engine.TIMEOUT.toNanos();
+        while (files.stream().noneMatch(Files::exists)) {
+            assertTrue(System.nanoTime() < deadline, "the scan read no world");
+            Thread.sleep(20);
+        }
+        return files.stream().filter(file -> !Files.exists(file)).findFirst().orElseThrow();
     }
 
     private static void awaitFile(Path file) throws InterruptedException {

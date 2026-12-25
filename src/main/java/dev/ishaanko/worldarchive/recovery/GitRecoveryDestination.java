@@ -29,7 +29,7 @@ import java.util.stream.Collectors;
 
 final class GitRecoveryDestination implements RecoveryDestination {
     private static final String DELETED_HERE_ONLY = "Deleted from this computer. This world has no Git remote in"
-            + " its settings now, so the copy uploaded to its remote before was not deleted there.";
+            + " its settings now, so a copy uploaded to its remote before was not deleted there.";
 
     // Must also be true when the remote could not be listed first. The delete summary shows 160 characters.
     private static final String FORMER_REMOTE = "This computer and the world's Git remote no longer have this backup."
@@ -143,12 +143,12 @@ final class GitRecoveryDestination implements RecoveryDestination {
             Optional<String> note = remote
                     ? Optional.of(FORMER_REMOTE)
                             .filter(_ -> maybeUploaded.contains(backupId) && !onRemote.contains(backupId))
-                    : Optional.of(DELETED_HERE_ONLY).filter(_ -> synced);
+                    : Optional.of(DELETED_HERE_ONLY).filter(_ -> copy.syncStatus() != SyncStatus.NOT_CONFIGURED);
             results.put(backupId, switch (deletion.outcome()) {
                 case DELETED, NOT_FOUND -> deleted(copy, note);
                 case REMOTE_NOT_CONFIGURED -> synced
                         ? DestinationResult.failed(DestinationType.GIT, KEPT_ON_REMOTE)
-                        : deleted(copy, Optional.empty());
+                        : deleted(copy, note);
                 case FAILED -> DestinationResult.failed(DestinationType.GIT, deletion.message());
             });
         }

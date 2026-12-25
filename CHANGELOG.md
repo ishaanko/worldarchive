@@ -44,6 +44,11 @@
   arrived. When a file is damaged on this computer, the message says so and what to do. When a
   file was lost here and the remote has it, Sync brings it back. A backup that an earlier version
   marked by mistake keeps its mark until you sync it again.
+- When the backup list was damaged and WorldArchive listed the backups again, it could call a Git
+  backup synced although the remote did not have all of its large files. Such backups now show
+  "Remote not synced" until you choose **Sync**, which checks every file and sends only what is
+  missing. Repairing the list also no longer waits for the remote, and neither does closing the
+  game meanwhile.
 - When an upload fails, the message now says what happened and what to do, for example that Git
   could not sign in, that the remote's storage for large files is used up, or that the address has
   no repository. Before, it showed only what Git printed, cut off, and always said to sync again.

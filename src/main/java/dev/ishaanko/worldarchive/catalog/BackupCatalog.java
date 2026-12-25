@@ -25,8 +25,6 @@ public interface BackupCatalog {
     Map<BackupId, Optional<BackupRecord>> updateAll(Map<BackupId, UnaryOperator<Optional<BackupRecord>>> changes)
             throws IOException;
 
-    boolean lostRecords();
-
     default Optional<BackupRecord> update(BackupId backupId, UnaryOperator<BackupRecord> update) throws IOException {
         return updateAll(Map.of(backupId, current -> current.map(update))).get(backupId);
     }

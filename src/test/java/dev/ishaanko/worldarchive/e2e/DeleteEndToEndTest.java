@@ -429,6 +429,29 @@ class DeleteEndToEndTest {
         assertEquals(List.of(), backupIds(engine.records(world.id())));
     }
 
+    /** A rebuilt list does not know which backups the remote has. */
+    @Test
+    void deletingARebuiltBackupAfterItsRemoteLeftTheSettingsNamesThePossibleCopyThere() throws Exception {
+        Path remote = bareRepository("rebuilt.git");
+        TestWorld world = TestWorld.create(root.resolve("saves"), "Rebuilt");
+        WorldArchiveConfig config = Engine.onlyDestination(DestinationType.GIT,
+                Engine.world(world.id(), world.path(), Optional.of(remote.toString()), StoragePolicy.defaults()));
+        engine = start(config);
+        BackupId backupId = backups(world, 1).getFirst();
+        engine.close();
+        Files.writeString(engine.catalogFile(), "not-json");
+        engine = start(config);
+        await(engine.imports.rebuildLocal());
+        engine.close();
+        engine = start(Engine.onlyDestination(DestinationType.GIT,
+                Engine.world(world.id(), world.path(), Optional.empty(), StoragePolicy.defaults())));
+
+        DestinationResult deleted = destination(engine.delete(backupId, ProgressListener.NO_OP), DestinationType.GIT);
+
+        assertEquals(DestinationStatus.SUCCESS, deleted.status());
+        assertTrue(deleted.message().orElseThrow().contains("was not deleted there"), deleted.toString());
+    }
+
     @Test
     void aSyncedBackupWhoseOnlyCopyIsOnARemoteThatLeftTheSettingsStaysListed() throws Exception {
         Path remote = bareRepository("former.git");

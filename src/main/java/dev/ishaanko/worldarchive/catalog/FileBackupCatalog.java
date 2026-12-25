@@ -34,7 +34,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.UnaryOperator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -55,7 +54,6 @@ public final class FileBackupCatalog implements BackupCatalog {
 
     private final Path file;
     private final LockedFile lock;
-    private final AtomicBoolean lostRecords = new AtomicBoolean();
 
     public FileBackupCatalog(Path file) {
         this.lock = new LockedFile(file);
@@ -95,11 +93,6 @@ public final class FileBackupCatalog implements BackupCatalog {
         return sorted(read().values().stream()
                 .filter(record -> record.manifest().worldId().equals(worldId))
                 .toList());
-    }
-
-    @Override
-    public boolean lostRecords() {
-        return lostRecords.get();
     }
 
     @Override
@@ -186,7 +179,6 @@ public final class FileBackupCatalog implements BackupCatalog {
     private Map<BackupId, BackupRecord> startOver(Map<BackupId, BackupRecord> salvaged, DamagedFiles.Damaged damage)
             throws IOException {
         DamagedFiles.moveAside(file, damage);
-        lostRecords.set(true);
         if (!salvaged.isEmpty()) {
             write(salvaged.values());
             LOGGER.warn("WorldArchive kept the {} backups that the damaged backup list still named", salvaged.size());

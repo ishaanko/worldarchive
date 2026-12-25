@@ -91,7 +91,7 @@ final class LocalBackupScan {
         }
         Set<WorldId> worlds = new HashSet<>(configuredWorlds.get());
         listed.forEach(record -> worlds.add(record.manifest().worldId()));
-        worlds.addAll(scanGit(found, catalog.lostRecords()));
+        worlds.addAll(scanGit(found));
         scanZip(found, worlds);
         return found;
     }
@@ -121,7 +121,7 @@ final class LocalBackupScan {
         return kept;
     }
 
-    private Set<WorldId> scanGit(Found found, boolean askRemotes) throws Exception {
+    private Set<WorldId> scanGit(Found found) throws Exception {
         if (!git.rootListable()) {
             found.incomplete();
         }
@@ -154,7 +154,7 @@ final class LocalBackupScan {
                 continue;
             }
             if (!unlisted.isEmpty()) {
-                discoverGit(found, world, unlisted, askRemotes ? remoteCommits(world) : Map.of());
+                discoverGit(found, world, unlisted);
             }
         }
         return worlds;
@@ -166,23 +166,7 @@ final class LocalBackupScan {
                 .toList();
     }
 
-    private Map<BackupId, String> remoteCommits(WorldId world) throws InterruptedException {
-        if (!git.remoteConfigured(world)) {
-            return Map.of();
-        }
-        try {
-            return AsyncTasks.await(git.remoteSnapshotCommits(world));
-        } catch (InterruptedException interrupted) {
-            throw interrupted;
-        } catch (Exception unreachable) {
-            LOGGER.warn("Stored backups: the Git remote of world {} could not tell which backups it holds: {}",
-                    world, SafeText.from(unreachable, "it cannot be reached", 512));
-            return Map.of();
-        }
-    }
-
-    private void discoverGit(Found found, WorldId world, List<GitSnapshot> unlisted, Map<BackupId, String> onRemote)
-            throws InterruptedException {
+    private void discoverGit(Found found, WorldId world, List<GitSnapshot> unlisted) throws InterruptedException {
         Map<BackupId, BackupManifest> manifests;
         List<ImportSource> imports;
         try {
@@ -199,16 +183,12 @@ final class LocalBackupScan {
             if (manifest == null || !manifest.worldId().equals(world)) {
                 found.issue(snapshot.refName(), new IOException("Its manifest is missing or does not match"));
             } else {
-                found.discover(record(manifest, gitCopy(snapshot, imports, git.remoteConfigured(world), onRemote)));
+                found.discover(record(manifest, gitCopy(snapshot, imports, git.remoteConfigured(world))));
             }
         }
     }
 
-    private static DestinationResult gitCopy(
-            GitSnapshot snapshot,
-            List<ImportSource> imports,
-            boolean remote,
-            Map<BackupId, String> onRemote) {
+    private static DestinationResult gitCopy(GitSnapshot snapshot, List<ImportSource> imports, boolean remote) {
         for (ImportSource source : imports) {
             boolean boundHere = source.mode() != ImportSource.Mode.ZIP_LINK && source.artifact(snapshot.backupId())
                     .filter(binding -> binding.worldId().equals(snapshot.worldId())
@@ -223,12 +203,8 @@ final class LocalBackupScan {
             }
         }
         DestinationResult own = DestinationResult.success(DestinationType.GIT, snapshot.refName());
-        if (!remote) {
-            return own;
-        }
-        return own.withSync(snapshot.commitId().equals(onRemote.get(snapshot.backupId()))
-                ? SyncStatus.SYNCED
-                : SyncStatus.NOT_SYNCED);
+        // A branch on the remote does not prove that the large files are there too; the next Sync does.
+        return remote ? own.withSync(SyncStatus.NOT_SYNCED) : own;
     }
 
     // Only the folder a world uses now counts: the catalog names an archive by world and file name.

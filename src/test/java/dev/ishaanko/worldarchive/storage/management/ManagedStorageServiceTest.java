@@ -218,11 +218,6 @@ final class ManagedStorageServiceTest {
         }
 
         @Override
-        public boolean lostRecords() {
-            return catalog.lostRecords();
-        }
-
-        @Override
         public Map<BackupId, Optional<BackupRecord>> updateAll(
                 Map<BackupId, UnaryOperator<Optional<BackupRecord>>> changes) throws IOException {
             if (failSaving) {
