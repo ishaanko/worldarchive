@@ -6,6 +6,7 @@ import dev.ishaanko.worldarchive.config.WorldConfig;
 import dev.ishaanko.worldarchive.model.ArtifactOwnership;
 import dev.ishaanko.worldarchive.model.BackupId;
 import dev.ishaanko.worldarchive.model.BackupRecord;
+import dev.ishaanko.worldarchive.model.DestinationType;
 import dev.ishaanko.worldarchive.model.SafeText;
 import dev.ishaanko.worldarchive.model.SyncStatus;
 import dev.ishaanko.worldarchive.model.WorldId;
@@ -28,7 +29,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -72,7 +75,13 @@ final class StorageOverviewBuilder {
         ZipBackupStore zipStore = zipStores.store(worldId);
         Map<BackupId, ZipArchiveSize> zipArchives = new HashMap<>();
         List<ZipArchiveSize> archives = zipStore.listSizes(worldId);
-        archives.forEach(archive -> zipArchives.put(archive.backupId(), archive));
+        Set<String> listed = records.stream()
+                .flatMap(record -> record.result().destination(DestinationType.ZIP).stream())
+                .flatMap(copy -> copy.artifactId().stream())
+                .collect(Collectors.toSet());
+        // Of two archives of one backup, the one that the backup list names counts.
+        archives.forEach(archive -> zipArchives.merge(archive.backupId(), archive,
+                (first, second) -> listed.contains(worldId + "/" + first.archivePath().getFileName()) ? first : second));
         long zipBytes = totalBytes(archives);
         Map<BackupId, GitSnapshot> gitSnapshots = new HashMap<>();
         for (GitSnapshot snapshot : AsyncTasks.await(git.listSnapshots(Optional.of(worldId)))) {

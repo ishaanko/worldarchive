@@ -9,6 +9,8 @@ import static dev.ishaanko.worldarchive.e2e.TestWorld.deleteTree;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import dev.ishaanko.worldarchive.config.FolderOrigin;
@@ -26,7 +28,7 @@ import dev.ishaanko.worldarchive.model.ProgressListener;
 import dev.ishaanko.worldarchive.model.SyncStatus;
 import dev.ishaanko.worldarchive.storage.git.GitBackendSettings;
 import dev.ishaanko.worldarchive.storage.git.GitCommandTimeoutException;
-import dev.ishaanko.worldarchive.storage.git.GitVerification;
+import dev.ishaanko.worldarchive.storage.git.GitRemoteProofResult;
 import dev.ishaanko.worldarchive.storage.git.LfsTestServer;
 import dev.ishaanko.worldarchive.storage.git.SystemGitCommandRunner;
 import dev.ishaanko.worldarchive.storage.git.WorldGitSnapshotStore;
@@ -43,6 +45,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -207,14 +210,7 @@ class CleanupRemoteProofEndToEndTest {
         world.write(OWN_FILE, bytes(3_000, 400));
         made.add(verifiedBackup());
         String branch = GitCli.remoteBranch(remote, alsoHere);
-        Path command = Files.writeString(root.resolve("upload-pack"), """
-                #!/bin/sh
-                git-upload-pack "$@"
-                git --git-dir='%s' update-ref -d %s
-                """.formatted(remote.toString().replace('\\', '/'), branch));
-        assertTrue(command.toFile().setExecutable(true));
-        git(engine.git.repositoryFor(world.id()), "config", "remote.origin.uploadpack",
-                command.toString().replace('\\', '/'));
+        afterEachAnswer("git --git-dir='" + portable(remote) + "' update-ref -d " + branch);
 
         CleanupResult result = cleanUp(Set.of(made.getFirst(), alsoHere));
 
@@ -222,6 +218,82 @@ class CleanupRemoteProofEndToEndTest {
         assertEquals(4, zips().size());
         assertEquals(2, await(engine.git.listSnapshots(Optional.of(world.id()))).size());
         assertSameFiles(files.getLast(), restored(alsoHere));
+    }
+
+    /** Compaction can take minutes, so none may run between the last look at the remote and the deletion. */
+    @Test
+    void gitCompactsOnlyAfterTheLocalCopiesAreGone() throws Exception {
+        backups(RemoteUpload.EVERY_BACKUP);
+        BackupId alsoHere = made.getLast();
+        world.write(OWN_FILE, bytes(3_000, 400));
+        made.add(verifiedBackup());
+        Path repository = engine.git.repositoryFor(world.id());
+        script(repository.resolve("worldarchive/hooks/reference-transaction"), """
+                cat > '%s'
+                if [ -f '%s/gc.pid' ] && git --git-dir='%s' show-ref --quiet '%s'; then
+                    git --git-dir='%s' update-ref -d '%s'
+                fi
+                """.formatted(portable(root.resolve("refs")), portable(repository), portable(repository),
+                "refs/heads/worldarchive/" + world.id() + "/" + alsoHere, portable(remote),
+                GitCli.remoteBranch(remote, alsoHere)));
+
+        CleanupResult result = cleanUp(Set.of(made.getFirst(), alsoHere));
+
+        assertEquals(Map.of(), result.failures());
+        assertSameFiles(files.getLast(), restored(alsoHere));
+    }
+
+    private enum LostZip {
+        LABELED, NEWEST
+    }
+
+    /** A synced or shared ZIP folder can change while the cleanup still downloads another backup. */
+    @ParameterizedTest
+    @EnumSource
+    void aZipThatDisappearsDuringTheCheckKeepsTheLocalGitCopy(LostZip lost) throws Exception {
+        backups(RemoteUpload.EVERY_BACKUP);
+        BackupId labeled = await(engine.backup(world, BackupTrigger.MANUAL, Optional.of("Base"))).backupId();
+        engine.clock.advance(Duration.ofDays(1));
+        world.write(OWN_FILE, bytes(3_000, 400));
+        BackupId newest = verifiedBackup();
+        BackupId relying = lost == LostZip.LABELED ? labeled : newest;
+        Path zip = zips().stream().filter(path -> path.toString().endsWith(relying + ".zip")).findFirst().orElseThrow();
+        afterEachAnswer("rm -f '" + portable(zip) + "'");
+        Set<Path> storedHere = objectsHere();
+        Set<BackupId> selected = Set.of(made.getFirst(), labeled, newest);
+
+        if (lost == LostZip.LABELED) {
+            CleanupResult result = cleanUp(selected);
+            assertEquals(Set.of(labeled), result.failures().keySet(), result.failures().toString());
+            assertTrue(result.failures().get(labeled).contains("ZIP copy of this backup changed or disappeared"));
+            assertSameFiles(files.getLast(), restored(labeled));
+        } else {
+            ExecutionException refused = assertThrows(ExecutionException.class, () -> cleanUp(selected));
+            assertTrue(refused.getCause().getMessage().contains("nothing was deleted"), refused.toString());
+            assertEquals(3, await(engine.git.listSnapshots(Optional.of(world.id()))).size());
+            assertEquals(5, zips().size());
+            assertEquals(storedHere, objectsHere());
+        }
+    }
+
+    @Test
+    void aRemoteThatLeavesBeforeTheEndKeepsTheReasonsThatWereFound() throws Exception {
+        backups(RemoteUpload.EVERY_BACKUP);
+        server.stored.remove(objectOf(1, OWN_FILE));
+        Path answers = root.resolve("answers");
+        // The branches and one download for each backup, but not the branches again.
+        uploadPack("""
+                echo x >> '%s'
+                [ $(wc -l < '%s') -le 3 ] || exit 1
+                git-upload-pack "$@"
+                """.formatted(portable(answers), portable(answers)));
+
+        CleanupResult result = cleanUp(Set.of(made.get(0), made.get(1)));
+
+        assertEquals(4, Files.readAllLines(answers).size());
+        assertTrue(result.failures().get(made.get(0)).contains("could not be reached"), result.failures().toString());
+        assertTrue(result.failures().get(made.get(1)).contains(Problem.MISSING_THERE.reason), result.failures().toString());
+        assertEquals(4, zips().size());
     }
 
     /** The time limit is minutes long in the game, so one wait has to answer for every backup. */
@@ -241,25 +313,27 @@ class CleanupRemoteProofEndToEndTest {
             WorldGitSnapshotStore store = new WorldGitSnapshotStore(
                     impatient, Map.of(world.id(), remote.toString()), new SystemGitCommandRunner(), executor);
 
-            Map<BackupId, GitVerification> results = await(store.proveRemoteCopies(world.id(), remoteOnly));
+            GitRemoteProofResult result = await(store.proveRemoteCopies(world.id(), remoteOnly));
+            store.compactNow(world.id());
 
-            assertEquals(Set.copyOf(made.subList(0, 3)), results.keySet());
-            for (GitVerification result : results.values()) {
-                assertFalse(result.valid());
-                assertTrue(GitCommandTimeoutException.isReasonOf(result.message()), result.toString());
-            }
+            assertEquals(Map.of(), result.commits());
+            assertEquals(Set.copyOf(made.subList(0, 3)), result.problems().keySet());
+            result.problems().values().forEach(problem ->
+                    assertTrue(GitCommandTimeoutException.isReasonOf(problem), problem));
         }
         assertEquals(1, server.unanswered.get());
         assertNothingDownloadedStays(storedHere);
     }
 
     @Test
-    void aDownloadThatGitCannotClearIsReported() throws Exception {
+    void aDownloadThatGitCannotClearIsReportedAndGoesWithTheNextCleanup() throws Exception {
         backups(RemoteUpload.EVERY_BACKUP);
+        Set<Path> storedHere = objectsHere();
         Path repository = engine.git.repositoryFor(world.id());
         String lost = git(repository, "rev-parse",
                 "refs/heads/worldarchive/" + world.id() + "/" + made.getLast() + ":level.dat").strip();
         Path object = repository.resolve("objects").resolve(lost.substring(0, 2)).resolve(lost.substring(2));
+        byte[] contents = Files.readAllBytes(object);
         assertTrue(object.toFile().setWritable(true), "Windows does not delete a read-only file");
         Files.delete(object);
 
@@ -267,6 +341,16 @@ class CleanupRemoteProofEndToEndTest {
 
         assertEquals(Map.of(), result.failures());
         assertTrue(result.warning().orElseThrow().contains("could not free"), result.toString());
+        assertNotEquals(storedHere, objectsHere());
+        Files.write(object, contents);
+        // A game that is killed during a download also leaves the private ref.
+        git(repository, "update-ref", "refs/worldarchive/left", "refs/heads/worldarchive/" + world.id() + "/"
+                + made.getLast());
+
+        CleanupResult next = cleanUp(Set.of(made.get(1)));
+
+        assertEquals(Optional.empty(), next.warning());
+        assertNothingDownloadedStays(storedHere);
     }
 
     @Test
@@ -300,6 +384,25 @@ class CleanupRemoteProofEndToEndTest {
         }
         assertEquals(1, await(engine.git.listSnapshots(Optional.of(world.id()))).size());
         assertEquals(4, zips().size());
+    }
+
+    private void afterEachAnswer(String command) throws Exception {
+        uploadPack("git-upload-pack \"$@\"\n" + command + "\n");
+    }
+
+    private void uploadPack(String commands) throws Exception {
+        Path script = script(root.resolve("upload-pack"), commands);
+        git(engine.git.repositoryFor(world.id()), "config", "remote.origin.uploadpack", portable(script));
+    }
+
+    private static Path script(Path file, String commands) throws Exception {
+        Files.writeString(file, "#!/bin/sh\n" + commands);
+        assertTrue(file.toFile().setExecutable(true));
+        return file;
+    }
+
+    private static String portable(Path path) {
+        return path.toString().replace('\\', '/');
     }
 
     private void useServer(Path repository) throws Exception {

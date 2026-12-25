@@ -58,6 +58,8 @@ import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 class CleanupEndToEndTest {
     private static final StoragePolicy TIGHT = new StoragePolicy(1_024, 1, 0, 0);
@@ -144,6 +146,43 @@ class CleanupEndToEndTest {
 
         assertEquals(Set.of(labeled), result.failures().keySet(), result.failures().toString());
         assertSameFiles(labeledFiles, restored(labeled, "Renamed base"));
+    }
+
+    private enum NamedZip {
+        GOOD, DAMAGED, MISSING
+    }
+
+    /** 0.1.0 named archives differently, so an old one and an imported one of the same backup can lie side by side. */
+    @ParameterizedTest
+    @EnumSource
+    void ofTwoArchivesOfOneBackupTheListedOneCounts(NamedZip named) throws Exception {
+        TestWorld world = TestWorld.create(root.resolve("saves"), "Twice");
+        engine = start(Engine.defaultConfig(Engine.world(world.id(), world.path(), Optional.empty(), TIGHT)));
+        Map<String, byte[]> labeledFiles = world.files();
+        List<BackupId> days = backupOnFourDays(world, Optional.of("Base"));
+        BackupId labeled = days.getFirst();
+        for (BackupId twice : List.of(labeled, days.getLast())) {
+            Path zip = archiveOf(world, twice);
+            Files.copy(zip, zip.resolveSibling("20260901T120000000Z_" + twice + ".zip"));
+        }
+        Path zip = engine.zipFolder(world.id()).resolve(engine.catalog.find(labeled).orElseThrow().result()
+                .destination(DestinationType.ZIP).orElseThrow().artifactId().orElseThrow());
+        if (named == NamedZip.DAMAGED) {
+            byte[] damaged = Files.readAllBytes(zip);
+            damaged[damaged.length / 2] ^= 0x10;
+            Files.write(zip, damaged);
+        } else if (named == NamedZip.MISSING) {
+            Files.delete(zip);
+        }
+
+        CleanupPlan plan = await(engine.cleanup.prepareCleanup(world.id()));
+        assertTrue(plan.items().stream().anyMatch(item -> item.backupId().equals(labeled) && item.removeGit()));
+        CleanupResult result = await(engine.cleanup.applyCleanup(new CleanupRequest(plan.confirmationToken(),
+                Set.copyOf(plan.items().stream().map(CleanupItem::backupId).toList()))));
+
+        assertEquals(named == NamedZip.GOOD ? Set.of() : Set.of(labeled), result.failures().keySet());
+        assertEquals(named == NamedZip.GOOD ? 0 : 1, await(engine.git.listSnapshots(Optional.of(world.id()))).size());
+        assertSameFiles(labeledFiles, restored(labeled, "Twice base"));
     }
 
     @Test

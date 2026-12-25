@@ -414,7 +414,7 @@ class GitConversionEndToEndTest {
             backups.add(result.backupId());
             toOldFormat(world, result.backupId());
         }
-        await(engine.git.compactCurrentStorage(world.id()));
+        engine.git.compactNow(world.id());
         for (BackupId backupId : backups) {
             assertEquals(1, storageFormat(world, backupId));
             assertTrue(await(engine.git.verifyCurrentSnapshot(world.id(), backupId)).valid());

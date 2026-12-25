@@ -4,7 +4,6 @@ import dev.ishaanko.worldarchive.catalog.BackupCatalog;
 import dev.ishaanko.worldarchive.catalog.FileBackupDeletionRegistry;
 import dev.ishaanko.worldarchive.core.WorldOperationGate;
 import dev.ishaanko.worldarchive.model.BackupId;
-import dev.ishaanko.worldarchive.model.BackupManifest;
 import dev.ishaanko.worldarchive.model.BackupRecord;
 import dev.ishaanko.worldarchive.model.DestinationResult;
 import dev.ishaanko.worldarchive.model.DestinationType;
@@ -13,11 +12,9 @@ import dev.ishaanko.worldarchive.model.SyncStatus;
 import dev.ishaanko.worldarchive.model.VerificationStatus;
 import dev.ishaanko.worldarchive.model.WorldId;
 import dev.ishaanko.worldarchive.storage.git.GitSnapshot;
-import dev.ishaanko.worldarchive.storage.git.GitVerification;
+import dev.ishaanko.worldarchive.storage.git.GitStorageException;
 import dev.ishaanko.worldarchive.storage.git.WorldGitSnapshotStore;
 import dev.ishaanko.worldarchive.storage.zip.ZipArchiveSize;
-import dev.ishaanko.worldarchive.storage.zip.ZipVerification;
-import dev.ishaanko.worldarchive.support.AsyncTasks;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.EnumMap;
@@ -34,12 +31,12 @@ import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-// A copy goes only when another copy was proven in this same cleanup, or when the preview called it the last one.
+// A copy goes only when another copy was proven in this same cleanup and confirmed right before the first deletion, or
+// when the preview called it the last one.
 // Nothing is deleted from the remote. The catalog changes first, in one write; then the local copies go, and one more
 // write lists again any copy that could not be deleted.
 final class CleanupExecutor {
     private static final Logger LOGGER = LoggerFactory.getLogger("WorldArchive");
-    private static final int REASON_LENGTH = 700;
 
     private final BackupCatalog catalog;
     private final FileBackupDeletionRegistry deletions;
@@ -68,21 +65,28 @@ final class CleanupExecutor {
             if (!before.fingerprint().equals(plan.fingerprint())) {
                 throw new IOException("Storage changed after the preview; review cleanup again");
             }
-            DestinationType floorCopy = requireVerifiedSafetyFloor(before, plan.verifiedSafetyFloor());
-            Optional<BackupId> provenZip = Optional.of(plan.verifiedSafetyFloor())
-                    .filter(ignored -> floorCopy == DestinationType.ZIP);
+            RemainingCopies copies = new RemainingCopies(git, before, plan.verifiedSafetyFloor());
+            boolean mayDownload = copies.mayDownload(selected);
             Map<BackupId, String> failures = new LinkedHashMap<>();
-            List<CleanupItem> listed = withListedRemoteCopies(worldId, before, selected, failures);
-            List<CleanupItem> items = withProvenCopies(worldId, before, listed, provenZip, failures);
-            unlist(before, items);
-            Map<BackupId, Set<DestinationType>> kept = deleteCopies(worldId, before, items, failures);
             List<String> warnings = new ArrayList<>();
+            copies.proveSafetyFloor();
+            List<CleanupItem> items;
+            try {
+                List<CleanupItem> proven = copies.prove(selected, failures);
+                // Nothing slow may come between this and the deletions: each relies on a copy as it is now.
+                items = copies.confirm(proven, failures);
+                unlist(before, items);
+            } catch (Exception stopped) {
+                if (mayDownload) {
+                    compact(worldId, warnings);
+                }
+                throw stopped;
+            }
+            Map<BackupId, Set<DestinationType>> kept = deleteCopies(worldId, before, items, failures);
             relist(before, kept, warnings);
             boolean gitDeleted = items.stream().anyMatch(item -> item.removeGit()
                     && !kept.getOrDefault(item.backupId(), Set.of()).contains(DestinationType.GIT));
-            boolean mayHaveDownloaded = listed.stream()
-                    .anyMatch(item -> RemainingCopy.of(before, item) == RemainingCopy.REMOTE);
-            if (gitDeleted || mayHaveDownloaded) {
+            if (gitDeleted || mayDownload) {
                 compact(worldId, warnings);
             }
             long after = measureAfter(before, items, kept, warnings);
@@ -106,162 +110,6 @@ final class CleanupExecutor {
             throw new IOException("Select every protected backup whose local Git copy is offered, or none of them");
         }
         return plan.items().stream().filter(item -> request.selectedBackups().contains(item.backupId())).toList();
-    }
-
-    private DestinationType requireVerifiedSafetyFloor(Snapshot snapshot, BackupId safetyFloor) throws Exception {
-        BackupRecord record = snapshot.record(safetyFloor).orElseThrow(() -> unverifiedFloor());
-        if (snapshot.zipArchives().containsKey(safetyFloor) && verified(record, DestinationType.ZIP)
-                && zipIsIntact(snapshot, safetyFloor)) {
-            return DestinationType.ZIP;
-        }
-        if (snapshot.localGitSnapshots().containsKey(safetyFloor) && verified(record, DestinationType.GIT)
-                && AsyncTasks.await(git.verifyCurrentSnapshot(snapshot.world().worldId(), safetyFloor)).valid()) {
-            return DestinationType.GIT;
-        }
-        throw unverifiedFloor();
-    }
-
-    // Which copy the preview promised to keep.
-    private enum RemainingCopy {
-        NONE, ZIP, LOCAL_GIT, REMOTE;
-
-        static RemainingCopy of(Snapshot snapshot, CleanupItem item) {
-            if (item.removesRestorePoint()) {
-                return NONE;
-            }
-            if (!item.removeZip()
-                    && CleanupPlanner.keepsIntactZip(snapshot, snapshot.record(item.backupId()).orElseThrow())) {
-                return ZIP;
-            }
-            boolean localGitStays = !item.removeGit() && snapshot.localGitSnapshots().containsKey(item.backupId());
-            return localGitStays ? LOCAL_GIT : REMOTE;
-        }
-    }
-
-    // An item whose remaining copy cannot be proven loses nothing.
-    private List<CleanupItem> withProvenCopies(
-            WorldId worldId,
-            Snapshot snapshot,
-            List<CleanupItem> items,
-            Optional<BackupId> provenZip,
-            Map<BackupId, String> failures) throws InterruptedException {
-        Map<BackupId, String> problems = new LinkedHashMap<>();
-        for (CleanupItem item : items) {
-            BackupId backupId = item.backupId();
-            Optional<String> problem = switch (RemainingCopy.of(snapshot, item)) {
-                case NONE, REMOTE -> Optional.empty();
-                case ZIP -> provenZip.filter(backupId::equals).isPresent() || zipIsIntact(snapshot, backupId)
-                        ? Optional.empty()
-                        : Optional.of("The ZIP copy of this backup is damaged, was renamed or cannot be read, so its local"
-                                + " Git copy was not deleted. Verify this backup, then review cleanup again.");
-                case LOCAL_GIT -> localGitProblem(snapshot.record(backupId).orElseThrow().manifest());
-            };
-            problem.ifPresent(reason -> problems.put(backupId, reason));
-        }
-        // The remote comes last, because only it can change while the other copies are read.
-        problems.putAll(remoteProblems(worldId, items.stream()
-                .filter(item -> RemainingCopy.of(snapshot, item) == RemainingCopy.REMOTE)
-                .map(item -> snapshot.record(item.backupId()).orElseThrow().manifest())
-                .toList()));
-        failures.putAll(problems);
-        return items.stream().filter(item -> !problems.containsKey(item.backupId())).toList();
-    }
-
-    private Map<BackupId, String> remoteProblems(WorldId worldId, List<BackupManifest> backups)
-            throws InterruptedException {
-        if (backups.isEmpty()) {
-            return Map.of();
-        }
-        Map<BackupId, GitVerification> results = Map.of();
-        String reason = "";
-        try {
-            results = AsyncTasks.await(git.proveRemoteCopies(worldId, backups));
-        } catch (InterruptedException interrupted) {
-            throw interrupted;
-        } catch (Exception failure) {
-            reason = SafeText.from(failure, "There was no answer.", REASON_LENGTH);
-        }
-        Map<BackupId, String> problems = new LinkedHashMap<>();
-        for (BackupManifest backup : backups) {
-            Optional<GitVerification> result = Optional.ofNullable(results.get(backup.backupId()));
-            if (result.filter(GitVerification::valid).isEmpty()) {
-                problems.put(backup.backupId(), "The copy on the Git remote could not be confirmed as complete, so nothing"
-                        + " of this backup was deleted. " + SafeText.of(
-                                result.map(GitVerification::message).orElse(reason), "There was no answer.", REASON_LENGTH));
-            }
-        }
-        return problems;
-    }
-
-    private Optional<String> localGitProblem(BackupManifest manifest) throws InterruptedException {
-        String reason;
-        try {
-            GitVerification local = AsyncTasks.await(git.verifyCurrentSnapshot(manifest.worldId(), manifest.backupId()));
-            if (local.valid() && local.manifest().equals(Optional.of(manifest))) {
-                return Optional.empty();
-            }
-            reason = local.valid() ? "It holds a different backup than the backup list says." : local.message();
-        } catch (InterruptedException interrupted) {
-            throw interrupted;
-        } catch (Exception failure) {
-            reason = SafeText.from(failure, "Git failed", REASON_LENGTH);
-        }
-        return Optional.of("The local Git copy of this backup could not be verified, so its ZIP was not deleted. " + reason);
-    }
-
-    // A restore opens the archive by the name in the backup list and refuses one with another manifest.
-    private static boolean zipIsIntact(Snapshot snapshot, BackupId backupId) {
-        BackupRecord record = snapshot.record(backupId).orElseThrow();
-        Optional<String> listedName =
-                record.result().destination(DestinationType.ZIP).flatMap(DestinationResult::artifactId);
-        if (!snapshot.zipArtifactId(backupId).equals(listedName)) {
-            return false;
-        }
-        try {
-            ZipVerification zip = snapshot.zipStore().verify(snapshot.zipArchives().get(backupId).archivePath());
-            return zip.valid() && zip.manifest().equals(Optional.of(record.manifest()));
-        } catch (IOException unreadable) {
-            return false;
-        }
-    }
-
-    // A backup whose ZIP stays also stays listed as synced, so the remote must still have it. When the remote is all that
-    // stays, withProvenCopies asks for more than this list.
-    private List<CleanupItem> withListedRemoteCopies(
-            WorldId worldId,
-            Snapshot snapshot,
-            List<CleanupItem> selected,
-            Map<BackupId, String> failures) throws InterruptedException {
-        List<CleanupItem> relying = selected.stream()
-                .filter(item -> item.removeGit() && keepsRemoteCopy(snapshot, item.backupId()))
-                .filter(item -> RemainingCopy.of(snapshot, item) != RemainingCopy.REMOTE)
-                .toList();
-        if (relying.isEmpty()) {
-            return selected;
-        }
-        Map<BackupId, String> commits;
-        try {
-            commits = git.remoteConfigured(worldId) ? AsyncTasks.await(git.remoteSnapshotCommits(worldId)) : Map.of();
-        } catch (InterruptedException interrupted) {
-            throw interrupted;
-        } catch (Exception unreachable) {
-            String reason = "The backups on the Git remote could not be listed, so nothing of this backup was deleted. "
-                    + SafeText.from(unreachable, "There was no answer.", REASON_LENGTH);
-            relying.forEach(item -> failures.put(item.backupId(), reason));
-            return selected.stream().filter(item -> !relying.contains(item)).toList();
-        }
-        List<CleanupItem> confirmed = new ArrayList<>(selected);
-        for (CleanupItem item : relying) {
-            GitSnapshot local = snapshot.localGitSnapshots().get(item.backupId());
-            if (!local.commitId().equals(commits.get(item.backupId()))) {
-                failures.put(item.backupId(), git.remoteConfigured(worldId)
-                        ? "The Git remote no longer has this backup, so nothing of it was deleted. Review cleanup again."
-                        : "This world has no Git remote in its settings, so the copy there cannot be checked and"
-                                + " nothing of this backup was deleted.");
-                confirmed.remove(item);
-            }
-        }
-        return confirmed;
     }
 
     private void unlist(Snapshot snapshot, List<CleanupItem> items) throws IOException {
@@ -387,8 +235,9 @@ final class CleanupExecutor {
 
     private void compact(WorldId worldId, List<String> warnings) {
         try {
-            join(git.compactCurrentStorage(worldId));
-        } catch (Exception failure) {
+            git.compactNow(worldId);
+        } catch (IOException | GitStorageException failure) {
+            LOGGER.warn("Git could not free the space of old backups of world {}: {}", worldId, failure.toString());
             warnings.add("Git could not free all unused space yet ("
                     + SafeText.from(failure, "Git failed", 300) + "); the next cleanup or delete tries again.");
         }
@@ -417,17 +266,6 @@ final class CleanupExecutor {
 
     private static boolean keepsRemoteCopy(Snapshot snapshot, BackupId backupId) {
         return snapshot.record(backupId).filter(Snapshot::synchronizedRemoteCopy).isPresent();
-    }
-
-    private static boolean verified(BackupRecord record, DestinationType type) {
-        return record.result().destination(type)
-                .filter(destination -> destination.verificationStatus() == VerificationStatus.VERIFIED)
-                .isPresent();
-    }
-
-    private static IOException unverifiedFloor() {
-        return new IOException("The newest verified backup could not be verified again, so nothing was deleted."
-                + " Verify it, then review cleanup again.");
     }
 
     // Not interruptible, so a started delete always reports its outcome.

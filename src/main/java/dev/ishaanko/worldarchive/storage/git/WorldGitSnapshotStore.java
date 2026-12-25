@@ -122,19 +122,24 @@ public final class WorldGitSnapshotStore implements BackupBackend {
         return submit(() -> world(worldId).deleteLocal(backupId));
     }
 
-    /** Whether the remote alone could give these backups back. A backup without a result was not proven. */
-    public CompletionStage<Map<BackupId, GitVerification>> proveRemoteCopies(WorldId worldId,
-            List<BackupManifest> backups) {
+    /** Whether the remote alone could give these backups back. What this downloads stays until a compaction. */
+    public CompletionStage<GitRemoteProofResult> proveRemoteCopies(WorldId worldId, List<BackupManifest> backups) {
         List<BackupManifest> requested = List.copyOf(backups);
         return submit(() -> world(worldId).proveRemote(requested));
+    }
+
+    /** The commit that a restore of each backup on the remote would take now. */
+    public CompletionStage<Map<BackupId, String>> restorableRemoteCommits(WorldId worldId) {
+        return submit(() -> world(worldId).restorableRemoteCommits());
     }
 
     public CompletionStage<Map<BackupId, String>> remoteSnapshotCommits(WorldId worldId) {
         return submit(() -> world(worldId).remoteCommits());
     }
 
-    public CompletionStage<Void> compactCurrentStorage(WorldId worldId) {
-        return submit(() -> {
+    /** On this thread and also after an interrupt, because a game that closes takes no new work. */
+    public void compactNow(WorldId worldId) throws IOException, GitStorageException {
+        GitRepository.uninterruptibly(() -> {
             world(worldId).compact();
             return null;
         });

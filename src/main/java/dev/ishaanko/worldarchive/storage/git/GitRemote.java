@@ -98,6 +98,12 @@ final class GitRemote {
                     .filter(backup -> backup.getValue().size() == 1)
                     .collect(Collectors.toUnmodifiableMap(Map.Entry::getKey, b -> b.getValue().iterator().next()));
         }
+
+        /** What a restore of each backup takes: the first of its branches. */
+        Map<BackupId, String> restorable() {
+            return snapshots.stream().collect(Collectors.toUnmodifiableMap(
+                    Branch::backupId, Branch::commitId, (first, _) -> first));
+        }
     }
 
     record Change(String refName, String expectedCommit, Optional<String> newCommit) {

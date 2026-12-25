@@ -39,6 +39,7 @@ import dev.ishaanko.worldarchive.model.ProgressListener;
 import dev.ishaanko.worldarchive.model.SyncStatus;
 import dev.ishaanko.worldarchive.model.VerificationStatus;
 import dev.ishaanko.worldarchive.storage.git.GitSnapshot;
+import dev.ishaanko.worldarchive.storage.git.GitStorageException;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileSystems;
@@ -155,9 +156,8 @@ class GitStorageEndToEndTest {
                 .toList());
         assertTrue(Files.exists(lfsObject(repository, world.files().get("region/r.0.0.mca"))), "the kept backup uses it");
         assertEquals(before, fileCount(repository.resolve("lfs/objects")), "nothing was swept");
-        ExecutionException failure = assertThrows(ExecutionException.class,
-                () -> await(engine.git.compactCurrentStorage(world.id())));
-        assertTrue(failure.getCause().getMessage().contains("none of its large files were removed"), failure.toString());
+        GitStorageException failure = assertThrows(GitStorageException.class, () -> engine.git.compactNow(world.id()));
+        assertTrue(failure.getMessage().contains("none of its large files were removed"), failure.toString());
     }
 
     @Test
@@ -176,7 +176,7 @@ class GitStorageEndToEndTest {
         } finally {
             Files.setPosixFilePermissions(locked, PosixFilePermissions.fromString("rwx------"));
         }
-        await(engine.git.compactCurrentStorage(world.id()));
+        engine.git.compactNow(world.id());
         assertEquals(0, fileCount(engine.git.repositoryFor(world.id()).resolve("lfs/objects")), "the next try frees it");
     }
 

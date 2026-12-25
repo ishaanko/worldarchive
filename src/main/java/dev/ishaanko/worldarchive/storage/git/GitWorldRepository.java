@@ -309,16 +309,24 @@ final class GitWorldRepository {
         }
     }
 
-    Map<BackupId, GitVerification> proveRemote(List<BackupManifest> backups)
+    GitRemoteProofResult proveRemote(List<BackupManifest> backups)
             throws IOException, InterruptedException, GitStorageException {
-        if (remote.isEmpty()) {
-            throw new GitStorageException("This world has no Git remote in its settings.");
-        }
         requireReachable();
+        GitRemoteProof proof = remoteProof();
         return locked(() -> {
             repository.prepare();
-            return new GitRemoteProof(this, remote.get()).prove(backups);
+            return proof.prove(backups);
         });
+    }
+
+    Map<BackupId, String> restorableRemoteCommits() throws IOException, InterruptedException, GitStorageException {
+        GitRemoteProof proof = remoteProof();
+        return locked(() -> proof.branches().restorable());
+    }
+
+    private GitRemoteProof remoteProof() throws GitStorageException {
+        return new GitRemoteProof(this, remote.orElseThrow(() -> new GitStorageException(
+                "This world has no Git remote in its settings, so the copy there cannot be checked.")));
     }
 
     boolean deleteLocal(BackupId backupId) throws IOException, InterruptedException, GitStorageException {
