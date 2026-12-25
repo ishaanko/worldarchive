@@ -30,6 +30,20 @@ final class RuntimeNoticeStoreTest {
         assertEquals(List.of(BackgroundNotices.exitNotMade("The drive is full")), shown);
     }
 
+    /** A reason can hold a path, and each character of a path can take four bytes. */
+    @Test
+    void theLongestReasonIsKeptWhole() throws IOException {
+        RuntimeNoticeStore store = new RuntimeNoticeStore(folder.resolve("notice.txt"));
+        Notice longest = BackgroundNotices.exitNotMade("\uD83D\uDE00".repeat(300));
+
+        store.keep(longest);
+
+        List<Notice> shown = new ArrayList<>();
+        store.showKept(shown::add);
+        assertEquals(List.of(longest), shown);
+        assertEquals(List.of("\uD83D\uDE00".repeat(300)), longest.arguments());
+    }
+
     @Test
     void aNoticeThatWasNotShownYetIsNotReplaced() throws IOException {
         RuntimeNoticeStore store = new RuntimeNoticeStore(folder.resolve("notice.txt"));

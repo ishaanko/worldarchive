@@ -349,8 +349,7 @@ final class BackupOperationScreen<T> extends ColumnScreen {
     }
 
     private void fail(Throwable failure) {
-        boolean worldChanged = SafeText.unwrap(failure) instanceof CaptureChangedException;
-        state = worldChanged ? State.RETRYABLE : State.FINISHED;
+        state = SafeText.unwrap(failure) instanceof CaptureChangedException ? State.RETRYABLE : State.FINISHED;
         if (AsyncTasks.isCancellation(failure)) {
             presentation = cancelText
                     .map(cancel -> Presentation.finished(
@@ -362,12 +361,10 @@ final class BackupOperationScreen<T> extends ColumnScreen {
                             ChatFormatting.YELLOW,
                             List.of()));
         } else {
-            List<Component> lines = new ArrayList<>(literal(List.of(FailureMessages.text(failure))));
-            if (worldChanged) {
-                lines.add(Component.translatable("screen.worldarchive.operation.world_changed"));
-            }
             presentation = Presentation.finished(
-                    Component.translatable("screen.worldarchive.operation.failed"), ChatFormatting.RED, lines);
+                    Component.translatable("screen.worldarchive.operation.failed"),
+                    ChatFormatting.RED,
+                    literal(List.of(FailureMessages.text(failure))));
         }
         rebuildIfInitialized();
     }

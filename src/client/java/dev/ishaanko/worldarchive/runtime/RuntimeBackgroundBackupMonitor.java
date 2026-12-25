@@ -120,17 +120,18 @@ final class RuntimeBackgroundBackupMonitor implements BackgroundReports {
         }
     }
 
-    // A toast the manager dropped, because the player left a world since, is replaced, so the outcome is seen.
+    // A toast that is too small for the outcome, or that the manager dropped when the player left a world, is replaced.
     private void showOutcome(BackupProgressToast toast, Notice notice) {
-        BackupProgressToast target = toast;
-        if (target != null) {
-            cancellable.remove(target);
+        Component text = text(notice);
+        if (toast != null) {
+            cancellable.remove(toast);
+            if (shown(toast) && toast.finish(text, notice.severity())) {
+                return;
+            }
         }
-        if (target == null || !shown(target)) {
-            target = new BackupProgressToast(minecraft, text(notice));
-            minecraft.gui.toastManager().addToast(target);
-        }
-        target.finish(text(notice), notice.severity());
+        BackupProgressToast outcome = new BackupProgressToast(minecraft, text);
+        outcome.finish(text, notice.severity());
+        minecraft.gui.toastManager().addToast(outcome);
     }
 
     private boolean shown(BackupProgressToast toast) {

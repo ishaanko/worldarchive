@@ -1,13 +1,15 @@
 package dev.ishaanko.worldarchive.runtime;
 
+import dev.ishaanko.worldarchive.core.BackupNotListedException;
 import dev.ishaanko.worldarchive.model.BackupResult;
 import dev.ishaanko.worldarchive.model.SafeText;
 import dev.ishaanko.worldarchive.support.AsyncTasks;
 import java.util.List;
 import java.util.Optional;
+import java.util.stream.Collectors;
 
 public final class BackgroundNotices {
-    private static final int REASON_LIMIT = 200;
+    private static final int REASON_LIMIT = 300;
 
     private BackgroundNotices() {
     }
@@ -21,12 +23,12 @@ public final class BackgroundNotices {
             return notice(Notice.Severity.WARNING, "screen.worldarchive.notice.exit_cancelled");
         }
         if (failure != null) {
-            return exitNotMade(reason(failure));
+            return notListed(failure).orElseGet(() -> exitNotMade(reason(failure)));
         }
         return switch (result.status()) {
             case SUCCESS -> notice(Notice.Severity.SUCCESS, "screen.worldarchive.notice.exit_done");
             case PARTIAL_SUCCESS -> notice(Notice.Severity.WARNING, "screen.worldarchive.notice.exit_warnings");
-            case FAILED -> notice(Notice.Severity.ERROR, "screen.worldarchive.notice.exit_failed");
+            case FAILED -> exitNotMade(reasons(result));
             case SKIPPED -> notice(Notice.Severity.WARNING, "screen.worldarchive.notice.exit_skipped");
         };
     }
@@ -53,18 +55,32 @@ public final class BackgroundNotices {
             return Optional.empty();
         }
         if (failure != null) {
-            return Optional.of(scheduledNotMade(reason(failure)));
+            return notListed(failure).or(() -> Optional.of(scheduledNotMade(reason(failure))));
         }
         return switch (result.status()) {
             case SUCCESS, SKIPPED -> Optional.empty();
             case PARTIAL_SUCCESS -> Optional.of(notice(Notice.Severity.WARNING, "screen.worldarchive.notice.scheduled_warnings"));
-            case FAILED -> Optional.of(notice(Notice.Severity.WARNING, "screen.worldarchive.notice.scheduled_failed"));
+            case FAILED -> Optional.of(scheduledNotMade(reasons(result)));
         };
     }
 
     public static Notice scheduledNotMade(String reason) {
         return new Notice(Notice.Severity.WARNING, "screen.worldarchive.notice.scheduled_not_made",
                 List.of(SafeText.clean(reason, REASON_LIMIT)));
+    }
+
+    private static Optional<Notice> notListed(Throwable failure) {
+        return SafeText.unwrap(failure) instanceof BackupNotListedException
+                ? Optional.of(new Notice(Notice.Severity.WARNING, "screen.worldarchive.notice.not_listed",
+                        List.of(reason(failure))))
+                : Optional.empty();
+    }
+
+    // A backup without any copy is not in the list, so the notice is the only place that says why.
+    private static String reasons(BackupResult result) {
+        return result.destinations().stream()
+                .flatMap(destination -> destination.message().map(why -> destination.destination() + ": " + why).stream())
+                .collect(Collectors.joining(" "));
     }
 
     private static String reason(Throwable failure) {

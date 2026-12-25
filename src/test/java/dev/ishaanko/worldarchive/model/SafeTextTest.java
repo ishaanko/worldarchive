@@ -3,6 +3,7 @@ package dev.ishaanko.worldarchive.model;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.io.IOException;
+import java.nio.file.AccessDeniedException;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 import org.junit.jupiter.api.Test;
@@ -24,6 +25,8 @@ final class SafeTextTest {
 
         assertEquals("No space left", SafeText.from(wrapped, "Backup failed", 100));
         assertEquals("Backup failed", SafeText.from(new CompletionException(new IOException()), "Backup failed", 100));
+        assertEquals("Access was denied to level.dat",
+                SafeText.from(new AccessDeniedException("level.dat"), "Backup failed", 100));
     }
 
     @Test

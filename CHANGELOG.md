@@ -99,6 +99,14 @@
 - Converting old Git backups could report a failure after the backups were converted, when the
   freed space could not be measured. The converted backups then still showed as synced, although
   the remote held their old form.
+- The message about a world exit backup showed only the first two lines of its text, so it could end
+  in the middle of a sentence. It now grows with its text and stays longer when there is more to
+  read. The progress bar no longer covers the text.
+- When the world changed during a backup, the failure screen said so twice. It now says it once.
+- When a world exit or scheduled backup failed completely, the message sent you to the Backups
+  screen, which did not know the reason either. The message now gives the reason itself.
+- A file that WorldArchive may not open or cannot find is now reported as such, not only by its path.
+- Cancelling a world exit backup now says that a destination that already finished keeps its copy.
 
 ## 0.6.0 (2026-12-21)
 

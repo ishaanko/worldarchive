@@ -1,6 +1,8 @@
 package dev.ishaanko.worldarchive.model;
 
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AccessDeniedException;
+import java.nio.file.NoSuchFileException;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 
@@ -22,7 +24,18 @@ public final class SafeText {
     }
 
     public static String from(Throwable failure, String fallback, int maxCodePoints) {
-        return of(unwrap(failure).getMessage(), fallback, maxCodePoints);
+        return of(message(unwrap(failure)), fallback, maxCodePoints);
+    }
+
+    // Java gives these two only the path as their message.
+    private static String message(Throwable failure) {
+        return switch (failure) {
+            case AccessDeniedException denied when denied.getReason() == null ->
+                    "Access was denied to " + denied.getMessage();
+            case NoSuchFileException missing when missing.getReason() == null ->
+                    "This file or folder does not exist: " + missing.getMessage();
+            default -> failure.getMessage();
+        };
     }
 
     public static Throwable unwrap(Throwable failure) {

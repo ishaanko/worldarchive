@@ -29,7 +29,9 @@ final class BackgroundNoticesTest {
     void eachOutcomeHasOneSeverityAndOneText() {
         assertNotice(Notice.Severity.SUCCESS, "exit_done", BackgroundNotices.exitOutcome(SUCCESS, null));
         assertNotice(Notice.Severity.WARNING, "exit_warnings", BackgroundNotices.exitOutcome(PARTIAL, null));
-        assertNotice(Notice.Severity.ERROR, "exit_failed", BackgroundNotices.exitOutcome(FAILED, null));
+        Notice failed = BackgroundNotices.exitOutcome(FAILED, null);
+        assertNotice(Notice.Severity.ERROR, "exit_not_made", failed);
+        assertEquals(List.of("GIT: Disk full"), failed.arguments());
         assertNotice(Notice.Severity.WARNING, "exit_skipped", BackgroundNotices.exitOutcome(SKIPPED, null));
         Notice notMade = BackgroundNotices.exitOutcome(null, new CompletionException(new IllegalStateException("No space")));
         assertNotice(Notice.Severity.ERROR, "exit_not_made", notMade);
@@ -38,7 +40,7 @@ final class BackgroundNoticesTest {
         assertEquals(Optional.empty(), BackgroundNotices.scheduledOutcome(SUCCESS, null));
         assertEquals(Optional.empty(), BackgroundNotices.scheduledOutcome(SKIPPED, null));
         assertNotice(Notice.Severity.WARNING, "scheduled_warnings", BackgroundNotices.scheduledOutcome(PARTIAL, null).orElseThrow());
-        assertNotice(Notice.Severity.WARNING, "scheduled_failed", BackgroundNotices.scheduledOutcome(FAILED, null).orElseThrow());
+        assertNotice(Notice.Severity.WARNING, "scheduled_not_made", BackgroundNotices.scheduledOutcome(FAILED, null).orElseThrow());
     }
 
     @Test
