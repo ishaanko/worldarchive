@@ -44,9 +44,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.FileTime;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -126,6 +128,53 @@ class GitStorageEndToEndTest {
         assertEquals(List.of(backups.get(2)), engine.records(world.id()).stream()
                 .map(record -> record.manifest().backupId())
                 .toList());
+    }
+
+    /** Git exits 0 and answers "missing" for a blob whose header it cannot read. */
+    @Test
+    void aDeleteFreesNothingWhileGitCannotReadWhatAKeptBackupUses() throws Exception {
+        engine = start(root, Engine.onlyDestination(DestinationType.GIT));
+        TestWorld world = TestWorld.create(engine, "Unreadable");
+        BackupId deleted = engine.backupNow(world, BackupTrigger.MANUAL).backupId();
+        engine.clock.advance(Duration.ofMinutes(1));
+        world.write("level.dat", bytes(4_096, 74));
+        BackupId kept = engine.backupNow(world, BackupTrigger.MANUAL).backupId();
+        Path repository = engine.git.repositoryFor(world.id());
+        String pointer = git(repository, "rev-parse", commit(kept, world) + ":region/r.0.0.mca").strip();
+        damageInKeptPack(repository, pointer);
+        long before = fileCount(repository.resolve("lfs/objects"));
+
+        BackupResult result = delete(deleted);
+
+        assertEquals(BackupStatus.SUCCESS, result.status(), result.destinations().toString());
+        assertEquals(List.of(kept), await(engine.git.listSnapshots(Optional.of(world.id()))).stream()
+                .map(GitSnapshot::backupId)
+                .toList());
+        assertTrue(Files.exists(lfsObject(repository, world.files().get("region/r.0.0.mca"))), "the kept backup uses it");
+        assertEquals(before, fileCount(repository.resolve("lfs/objects")), "nothing was swept");
+        ExecutionException failure = assertThrows(ExecutionException.class,
+                () -> await(engine.git.compactCurrentStorage(world.id())));
+        assertTrue(failure.getCause().getMessage().contains("none of its large files were removed"), failure.toString());
+    }
+
+    @Test
+    void aFinishedDeleteIsNotReportedAsFailedWhenItsSpaceCannotBeFreed() throws Exception {
+        Assumptions.assumeTrue(Files.getFileStore(root).supportsFileAttributeView("posix"));
+        engine = start(root, Engine.onlyDestination(DestinationType.GIT));
+        TestWorld world = TestWorld.create(engine, "Locked objects");
+        BackupId backupId = engine.backupNow(world, BackupTrigger.MANUAL).backupId();
+        Path locked = Files.createDirectories(engine.git.repositoryFor(world.id()).resolve("lfs/objects/locked"));
+        Files.setPosixFilePermissions(locked, Set.of());
+        try {
+            BackupResult result = delete(backupId);
+
+            assertEquals(BackupStatus.SUCCESS, result.status(), result.destinations().toString());
+            assertTrue(engine.records(world.id()).isEmpty());
+        } finally {
+            Files.setPosixFilePermissions(locked, PosixFilePermissions.fromString("rwx------"));
+        }
+        await(engine.git.compactCurrentStorage(world.id()));
+        assertEquals(0, fileCount(engine.git.repositoryFor(world.id()).resolve("lfs/objects")), "the next try frees it");
     }
 
     @Test
@@ -425,6 +474,28 @@ class GitStorageEndToEndTest {
         rotten[rotten.length / 2] ^= 0x40;
         Path replacement = Files.write(object.resolveSibling("rotten"), rotten);
         Files.move(replacement, object, StandardCopyOption.REPLACE_EXISTING);
+    }
+
+    /** Git's gc does not read the blobs of a pack with a .keep file, so it succeeds despite the damage. */
+    private static void damageInKeptPack(Path repository, String blob) throws Exception {
+        git(repository, "repack", "-a", "-d", "-q", "--window=0");
+        Path index;
+        try (Stream<Path> packs = Files.list(repository.resolve("objects/pack"))) {
+            index = packs.filter(file -> file.toString().endsWith(".idx")).findFirst().orElseThrow();
+        }
+        String name = index.getFileName().toString().replace(".idx", "");
+        String[] entry = git(repository, "verify-pack", "-v", index.toString()).lines()
+                .filter(line -> line.startsWith(blob))
+                .findFirst()
+                .orElseThrow()
+                .split(" +");
+        int length = Integer.parseInt(entry[3]);
+        int offset = Integer.parseInt(entry[4]);
+        Files.createFile(index.resolveSibling(name + ".keep"));
+        Path pack = index.resolveSibling(name + ".pack");
+        byte[] bytes = Files.readAllBytes(pack);
+        Arrays.fill(bytes, offset, offset + length, (byte) 0xff);
+        Files.move(Files.write(index.resolveSibling("damaged"), bytes), pack, StandardCopyOption.REPLACE_EXISTING);
     }
 
     private static void deleteTree(Path folder) throws IOException {
