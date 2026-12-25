@@ -37,8 +37,13 @@ final class RuntimeBackgroundBackupMonitor implements BackgroundReports {
     void register() {
         // Toasts get no input of their own, so a click on a Cancel button is consumed here.
         ScreenEvents.AFTER_INIT.register((client, screen, width, height) -> {
-            ScreenMouseEvents.allowMouseClick(screen).register(
-                    (ignoredScreen, event) -> !event.isLeftMouse() || !clickToast(event.x(), event.y()));
+            ScreenMouseEvents.allowMouseClick(screen).register((ignoredScreen, event) -> {
+                if (!event.isLeftMouse()) {
+                    return true;
+                }
+                leftPressed = true;
+                return !clickToast(event.x(), event.y());
+            });
             leftPressed = true;
             ScreenEvents.afterExtract(screen).register((ignoredScreen, graphics) -> clickWithoutEvents());
         });
@@ -82,7 +87,7 @@ final class RuntimeBackgroundBackupMonitor implements BackgroundReports {
     }
 
     // RenderSystem.pumpEvents discards mouse events. The game calls it while a world loads or closes, and so does our
-    // quit screen, so ask the mouse itself. Elsewhere the event came first, and a second click on a toast does nothing.
+    // quit screen, so ask the mouse itself for a press that never came as an event.
     private void clickWithoutEvents() {
         boolean pressed = (SDLMouse.SDL_GetMouseState(null, null) & SDLMouse.SDL_BUTTON_LMASK) != 0;
         if (pressed && !leftPressed) {
