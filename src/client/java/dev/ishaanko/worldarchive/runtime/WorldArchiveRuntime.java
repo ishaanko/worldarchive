@@ -169,8 +169,7 @@ public final class WorldArchiveRuntime {
                 if (System.nanoTime() - deadline >= 0) {
                     return false;
                 }
-                // Not pumpEvents: it discards every click, also one on Cancel.
-                RenderSystem.pollEvents(events);
+                RenderSystem.pumpEvents(events);
                 minecraft.renderFrame(false);
             }
             return true;

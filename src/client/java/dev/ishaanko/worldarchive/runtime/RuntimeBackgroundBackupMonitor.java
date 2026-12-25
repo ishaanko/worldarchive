@@ -13,7 +13,6 @@ import net.fabricmc.fabric.api.client.screen.v1.ScreenMouseEvents;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.MouseHandler;
-import net.minecraft.client.gui.screens.LevelLoadingScreen;
 import net.minecraft.network.chat.Component;
 import org.lwjgl.sdl.SDLMouse;
 import org.slf4j.Logger;
@@ -27,7 +26,7 @@ final class RuntimeBackgroundBackupMonitor implements BackgroundReports {
 
     private final Set<BackupProgressToast> cancellable = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean keptNoticeShown = new AtomicBoolean();
-    private boolean pressedWhileLoading;
+    private boolean leftPressed;
 
     RuntimeBackgroundBackupMonitor(Minecraft minecraft, RuntimeNoticeStore notices, BooleanSupplier closing) {
         this.minecraft = minecraft;
@@ -40,10 +39,8 @@ final class RuntimeBackgroundBackupMonitor implements BackgroundReports {
         ScreenEvents.AFTER_INIT.register((client, screen, width, height) -> {
             ScreenMouseEvents.allowMouseClick(screen).register(
                     (ignoredScreen, event) -> !event.isLeftMouse() || !clickToast(event.x(), event.y()));
-            if (screen instanceof LevelLoadingScreen) {
-                pressedWhileLoading = true;
-                ScreenEvents.afterExtract(screen).register((ignoredScreen, graphics) -> clickWhileLoading());
-            }
+            leftPressed = true;
+            ScreenEvents.afterExtract(screen).register((ignoredScreen, graphics) -> clickWithoutEvents());
         });
         ClientTickEvents.END_CLIENT_TICK.register(client -> showKeptNotice());
     }
@@ -84,15 +81,16 @@ final class RuntimeBackgroundBackupMonitor implements BackgroundReports {
         return Component.translatable(notice.key(), notice.arguments().toArray());
     }
 
-    // The game discards every mouse event while a world it opens waits for the exit backup, so ask the mouse itself.
-    private void clickWhileLoading() {
+    // RenderSystem.pumpEvents discards mouse events. The game calls it while a world loads or closes, and so does our
+    // quit screen, so ask the mouse itself. Elsewhere the event came first, and a second click on a toast does nothing.
+    private void clickWithoutEvents() {
         boolean pressed = (SDLMouse.SDL_GetMouseState(null, null) & SDLMouse.SDL_BUTTON_LMASK) != 0;
-        if (pressed && !pressedWhileLoading) {
+        if (pressed && !leftPressed) {
             MouseHandler mouse = minecraft.mouseHandler;
             mouse.resyncMousePosition();
             clickToast(mouse.getScaledXPos(minecraft.getWindow()), mouse.getScaledYPos(minecraft.getWindow()));
         }
-        pressedWhileLoading = pressed;
+        leftPressed = pressed;
     }
 
     private boolean clickToast(double mouseX, double mouseY) {
