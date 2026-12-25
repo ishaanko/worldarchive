@@ -3,7 +3,6 @@ package dev.ishaanko.worldarchive.storage.zip;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.ByteBuffer;
 import java.util.Arrays;
@@ -36,22 +35,24 @@ class PackedDeflateTest {
             numbers.putLong(number);
         }
 
-        assertNull(PackedDeflate.deflate(numbers.array(), true));
-        assertNull(PackedDeflate.deflate("minecraft:stone".repeat(1_000).getBytes(), true));
+        assertNull(PackedDeflate.deflate(numbers.array(), false, true));
+        assertNull(PackedDeflate.deflate("minecraft:stone".repeat(1_000).getBytes(), false, true));
     }
 
     private static void assertReadsBack(byte[] raw) throws Exception {
-        byte[] packed = PackedDeflate.deflate(raw, true);
-        try (Inflater inflater = new Inflater(true)) {
-            inflater.setInput(packed);
-            byte[] read = new byte[raw.length + 1];
-            int length = 0;
-            for (int count = 1; count > 0; length += count) {
-                count = inflater.inflate(read, length, read.length - length);
+        for (boolean last : new boolean[] {false, true}) {
+            byte[] packed = PackedDeflate.deflate(raw, last, last);
+            try (Inflater inflater = new Inflater(true)) {
+                inflater.setInput(packed);
+                byte[] read = new byte[raw.length + 1];
+                int length = 0;
+                for (int count = 1; count > 0; length += count) {
+                    count = inflater.inflate(read, length, read.length - length);
+                }
+                assertArrayEquals(raw, Arrays.copyOf(read, length));
+                assertEquals(last, inflater.finished());
+                assertEquals(0, inflater.getRemaining());
             }
-            assertArrayEquals(raw, Arrays.copyOf(read, length));
-            assertTrue(inflater.finished());
-            assertEquals(0, inflater.getRemaining());
         }
     }
 }

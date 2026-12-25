@@ -3,13 +3,14 @@ package dev.ishaanko.worldarchive.storage.zip;
 import java.io.ByteArrayOutputStream;
 import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicReferenceArray;
-import java.util.zip.Deflater;
 
 /**
- * Deflates region files, which hold compressed chunks with zeros between them: only the zeros shrink, and the rest is
- * stored. zlib needs several times the processor time to save less than one percent more.
+ * Deflates region files, which hold compressed chunks with zeros between them: only the zeros and the file's header
+ * shrink, and the rest is stored. zlib needs several times the processor time to save less than one percent more.
  */
 final class PackedDeflate extends ByteArrayOutputStream {
+    /** Where each chunk is and when it was saved. */
+    private static final int HEADER_BYTES = 8_192;
     private static final int SHORTEST_RUN = 32;
     private static final int LONGEST_RUN = 4_096;
     private static final int LONGEST_STORED = 65_535;
@@ -17,20 +18,27 @@ final class PackedDeflate extends ByteArrayOutputStream {
     private static final int SAMPLE_STEP = 7;
     /** In compressed data two bytes are equal 1 time in 256. Up to 10% more than that still counts as compressed. */
     private static final double MOST_REPEATS = 1.1 / 256;
-    /** What zlib makes of a run of zeros, by its length. */
+    /** Closes an empty stored block. zlib ends all output it flushes with one. */
+    private static final byte[] NO_LENGTH = {0, 0, (byte) 0xff, (byte) 0xff};
+    /** What zlib makes of a run of zeros, by its length, up to the length of the stored block at its end. */
     private static final AtomicReferenceArray<byte[]> RUNS = new AtomicReferenceArray<>(LONGEST_RUN + 1);
 
     private final int[] samples = new int[256];
+    /** A stored block is started and its length comes next. */
+    private boolean blockStarted;
 
     private PackedDeflate(int size) {
         super(size);
     }
 
     /** Whole deflate blocks that end on a byte boundary, or null for data that is not compressed and needs zlib. */
-    static byte[] deflate(byte[] raw, boolean last) {
+    static byte[] deflate(byte[] raw, boolean first, boolean last) {
         PackedDeflate output = new PackedDeflate(raw.length + 1_024);
-        int stored = 0;
-        for (int index = 0; index < raw.length; index++) {
+        int stored = first ? Math.min(HEADER_BYTES, raw.length) : 0;
+        if (first) {
+            output.writeBytes(ParallelZipOutput.zlib(raw, 0, stored, false));
+        }
+        for (int index = stored; index < raw.length; index++) {
             int run = index;
             while (index < raw.length && raw[index] == 0) {
                 index++;
@@ -42,8 +50,10 @@ final class PackedDeflate extends ByteArrayOutputStream {
             }
         }
         output.store(raw, stored, raw.length);
+        output.finishBlock();
         if (last) {
-            output.storedBlock(1, raw, raw.length, 0);
+            output.write(1);
+            output.writeBytes(NO_LENGTH);
         }
         return output.looksCompressed() ? output.toByteArray() : null;
     }
@@ -53,23 +63,31 @@ final class PackedDeflate extends ByteArrayOutputStream {
             samples[raw[index] & 0xff]++;
         }
         for (int index = start; index < end; index += LONGEST_STORED) {
-            storedBlock(0, raw, index, Math.min(LONGEST_STORED, end - index));
+            int length = Math.min(LONGEST_STORED, end - index);
+            if (!blockStarted) {
+                write(0);
+            }
+            write(length);
+            write(length >> 8);
+            write(~length);
+            write(~length >> 8);
+            write(raw, index, length);
+            blockStarted = false;
         }
-    }
-
-    /** RFC 1951, section 3.2.4. The block starts on a byte boundary, so its three header bits fill a byte. */
-    private void storedBlock(int lastBlock, byte[] raw, int start, int length) {
-        write(lastBlock);
-        write(length);
-        write(length >> 8);
-        write(~length);
-        write(~length >> 8);
-        write(raw, start, length);
     }
 
     private void zeros(int length) {
         for (int left = length; left > 0; left -= LONGEST_RUN) {
+            finishBlock();
             writeBytes(run(Math.min(LONGEST_RUN, left)));
+            blockStarted = true;
+        }
+    }
+
+    private void finishBlock() {
+        if (blockStarted) {
+            writeBytes(NO_LENGTH);
+            blockStarted = false;
         }
     }
 
@@ -78,14 +96,10 @@ final class PackedDeflate extends ByteArrayOutputStream {
         if (known != null) {
             return known;
         }
-        try (Deflater deflater = new Deflater(Deflater.DEFAULT_COMPRESSION, true)) {
-            deflater.setInput(new byte[length]);
-            byte[] output = new byte[LONGEST_RUN];
-            int count = deflater.deflate(output, 0, output.length, Deflater.SYNC_FLUSH);
-            byte[] run = Arrays.copyOf(output, count);
-            RUNS.set(length, run);
-            return run;
-        }
+        byte[] flushed = ParallelZipOutput.zlib(new byte[length], 0, length, false);
+        byte[] run = Arrays.copyOf(flushed, flushed.length - NO_LENGTH.length);
+        RUNS.set(length, run);
+        return run;
     }
 
     private boolean looksCompressed() {

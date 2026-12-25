@@ -84,31 +84,32 @@ final class ParallelZipOutput implements AutoCloseable {
         container.close();
     }
 
+    /** Whole deflate blocks that end on a byte boundary. */
+    static byte[] zlib(byte[] raw, int start, int size, boolean last) {
+        byte[] output = new byte[size + 1_024];
+        int length = 0;
+        try (Deflater deflater = new Deflater(Deflater.DEFAULT_COMPRESSION, true)) {
+            deflater.setInput(raw, start, size);
+            if (last) {
+                deflater.finish();
+            }
+            int flush = last ? Deflater.NO_FLUSH : Deflater.SYNC_FLUSH;
+            int count;
+            while ((count = deflater.deflate(output, length, output.length - length, flush)) > 0) {
+                length += count;
+                if (length == output.length) {
+                    output = Arrays.copyOf(output, 2 * length);
+                }
+            }
+        }
+        return Arrays.copyOf(output, length);
+    }
+
     /** @param entry the entry this chunk starts, or null when it continues the last one */
     private record Chunk(ZipEntry entry, byte[] raw, ByteBuffer deflated) {
         static Chunk deflate(ZipEntry entry, byte[] raw, boolean region, boolean last) {
-            byte[] packed = region ? PackedDeflate.deflate(raw, last) : null;
-            return new Chunk(entry, raw, packed == null ? zlib(raw, last) : ByteBuffer.wrap(packed));
-        }
-
-        private static ByteBuffer zlib(byte[] raw, boolean last) {
-            byte[] output = new byte[raw.length + 1_024];
-            int length = 0;
-            try (Deflater deflater = new Deflater(Deflater.DEFAULT_COMPRESSION, true)) {
-                deflater.setInput(raw);
-                if (last) {
-                    deflater.finish();
-                }
-                int flush = last ? Deflater.NO_FLUSH : Deflater.SYNC_FLUSH;
-                int count;
-                while ((count = deflater.deflate(output, length, output.length - length, flush)) > 0) {
-                    length += count;
-                    if (length == output.length) {
-                        output = Arrays.copyOf(output, 2 * length);
-                    }
-                }
-            }
-            return ByteBuffer.wrap(output, 0, length);
+            byte[] packed = region ? PackedDeflate.deflate(raw, entry != null, last) : null;
+            return new Chunk(entry, raw, ByteBuffer.wrap(packed == null ? zlib(raw, 0, raw.length, last) : packed));
         }
     }
 
