@@ -31,6 +31,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -104,6 +105,23 @@ class GitRegionSnapshotsTest {
         assertEquals(DestinationStatus.FAILED, result.status());
         assertTrue(result.message().orElseThrow().contains(REGION), result.message().orElseThrow());
         assertEquals(1, await(store.listSnapshots(Optional.of(worldId))).size());
+    }
+
+    /** The settings can be saved or the game closed before the next backup, which then reuses these objects. */
+    @Test
+    void aFailedBackupLeavesNoObjectUnflushed() throws Exception {
+        Path world = world("Failed");
+        WorldId worldId = WorldId.create();
+        GitWorldRepository repository = new GitWorldRepository(worldId,
+                settings().withRepository(store.repositoryFor(worldId), Optional.empty()), new SystemGitCommandRunner());
+        BackupCapture capture = capture(world, worldId, START);
+        Files.write(world.resolve("level.dat"), RegionFileBuilder.payload(4_096, 5));
+
+        DestinationResult result = repository.createBackup(capture, ProgressListener.NO_OP);
+
+        assertEquals(DestinationStatus.FAILED, result.status());
+        assertTrue(lfsObjects(worldId) > 0, "the regions were stored before the backup failed");
+        assertEquals(Set.of(), repository.lfs().flushPlaced());
     }
 
     @Test
