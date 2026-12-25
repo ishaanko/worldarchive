@@ -22,6 +22,9 @@ import org.junit.jupiter.api.io.TempDir;
 
 /** How the runner starts, feeds, limits, reads and stops real processes. */
 class SystemGitCommandRunnerTest {
+    // Not the temporary folder: Windows cannot delete the folder of a process until some time after it was killed.
+    private static final Path WORKING_FOLDER = Path.of(System.getProperty("java.io.tmpdir"));
+
     @TempDir
     Path temporaryDirectory;
 
@@ -128,10 +131,7 @@ class SystemGitCommandRunnerTest {
             assertTrue(runner.run(command).successful());
             assertTrue(Duration.ofNanos(System.nanoTime() - started).compareTo(Duration.ofSeconds(10)) < 0);
         } finally {
-            long orphan = Long.parseLong(Files.readString(childPid));
-            ProcessHandle.of(orphan).ifPresent(ProcessHandle::destroyForcibly);
-            // Windows cannot delete the temporary folder while the process still runs in it.
-            assertEventuallyDead(orphan);
+            ProcessHandle.of(Long.parseLong(Files.readString(childPid))).ifPresent(ProcessHandle::destroyForcibly);
         }
     }
 
@@ -147,7 +147,7 @@ class SystemGitCommandRunnerTest {
 
     @Test
     void outputPastTheLimitIsCutAndFlagged() throws Exception {
-        GitCommand command = new GitCommand(fixture(List.of("output", "abc", "2000")), temporaryDirectory, Map.of(),
+        GitCommand command = new GitCommand(fixture(List.of("output", "abc", "2000")), WORKING_FOLDER, Map.of(),
                 GitCommand.Input.NONE, Optional.empty(), false, 1_024);
 
         GitCommandResult result = runner.run(command);
@@ -171,7 +171,7 @@ class SystemGitCommandRunnerTest {
     }
 
     private String environment(String name, Map<String, String> environment) throws IOException, InterruptedException {
-        GitCommand command = new GitCommand(fixture(List.of("environment", name)), temporaryDirectory, environment,
+        GitCommand command = new GitCommand(fixture(List.of("environment", name)), WORKING_FOLDER, environment,
                 GitCommand.Input.NONE, Optional.empty(), false, 1_024);
         GitCommandResult result = runner.run(command);
         assertTrue(result.successful());
@@ -179,11 +179,11 @@ class SystemGitCommandRunnerTest {
     }
 
     private GitCommand command(List<String> fixtureArguments, Optional<Duration> idleLimit, GitCommand.Input input) {
-        return new GitCommand(fixture(fixtureArguments), temporaryDirectory, Map.of(), input, idleLimit, false, 4_096);
+        return new GitCommand(fixture(fixtureArguments), WORKING_FOLDER, Map.of(), input, idleLimit, false, 4_096);
     }
 
     private GitCommand lfsUpload(List<String> fixtureArguments, Optional<Duration> idleLimit) {
-        return new GitCommand(fixture(fixtureArguments), temporaryDirectory, Map.of(), GitCommand.Input.NONE, idleLimit,
+        return new GitCommand(fixture(fixtureArguments), WORKING_FOLDER, Map.of(), GitCommand.Input.NONE, idleLimit,
                 true, 4_096);
     }
 
