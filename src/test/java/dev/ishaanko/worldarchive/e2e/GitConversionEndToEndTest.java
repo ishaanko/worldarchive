@@ -54,9 +54,12 @@ import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import jdk.jfr.Recording;
+import jdk.jfr.consumer.RecordingFile;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -205,6 +208,34 @@ class GitConversionEndToEndTest {
         assertEquals(commit, commit(world, backupId));
     }
 
+    @Test
+    void countingOldBackupsStartsNoGitProcessForEachNewOne() throws Exception {
+        engine = start(Engine.onlyDestination(DestinationType.GIT));
+        TestWorld world = regionWorld("Counted");
+        oldBackups(world, 1);
+        int processes = gitProcessesToCount(world, 1);
+
+        for (int index = 0; index < 3; index++) {
+            newBackup(world, 600 + index);
+        }
+
+        assertEquals(processes, gitProcessesToCount(world, 1));
+    }
+
+    /** Git answers "missing" for a snapshot it cannot follow, exactly as for one in the old format. */
+    @Test
+    void anUnreadableBackupFailsTheCountInsteadOfPassingForAnOldOrANewOne() throws Exception {
+        engine = start(Engine.onlyDestination(DestinationType.GIT));
+        TestWorld world = regionWorld("Unreadable");
+        oldBackups(world, 1);
+        BackupId unreadable = newBackup(world, 600);
+        Path repository = engine.git.repositoryFor(world.id());
+        String tree = git(repository, "rev-parse", GitSnapshot.refName(world.id(), unreadable) + "^{tree}").strip();
+        Files.delete(repository.resolve("objects").resolve(tree.substring(0, 2)).resolve(tree.substring(2)));
+
+        assertThrows(ExecutionException.class, () -> await(engine.git.oldFormatSnapshotCount(world.id())));
+    }
+
     /**
      * Three backups reach the remote in the old format and are converted here. Sync replaces
      * the remote's old form of the first; Delete removes the second although the remote still
@@ -268,6 +299,32 @@ class GitConversionEndToEndTest {
 
         assertEquals(List.of(backup), conversion.converted());
         assertEquals(imported, listed(backup));
+    }
+
+    private BackupId newBackup(TestWorld world, int seed) throws Exception {
+        engine.clock.advance(Duration.ofMinutes(1));
+        world.write(CHANGING, RegionFileBuilder.scattered(60, seed));
+        BackupId backupId = engine.backupNow(world, BackupTrigger.MANUAL).backupId();
+        assertEquals(2, storageFormat(world, backupId));
+        return backupId;
+    }
+
+    /** Counts the old backups, and returns how many Git processes that started in the world's repository. */
+    private int gitProcessesToCount(TestWorld world, int expected) throws Exception {
+        Path events = root.resolve("processes.jfr");
+        try (Recording recording = new Recording()) {
+            recording.enable("jdk.ProcessStart");
+            recording.start();
+            assertEquals(expected, await(engine.git.oldFormatSnapshotCount(world.id())));
+            recording.stop();
+            recording.dump(events);
+        }
+        String repository = engine.git.repositoryFor(world.id()).toString();
+        int processes = (int) RecordingFile.readAllEvents(events).stream()
+                .filter(event -> event.getString("command").contains(repository))
+                .count();
+        assertTrue(processes > 0, "the recording saw no Git process");
+        return processes;
     }
 
     /**

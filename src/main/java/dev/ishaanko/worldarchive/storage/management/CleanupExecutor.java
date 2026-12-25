@@ -63,9 +63,13 @@ final class CleanupExecutor {
             if (!before.fingerprint().equals(plan.fingerprint())) {
                 throw new IOException("Storage changed after the preview; review cleanup again");
             }
-            requireVerifiedSafetyFloor(before, plan.verifiedSafetyFloor());
+            DestinationType floorCopy = requireVerifiedSafetyFloor(before, plan.verifiedSafetyFloor());
+            Optional<BackupId> provenZip = Optional.of(plan.verifiedSafetyFloor())
+                    .filter(ignored -> floorCopy == DestinationType.ZIP);
             Map<BackupId, String> failures = new LinkedHashMap<>();
-            List<CleanupItem> items = withRemoteCopies(worldId, before, selected, failures);
+            List<CleanupItem> items = withRemoteCopies(worldId, before, selected, failures).stream()
+                    .filter(item -> keepsProvenZip(before, item, provenZip, failures))
+                    .toList();
             unlist(before, items);
             Map<BackupId, Set<DestinationType>> kept = deleteCopies(worldId, before, items, failures);
             List<String> warnings = new ArrayList<>();
@@ -98,22 +102,42 @@ final class CleanupExecutor {
         return plan.items().stream().filter(item -> request.selectedBackups().contains(item.backupId())).toList();
     }
 
-    private void requireVerifiedSafetyFloor(Snapshot snapshot, BackupId safetyFloor) throws Exception {
+    private DestinationType requireVerifiedSafetyFloor(Snapshot snapshot, BackupId safetyFloor) throws Exception {
         BackupRecord record = snapshot.record(safetyFloor).orElseThrow(() -> unverifiedFloor());
-        ZipArchiveSize archive = snapshot.zipArchives().get(safetyFloor);
-        if (archive != null && verified(record, DestinationType.ZIP)) {
-            try {
-                if (snapshot.zipStore().verify(archive.archivePath()).valid()) {
-                    return;
-                }
-            } catch (IOException unreadable) {
-            }
+        if (snapshot.zipArchives().containsKey(safetyFloor) && verified(record, DestinationType.ZIP)
+                && zipIsIntact(snapshot, safetyFloor)) {
+            return DestinationType.ZIP;
         }
         if (snapshot.localGitSnapshots().containsKey(safetyFloor) && verified(record, DestinationType.GIT)
                 && AsyncTasks.await(git.verifyCurrentSnapshot(snapshot.world().worldId(), safetyFloor)).valid()) {
-            return;
+            return DestinationType.GIT;
         }
         throw unverifiedFloor();
+    }
+
+    // The plan deletes a protected local Git copy because the ZIP stays, so that ZIP must be good now.
+    private static boolean keepsProvenZip(
+            Snapshot snapshot,
+            CleanupItem item,
+            Optional<BackupId> provenZip,
+            Map<BackupId, String> failures) {
+        BackupId backupId = item.backupId();
+        boolean reliesOnZip = item.removeGit() && !item.removeZip()
+                && CleanupPlanner.keepsIntactZip(snapshot, snapshot.record(backupId).orElseThrow());
+        if (!reliesOnZip || provenZip.filter(backupId::equals).isPresent() || zipIsIntact(snapshot, backupId)) {
+            return true;
+        }
+        failures.put(backupId, "The ZIP copy of this backup is damaged or cannot be read, so its local Git copy was not"
+                + " deleted. Verify this backup, then review cleanup again.");
+        return false;
+    }
+
+    private static boolean zipIsIntact(Snapshot snapshot, BackupId backupId) {
+        try {
+            return snapshot.zipStore().verify(snapshot.zipArchives().get(backupId).archivePath()).valid();
+        } catch (IOException unreadable) {
+            return false;
+        }
     }
 
     // An item whose promised remote copy is gone, or cannot be checked, loses nothing.

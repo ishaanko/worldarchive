@@ -76,11 +76,9 @@ final class StorageOverviewBuilder {
         List<BackupRecord> records = catalog.list(worldId);
         ZipBackupStore zipStore = zipStores.store(worldId);
         Map<BackupId, ZipArchiveSize> zipArchives = new HashMap<>();
-        long zipBytes = 0;
-        for (ZipArchiveSize archive : zipStore.listSizes(worldId)) {
-            zipArchives.put(archive.backupId(), archive);
-            zipBytes = Math.addExact(zipBytes, archive.bytes());
-        }
+        List<ZipArchiveSize> archives = zipStore.listSizes(worldId);
+        archives.forEach(archive -> zipArchives.put(archive.backupId(), archive));
+        long zipBytes = totalBytes(archives);
         Map<BackupId, GitSnapshot> gitSnapshots = new HashMap<>();
         for (GitSnapshot snapshot : AsyncTasks.await(git.listSnapshots(Optional.of(worldId)))) {
             gitSnapshots.put(snapshot.backupId(), snapshot);
@@ -96,26 +94,38 @@ final class StorageOverviewBuilder {
     }
 
     StorageOverview build(Snapshot snapshot) {
-        Instant now = clock.instant();
-        List<StorageForecast.Sample> samples = new ArrayList<>();
-        try {
-            samples.addAll(history.load(snapshot.world().worldId()));
-        } catch (IOException damaged) {
-            LOGGER.warn("The storage history of world {} could not be read: {}", snapshot.world().worldId(),
-                    SafeText.from(damaged, "it is damaged", 512));
-        }
-        samples.add(new StorageForecast.Sample(now, snapshot.totalBytes()));
-        StorageForecast forecast = StorageForecast.of(
-                snapshot.world().storagePolicy(), snapshot.totalBytes(), now, samples);
-        boolean recommended = forecast.state() == StorageForecast.State.REACHED
-                || forecast.daysRemaining().stream().anyMatch(days -> days <= REVIEW_WINDOW_DAYS);
+        StorageForecast forecast = forecast(snapshot.world(), snapshot.totalBytes());
         return new StorageOverview(
                 snapshot.world().storagePolicy(),
                 snapshot.gitBytes(),
                 snapshot.zipBytes(),
                 snapshot.unmeteredStoragePresent(),
                 forecast,
-                recommended);
+                reviewRecommended(forecast));
+    }
+
+    // The world list asks this for every world at once, so it must not read the catalog or start Git.
+    boolean reviewRecommended(WorldConfig world) throws IOException {
+        long zipBytes = totalBytes(zipStores.store(world.worldId()).listSizes(world.worldId()));
+        return reviewRecommended(forecast(world, Math.addExact(repositoryBytes(world.worldId()), zipBytes)));
+    }
+
+    private static boolean reviewRecommended(StorageForecast forecast) {
+        return forecast.state() == StorageForecast.State.REACHED
+                || forecast.daysRemaining().stream().anyMatch(days -> days <= REVIEW_WINDOW_DAYS);
+    }
+
+    private StorageForecast forecast(WorldConfig world, long totalBytes) {
+        Instant now = clock.instant();
+        List<StorageForecast.Sample> samples = new ArrayList<>();
+        try {
+            samples.addAll(history.load(world.worldId()));
+        } catch (IOException damaged) {
+            LOGGER.warn("The storage history of world {} could not be read: {}", world.worldId(),
+                    SafeText.from(damaged, "it is damaged", 512));
+        }
+        samples.add(new StorageForecast.Sample(now, totalBytes));
+        return StorageForecast.of(world.storagePolicy(), totalBytes, now, samples);
     }
 
     void recordSample(WorldId worldId, long totalBytes) {
@@ -129,6 +139,10 @@ final class StorageOverviewBuilder {
             LOGGER.warn("The storage history of world {} could not be saved: {}", worldId,
                     SafeText.from(failure, "it cannot be written", 512));
         }
+    }
+
+    private static long totalBytes(List<ZipArchiveSize> archives) {
+        return archives.stream().mapToLong(ZipArchiveSize::bytes).reduce(0, Math::addExact);
     }
 
     long repositoryBytes(WorldId worldId) throws IOException {

@@ -17,9 +17,11 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.slf4j.Logger;
@@ -93,13 +95,37 @@ final class GitSnapshotConverter {
 
     int oldFormatCount() throws IOException, InterruptedException, GitStorageException {
         int count = 0;
-        for (GitSnapshot snapshot : world.snapshots()) {
+        List<GitSnapshot> snapshots = world.snapshots();
+        Set<String> bucketed = bucketedCommits(snapshots);
+        for (GitSnapshot snapshot : snapshots) {
+            if (bucketed.contains(snapshot.commitId())) {
+                continue;
+            }
             Optional<Map<String, GitLfsPointer>> regions = wholeFileRegions(snapshot);
             if (regions.isPresent() && anyBucketable(regions.get().values())) {
                 count++;
             }
         }
         return count;
+    }
+
+    // Git also answers "missing" for a snapshot it cannot follow, so one that is not named here must still be read.
+    private Set<String> bucketedCommits(List<GitSnapshot> snapshots)
+            throws IOException, InterruptedException, GitStorageException {
+        String folder = GitRegionFile.TREE_FOLDER.substring(0, GitRegionFile.TREE_FOLDER.length() - 1);
+        String request = snapshots.stream()
+                .map(snapshot -> snapshot.commitId() + ":" + folder + "\n")
+                .collect(Collectors.joining());
+        Set<String> bucketed = new HashSet<>();
+        repository.stream(GitCommand.Input.utf8(request), output -> {
+            GitObjectStream answers = new GitObjectStream(output);
+            for (GitSnapshot snapshot : snapshots) {
+                if (answers.next(snapshot.commitId()).type().equals("tree")) {
+                    bucketed.add(snapshot.commitId());
+                }
+            }
+        }, "cat-file", "--batch-check");
+        return bucketed;
     }
 
     private Optional<List<GitRegionFile>> convert(GitSnapshot snapshot, Map<String, GitLfsPointer> wholeRegions,
