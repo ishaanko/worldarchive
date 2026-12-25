@@ -83,6 +83,15 @@ class TransferProgressTest {
         assertTrue(silence < LIMIT / 2, "waited " + silence + " s although the object moved");
     }
 
+    /** The small object is refused at once, and the large one needs longer than any limit. */
+    @Test
+    void aLargeObjectIsStillProgressAfterAnotherOneWasRefused() {
+        int silence = longestWait(1_200, second -> (second < 2 ? "upload 1/2 20480/20480 region/r.0.0.mca\n" : "")
+                + "upload 2/2 " + (second + 1) * 20_000 + "/33554432 data/big map.dat\n", _ -> "0/2");
+
+        assertTrue(silence < LIMIT / 2, "waited " + silence + " s although the object moved");
+    }
+
     private static int longestWait(int seconds, IntFunction<String> transfers, IntFunction<String> count) {
         TransferProgress progress = new TransferProgress(Duration.ofSeconds(LIMIT));
         int longest = 0;

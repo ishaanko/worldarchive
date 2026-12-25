@@ -10,7 +10,8 @@ import java.util.regex.Pattern;
 // progress line, so its output never stops, and the buffers take the first part of an object each time. Two things show
 // progress. More objects are open than ever before: Git LFS opens another one only when one arrived or was taken back.
 // Or one object moves for longer than buffers usually last. That can also be a server that takes everything and
-// confirms nothing, so once an object was sent whole and taken back, it counts for one more limit at most.
+// confirms nothing. So when an object was sent whole and taken back, and no other arrives within one limit, only an
+// object that moves for longer than the limit still counts.
 final class TransferProgress {
     private static final Pattern LFS_LINE =
             Pattern.compile("(?:Up|Down)loading LFS objects: +\\d+% \\((\\d+)/(\\d+)\\).*");
@@ -60,8 +61,9 @@ final class TransferProgress {
             return false;
         }
         openBytes.put(object, bytes);
-        boolean advanced = now - movingSince.computeIfAbsent(object, _ -> now) > bufferNanos
-                && (unconfirmedSince == null || now - unconfirmedSince < limitNanos);
+        boolean doubtful = unconfirmedSince != null && now - unconfirmedSince > limitNanos;
+        long moving = now - movingSince.computeIfAbsent(object, _ -> now);
+        boolean advanced = moving > (doubtful ? limitNanos : bufferNanos);
         if (openBytes.size() > mostOpen) {
             mostOpen = openBytes.size();
             unconfirmedSince = null;
