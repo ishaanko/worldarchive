@@ -17,6 +17,7 @@ import dev.ishaanko.worldarchive.model.DestinationResult;
 import dev.ishaanko.worldarchive.model.DestinationStatus;
 import dev.ishaanko.worldarchive.model.ProgressListener;
 import dev.ishaanko.worldarchive.storage.git.LfsTestServer;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
@@ -73,15 +74,17 @@ class UploadMessagesEndToEndTest {
 
     @Test
     void gitIsNotSignedIn() throws Exception {
-        String notSignedIn = "Git on this computer is not signed in to " + host + ". " + signIn() + ", then choose Sync.";
+        String cause = "Git could not sign in to " + host + " on its own. ";
         server.refuseQuestions(401, "Requires authentication");
         String largeFiles = syncMessage();
-        assertTrue(largeFiles.startsWith(notSignedIn + SAFE), largeFiles);
+        assertTrue(largeFiles.startsWith(cause), largeFiles);
+        assertTrue(largeFiles.contains(signIn() + ", then choose Sync." + SAFE), largeFiles);
 
         askServerForTheRepository();
         server.refuseGit(401, "");
-        assertEquals(notSignedIn + SAFE + "fatal: could not read Username for '" + server.url()
-                + "': terminal prompts disabled", syncMessage());
+        String repository = syncMessage();
+        assertTrue(repository.startsWith(cause) && repository.endsWith(signIn() + ", then choose Sync." + SAFE
+                + "fatal: could not read Username for '" + server.url() + "': terminal prompts disabled"), repository);
     }
 
     @Test
@@ -93,8 +96,8 @@ class UploadMessagesEndToEndTest {
 
         String message = syncMessage();
 
-        assertTrue(message.startsWith(host + " refused the user name, password or token that Git used. " + signIn()
-                + " again, then choose Sync." + SAFE), message);
+        assertTrue(message.startsWith(host + " refused the user name, password or token that Git used. "), message);
+        assertTrue(message.contains(signIn() + " again, then choose Sync." + SAFE), message);
         assertTrue(message.contains("fatal: Authentication failed for "), message);
         assertTrue(!message.contains("hunter2"), message);
     }
@@ -106,6 +109,34 @@ class UploadMessagesEndToEndTest {
         assertEquals(host + " has no repository at this address, or the account that Git uses may not open it. Check"
                 + " the Git remote's address and the account, then choose Sync." + SAFE + "fatal: repository '"
                 + server.url() + "/world.git/' not found", syncMessage());
+    }
+
+    @Test
+    void theAccountMayNotUseTheRepository() throws Exception {
+        String denied = host + " did not allow this. Check that the account Git uses may use the repository, then choose"
+                + " Sync." + SAFE;
+        server.refuseQuestions(403, "");
+        assertTrue(syncMessage().startsWith(denied + "batch response: "), syncMessage());
+
+        askServerForTheRepository();
+        server.refuseGit(403, "");
+        assertTrue(syncMessage().startsWith(denied + "fatal: unable to access "), syncMessage());
+    }
+
+    /** Sync cannot help: the file is in the backup outside Git LFS. The line is the one of GitHub. */
+    @Test
+    void aFileOutsideGitLfsIsOverTheLimitOfGitHub() throws Exception {
+        String github = "error: File data/big.sqlite is 512.00 MB; this exceeds GitHub's file size limit of 100.00 MB";
+        Path hook = remote.resolve("hooks/pre-receive");
+        Files.createDirectories(hook.getParent());
+        Files.writeString(hook, "#!/bin/sh\necho \"" + github + "\" >&2\nexit 1\n");
+        hook.toFile().setExecutable(true);
+
+        String message = syncMessage();
+
+        assertTrue(message.startsWith("A file in this backup is over GitHub's limit for files outside Git LFS. Add its"
+                + " type to \"LFS patterns\" in the settings and make a new backup." + SAFE), message);
+        assertTrue(message.contains(github) && !message.contains("Sync"), message);
     }
 
     @Test
@@ -149,7 +180,8 @@ class UploadMessagesEndToEndTest {
 
     private String signIn() {
         return "Run \"echo url=" + server.url()
-                + "/ | git credential fill | git credential approve\" in a terminal and sign in";
+                + "/ | git credential fill | git credential approve\" in a terminal"
+                + " (copy it from WorldArchive's README) and sign in";
     }
 
     private void askServerForTheRepository() throws Exception {
