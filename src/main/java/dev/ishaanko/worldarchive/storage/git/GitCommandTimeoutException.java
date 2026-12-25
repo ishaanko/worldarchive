@@ -8,7 +8,8 @@ public final class GitCommandTimeoutException extends IOException {
 
     public GitCommandTimeoutException(Duration idleLimit) {
         super(OPENING + describe(idleLimit)
-                + " and was stopped. Check the network connection and try again.");
+                + " and was stopped. Check the network connection, or try again later: the server may have asked Git"
+                + " to wait.");
     }
 
     /** Whether a result's message, which is all that is left of the exception there, reports this timeout. */

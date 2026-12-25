@@ -15,7 +15,7 @@ public record BackupOutcomeSummary(
         BackupStatus status,
         String headline,
         List<String> lines) {
-    private static final int MAXIMUM_DETAIL_LENGTH = 160;
+    private static final int MAXIMUM_DETAIL_LENGTH = 400;
 
     public static BackupOutcomeSummary from(BackupOperation operation, BackupResult result) {
         return switch (operation) {
