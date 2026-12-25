@@ -35,11 +35,6 @@
 
 ### Fixed
 
-- The message about a world exit backup showed only the first two lines of its text, so it could end
-  in the middle of a sentence. It now grows with its text and stays longer when there is more to
-  read. The progress bar no longer covers the text.
-- When the world changed during a backup, the failure screen said so twice. It now says it once.
-- Cancelling a world exit backup now says that a destination that already finished keeps its copy.
 - A Git backup could be shown as synced although the remote had refused one of its large files, so
   it could not be restored from there. This happened with a damaged file on servers such as
   Forgejo. A backup is now marked as synced and listed on the remote only when every large file
@@ -101,6 +96,11 @@
 - Converting old Git backups could report a failure after the backups were converted, when the
   freed space could not be measured. The converted backups then still showed as synced, although
   the remote held their old form.
+- The message about a world exit backup showed only the first two lines of its text, so it could end
+  in the middle of a sentence. It now grows with its text and stays longer when there is more to
+  read. The progress bar no longer covers the text.
+- When the world changed during a backup, the failure screen said so twice. It now says it once.
+- Cancelling a world exit backup now says that a destination that already finished keeps its copy.
 
 ## 0.6.0 (2026-12-21)
 
