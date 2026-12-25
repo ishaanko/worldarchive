@@ -25,6 +25,7 @@ import dev.ishaanko.worldarchive.storage.management.ManagedStorageService;
 import dev.ishaanko.worldarchive.storage.zip.ZipBackupBackend;
 import dev.ishaanko.worldarchive.storage.zip.ZipBackupStoreResolver;
 import dev.ishaanko.worldarchive.support.AsyncTasks;
+import dev.ishaanko.worldarchive.support.LockedFile;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Clock;
@@ -36,6 +37,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
@@ -46,6 +48,7 @@ public final class ServiceGraph {
     private static final int MESSAGE_LIMIT = 512;
     private final DefaultDestinations defaults;
     private final FileBackupCatalog catalog;
+    private final LockedFile catalogLock;
     private final FileWorldInventoryStore inventories;
     private final FileSystemBackupCaptureFactory captures;
     private final WorldIdentityStore identities = new WorldIdentityStore();
@@ -56,6 +59,10 @@ public final class ServiceGraph {
     private final LockingWorldOperationGate operationGate = new LockingWorldOperationGate();
     private final RestoredWorldMetadataFinalizer finalizer;
     private final ExecutorService executor;
+    // Only the scan and the cleanup of a start, so stopping them reaches no other task or Git process.
+    private final ExecutorService startWork = Executors.newThreadPerTaskExecutor(
+            Thread.ofVirtual().name("worldarchive-start-", 0).factory());
+    private final CompletableFuture<Void> startWorkStopped = new CompletableFuture<>();
     private final Clock clock;
     private final ConfigurationGate gate;
 
@@ -77,6 +84,7 @@ public final class ServiceGraph {
         this.clock = clock;
         this.defaults = new DefaultDestinations(root);
         this.catalog = new FileBackupCatalog(root.resolve("catalog.json"));
+        this.catalogLock = new LockedFile(root.resolve("catalog.json"));
         this.inventories = new FileWorldInventoryStore(root.resolve("inventories"));
         this.importSources = new FileImportSourceRegistry(root.resolve("import-sources.json"));
         this.deletions = new FileBackupDeletionRegistry(root.resolve("deleted-backups.txt"));
@@ -98,7 +106,7 @@ public final class ServiceGraph {
         if (current != null && current.config().equals(resolved)) {
             return Optional.empty();
         }
-        RuntimeState state = build(resolved);
+        RuntimeState state = build(resolved, executor);
         current = state;
         open.add(state);
         return Optional.of(state);
@@ -117,8 +125,12 @@ public final class ServiceGraph {
             return tools;
         }
         ConfigurationGate.Permit permit = gate.enterSettingsWork();
-        CompletableFuture<Void> scan = state.imports().rebuildLocal().handle((summary, failure) -> {
-            if (failure != null) {
+        FileBackupImportService stoppable = build(state.config(), startWork).imports();
+        CompletableFuture<Void> scan = stoppable.rebuildLocal().handle((summary, failure) -> {
+            if (startWork.isShutdown()) {
+                LOGGER.info("The game closed while WorldArchive listed the backups in its folders;"
+                        + " the next start lists them again");
+            } else if (failure != null) {
                 LOGGER.warn("WorldArchive could not list the backups in its folders: {}",
                         SafeText.from(failure, "the folders could not be read", MESSAGE_LIMIT));
             } else if (summary.conflicts() > 0 || summary.issues() > 0) {
@@ -126,8 +138,41 @@ public final class ServiceGraph {
             }
             return (Void) null;
         }).toCompletableFuture();
-        scan.whenComplete((ignored, failure) -> permit.close());
+        CompletableFuture.anyOf(scan, startWorkStopped).whenComplete((ignored, failure) -> permit.close());
         return CompletableFuture.allOf(tools, scan);
+    }
+
+    /** Removes the world copies that a crash left behind; what a quit cuts off, the next start removes. */
+    public CompletionStage<Void> removeAbandonedCaptures() {
+        return AsyncTasks.run(startWork, () -> {
+            try {
+                captures.removeAbandonedCaptures();
+            } catch (IOException failure) {
+                LOGGER.warn("Old world copies could not be removed: {}", SafeText.from(failure, "no reason", 300));
+            }
+        });
+    }
+
+    /**
+     * For a quit: stops the scan and the cleanup of this start. The scan after a damaged backup list goes on, because
+     * only this run asks the remotes which of the lost backups they hold.
+     */
+    public void stopStartWork() {
+        AsyncTasks.run(executor, () -> {
+            try {
+                // The lock keeps the interrupt out of a repair, which moves the list aside and then writes it again.
+                catalogLock.withLock(() -> {
+                    if (!catalog.lostRecords()) {
+                        startWork.shutdownNow();
+                        startWorkStopped.complete(null);
+                    }
+                    return null;
+                });
+            } catch (IOException failure) {
+                LOGGER.warn("The scan of the backup folders could not be stopped: {}",
+                        SafeText.from(failure, "no reason was given", MESSAGE_LIMIT));
+            }
+        });
     }
 
     public CompletionStage<Void> checkGitTools(RuntimeState state) {
@@ -195,6 +240,7 @@ public final class ServiceGraph {
         if (workFinished && executor.awaitTermination(grace.toNanos(), TimeUnit.NANOSECONDS)) {
             return true;
         }
+        startWork.shutdownNow();
         executor.shutdownNow();
         return executor.awaitTermination(grace.toNanos(), TimeUnit.NANOSECONDS);
     }
@@ -249,7 +295,7 @@ public final class ServiceGraph {
         }
     }
 
-    private RuntimeState build(WorldArchiveConfig config) {
+    private RuntimeState build(WorldArchiveConfig config, ExecutorService workers) {
         RuntimeStoragePaths paths = RuntimeStoragePaths.from(config);
         WorldGitSnapshotStore git = new WorldGitSnapshotStore(
                 GitBackendSettings.from(config.git(), origin(paths.gitRepository()), clock),
@@ -257,7 +303,7 @@ public final class ServiceGraph {
                         .filter(world -> world.remoteUrl().isPresent())
                         .collect(Collectors.toUnmodifiableMap(WorldConfig::worldId, world -> world.remoteUrl().get())),
                 new SystemGitCommandRunner(),
-                executor);
+                workers);
         ZipBackupStoreResolver zipStores = new RuntimeZipBackupStores(paths, this::origin);
         RuntimeDestinationSelector selector =
                 new RuntimeDestinationSelector(config, List.of(git, new ZipBackupBackend(zipStores)));
@@ -270,15 +316,15 @@ public final class ServiceGraph {
                 git,
                 selector,
                 new SerializedBackupCoordinator(
-                        catalog, captures, inventories, selector, captureMutex, operationGate, executor, clock),
+                        catalog, captures, inventories, selector, captureMutex, operationGate, workers, clock),
                 new BackupRecoveryService(
-                        catalog, git, zipStores, importSources, deletions, identities, finalizer, executor,
+                        catalog, git, zipStores, importSources, deletions, identities, finalizer, workers,
                         operationGate, clock),
                 new FileBackupImportService(
                         catalog, importSources, deletions, git, zipStores, () -> configuredWorlds, operationGate,
-                        executor, clock),
+                        workers, clock),
                 new ManagedStorageService(
-                        () -> config, catalog, deletions, git, zipStores, history, operationGate, executor, clock,
+                        () -> config, catalog, deletions, git, zipStores, history, operationGate, workers, clock,
                         clock.getZone()));
     }
 }

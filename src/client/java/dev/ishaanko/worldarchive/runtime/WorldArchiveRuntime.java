@@ -9,9 +9,7 @@ import dev.ishaanko.worldarchive.model.SafeText;
 import dev.ishaanko.worldarchive.model.WorldId;
 import dev.ishaanko.worldarchive.settings.ClientSettingsAccess;
 import dev.ishaanko.worldarchive.settings.SettingsService;
-import dev.ishaanko.worldarchive.support.AsyncTasks;
 import dev.ishaanko.worldarchive.ui.BackupClientFacade;
-import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
@@ -95,14 +93,7 @@ public final class WorldArchiveRuntime {
     private void start() {
         new FabricLifecycle(live, this::shutdown).register();
         monitor.register();
-        // A crash can leave world copies behind; removing them may take a while, so never on the render thread.
-        AsyncTasks.run(workers, () -> {
-            try {
-                graph.captures().removeAbandonedCaptures();
-            } catch (IOException failure) {
-                LOGGER.warn("Old world copies could not be removed: {}", SafeText.from(failure, "no reason", 300));
-            }
-        });
+        graph.removeAbandonedCaptures();
         SettingsService settings = ClientSettingsAccess.service();
         settings.addConfigurationGuard(graph::admitSettingsChange);
         settings.addConfigurationListener(this::reload);
@@ -142,6 +133,7 @@ public final class WorldArchiveRuntime {
             return;
         }
         live.close();
+        graph.stopStartWork();
         try {
             boolean finished = minecraft.isSameThread()
                     ? awaitWorkShowingScreen()
