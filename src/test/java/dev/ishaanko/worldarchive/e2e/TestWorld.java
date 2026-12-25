@@ -2,6 +2,7 @@ package dev.ishaanko.worldarchive.e2e;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import dev.ishaanko.worldarchive.config.WorldIdentityStore;
@@ -49,6 +50,7 @@ record TestWorld(WorldId id, Path path, String name) {
     static void deleteTree(Path folder) throws IOException {
         assertTrue(Files.isDirectory(folder), folder + " is there to delete");
         FileSystemSafety.deleteTree(folder);
+        assertFalse(Files.exists(folder), folder + " is gone");
     }
 
     Map<String, byte[]> files() throws IOException {
