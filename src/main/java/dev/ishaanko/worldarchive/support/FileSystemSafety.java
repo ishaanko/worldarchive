@@ -75,11 +75,12 @@ public final class FileSystemSafety {
 
     /** Takes no lock, so files and folders may disappear under it. One that cannot be read fails it: it is never left out. */
     public static long treeBytes(Path tree) throws IOException {
-        if (!Files.exists(tree, LinkOption.NOFOLLOW_LINKS)) {
+        try {
+            if (!Files.readAttributes(tree, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS).isDirectory()) {
+                throw new IOException(tree + " is not a folder");
+            }
+        } catch (NoSuchFileException missing) {
             return 0;
-        }
-        if (!Files.isDirectory(tree, LinkOption.NOFOLLOW_LINKS)) {
-            throw new IOException(tree + " is not a folder");
         }
         return bytesUnder(tree, tree, READ_ATTEMPTS);
     }
