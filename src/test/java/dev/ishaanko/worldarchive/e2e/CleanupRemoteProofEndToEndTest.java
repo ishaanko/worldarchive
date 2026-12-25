@@ -259,7 +259,9 @@ class CleanupRemoteProofEndToEndTest {
         Path repository = engine.git.repositoryFor(world.id());
         String lost = git(repository, "rev-parse",
                 "refs/heads/worldarchive/" + world.id() + "/" + made.getLast() + ":level.dat").strip();
-        Files.delete(repository.resolve("objects").resolve(lost.substring(0, 2)).resolve(lost.substring(2)));
+        Path object = repository.resolve("objects").resolve(lost.substring(0, 2)).resolve(lost.substring(2));
+        assertTrue(object.toFile().setWritable(true), "Windows does not delete a read-only file");
+        Files.delete(object);
 
         CleanupResult result = cleanUp(Set.of(made.getFirst()));
 
