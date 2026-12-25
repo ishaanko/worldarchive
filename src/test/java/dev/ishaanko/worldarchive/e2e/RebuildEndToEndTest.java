@@ -24,6 +24,7 @@ import dev.ishaanko.worldarchive.model.DestinationType;
 import dev.ishaanko.worldarchive.model.ProgressListener;
 import dev.ishaanko.worldarchive.model.SyncStatus;
 import java.io.OutputStream;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -135,6 +136,7 @@ class RebuildEndToEndTest {
     // A remote that reads its settings from a pipe holds the scan at the first world until the pipe closes.
     @Test
     void aWorldThatChangesWhileTheScanIsAtAnotherIsReadAgain() throws Exception {
+        assumeTrue(FileSystems.getDefault().supportedFileAttributeViews().contains("posix"), "Windows has no mkfifo");
         Path pipe = root.resolve("pipe");
         assertEquals(0, new ProcessBuilder("mkfifo", pipe.toString()).start().waitFor());
         List<TestWorld> worlds = new ArrayList<>();
