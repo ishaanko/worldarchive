@@ -113,8 +113,8 @@ class UploadMessagesEndToEndTest {
 
     @Test
     void theAccountMayNotUseTheRepository() throws Exception {
-        String denied = host + " did not allow this. Check that the account Git uses may use the repository, then"
-                + " choose Sync." + SAFE;
+        String denied = host + " did not allow this. Check that the account or token that Git uses may read and"
+                + " write the repository, then choose Sync." + SAFE;
         server.refuseQuestions(403, "");
         assertTrue(syncMessage().startsWith(denied + "batch response: "), syncMessage());
 

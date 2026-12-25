@@ -30,14 +30,15 @@ final class GitRemoteFailure extends GitStorageException {
                             + " Check the Git remote's address and the account"),
             new Known("^fatal: unable to access .*requested URL returned error: 403$"
                     + "|^batch response: Authorization error: ",
-                    "{host} did not allow this. Check that the account Git uses may use the repository"),
+                    "{host} did not allow this. Check that the account or token that Git uses may read and write the"
+                            + " repository"),
             new Known(Pattern.compile("^remote: error: File .* exceeds GitHub's file size limit of "),
                     "A file in this backup is over GitHub's limit for files outside Git LFS. Add its type to"
                             + " \"LFS patterns\" in the settings and make a new backup", false),
             new Known("from HTTP 413$|requested URL returned error: 413$|Size must be less than or equal to \\d+$",
                     "The remote refused a file because it is too large for that server. Raise the upload limit there"
                             + " or use another server"),
-            new Known("requested URL returned error: 429$|Rate limit exceeded: ",
+            new Known("requested URL returned error: 429$|Rate limit exceeded: |^fatal: rate limited by ",
                     "The remote got too many requests and asks Git to wait. Wait a while"),
             new Known("^fatal: unable to access .*: (Could not resolve host: |Failed to connect to )|\": dial tcp",
                     "This computer could not reach {host}. Check the internet connection and the Git remote's"

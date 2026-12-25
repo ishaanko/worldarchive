@@ -23,7 +23,7 @@ import java.util.stream.Collectors;
 public record SyncBatch(List<BackupRow> rows) {
     private static final int MAXIMUM_MESSAGE_LENGTH = 512;
     /** Room for the cause and the next step, which come first. */
-    private static final int MAXIMUM_REASON_LENGTH = 280;
+    private static final int MAXIMUM_REASON_LENGTH = 320;
 
     public static SyncBatch of(List<BackupRow> selected) {
         return new SyncBatch(selected.stream()

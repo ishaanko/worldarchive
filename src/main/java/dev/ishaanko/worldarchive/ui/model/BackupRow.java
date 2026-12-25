@@ -56,7 +56,8 @@ public record BackupRow(
     /** Why the last upload failed, in one sentence: a tooltip has no room for more. */
     public Optional<String> uploadProblem() {
         return copies.stream()
-                .filter(copy -> copy.destination() == DestinationType.GIT && copy.status() == DestinationStatus.PENDING_SYNC)
+                .filter(copy -> copy.destination() == DestinationType.GIT)
+                .filter(copy -> copy.status() == DestinationStatus.PENDING_SYNC)
                 .flatMap(copy -> copy.message().stream())
                 .map(message -> SafeText.clean(message.split("\\. ", 2)[0], MAXIMUM_PROBLEM_LENGTH))
                 .findFirst();

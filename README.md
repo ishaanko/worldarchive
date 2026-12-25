@@ -79,9 +79,11 @@ echo url=https://github.com/ | git credential fill | git credential approve
 ```
 
 Git for Windows opens a sign-in window. Elsewhere, Git may ask in the terminal;
-GitHub then wants a personal access token as the password.
+GitHub then wants a personal access token as the password. The token needs write
+access to the repository: `repo` for a classic token, or **Contents: Read and
+write** for a fine-grained one.
 
-If WorldArchive still says that Git could not sign in:
+If Git still cannot sign in, or the server refuses the sign-in:
 
 - **Linux:** Git forgets the answer without a credential helper. Set one up
   first, such as [Git Credential
