@@ -11,6 +11,10 @@
 - Sync of many waiting backups is several times faster, because WorldArchive uploads up to ten of
   them together and asks the remote about the files they share only once. When the remote stops
   answering, Sync gives up after a few waits instead of waiting for every backup.
+- After many Git backups were deleted, the Storage screen, the review marks in the world list, and
+  later deletes and cleanups no longer read the empty folders that the deleted backups left behind.
+  They are removed the next time a Git backup is deleted from this computer. This helps most on a
+  hard disk.
 - With Git backups of many worlds, the backup list is brought up to date sooner after the game
   starts, because several worlds are read at once.
 - The world list marks worlds that are near or over their storage limit without starting Git or
@@ -67,6 +71,11 @@
   from the start.
 - "Find Backups in Repository" on the Import screen stayed grey after an address was entered,
   until the window was resized.
+- The Storage screen and the review marks in the world list could fail while a delete or cleanup
+  of the same world was freeing space.
+- Converting old Git backups could report a failure after the backups were converted, when the
+  freed space could not be measured. The converted backups then still showed as synced, although
+  the remote held their old form.
 
 ## 0.6.0 (2026-12-21)
 

@@ -18,7 +18,6 @@ import dev.ishaanko.worldarchive.support.FileSystemSafety;
 import dev.ishaanko.worldarchive.support.Observers;
 import dev.ishaanko.worldarchive.support.PortablePath;
 import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.nio.channels.ClosedByInterruptException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -489,16 +488,7 @@ final class GitWorldRepository {
             LOGGER.warn("{} Git LFS objects that backups of world {} use are missing; Verify reports which backups",
                     missing, worldId);
         }
-        try (Stream<Path> files = Files.find(root, 3, (_, attributes) -> attributes.isRegularFile())) {
-            for (Path object : files.toList()) {
-                String name = object.getFileName().toString();
-                if (GitRepository.isSha256(name) && !referenced.contains(name)) {
-                    Files.deleteIfExists(object);
-                }
-            }
-        } catch (UncheckedIOException exception) {
-            throw exception.getCause();
-        }
+        lfs.deleteAllExcept(referenced);
     }
 
     private static GitStorageException noLocalCopy() {

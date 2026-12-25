@@ -40,9 +40,11 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -62,6 +64,7 @@ import java.util.stream.Stream;
 import jdk.jfr.Recording;
 import jdk.jfr.consumer.RecordingFile;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -282,6 +285,47 @@ class GitConversionEndToEndTest {
 
         assertNotEquals(SyncStatus.SYNCED, gitCopy(refused).syncStatus(), refused.destinations().toString());
         assertEquals(oldOnRemote.get(synced), remoteBranches(remote).get(taken), "the other backup's branch was kept");
+    }
+
+    /** The folder turns unreadable after the conversion measured the repository for the first time. */
+    @Test
+    void aFinishedConversionIsNotReportedAsFailedWhenTheFreedSpaceCannotBeMeasured() throws Exception {
+        Assumptions.assumeTrue(FileSystems.getDefault().supportedFileAttributeViews().contains("posix"));
+        Path remote = bareRepository(root.resolve("remote.git"));
+        TestWorld world = regionWorld("Unmeasured");
+        engine = start(remoteConfig(world, remote, RemoteUpload.ONLY_WITH_SYNC));
+        List<BackupId> backups = oldBackups(world, 3);
+        List<BackupId> uploaded = backups.subList(0, 2);
+        BackupId damaged = backups.getLast();
+        await(engine.recovery.syncBackups(world.id(), uploaded, ProgressListener.NO_OP));
+        uploaded.forEach(backupId -> assertEquals(SyncStatus.SYNCED, listed(backupId).syncStatus()));
+        flipMiddleByte(lfsObject(engine.git.repositoryFor(world.id()), captured.get(damaged).get(CHANGING)));
+        Path unreadable = Files.createDirectory(engine.git.repositoryFor(world.id()).resolve("unreadable"));
+
+        GitConversion conversion;
+        try {
+            conversion = await(engine.recovery.convertGitBackups(
+                    world.id(), _ -> setPermissions(unreadable, "---------")));
+            Assumptions.assumeFalse(Files.isReadable(unreadable), "this user can read every folder");
+        } finally {
+            setPermissions(unreadable, "rwx------");
+        }
+
+        assertEquals(uploaded, conversion.converted());
+        assertEquals(List.of(damaged), conversion.failures().stream().map(GitConversion.Failure::backupId).toList());
+        assertEquals(0, conversion.bytesFreed());
+        uploaded.forEach(backupId -> assertEquals(SyncStatus.NOT_SYNCED, listed(backupId).syncStatus()));
+        for (BackupId backupId : uploaded) {
+            assertRestoresChunks(captured.get(backupId), restore(backupId));
+        }
+    }
+
+    private static void setPermissions(Path folder, String permissions) {
+        try {
+            Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString(permissions));
+        } catch (IOException exception) {
+            throw new UncheckedIOException(exception);
+        }
     }
 
     /** Sync never uploads an imported copy, so a conversion must not leave one marked as not synced for good. */
