@@ -230,9 +230,10 @@ class ParallelLfsUploadTest {
         assertEquals(Set.copyOf(backups), syncTogether(backups, "Uploading LFS objects: 100% (130/130), done."));
     }
 
-    /** The answer of each push by object ID is only this report. */
+    /** The answer of each push by object ID is only this report. The shell on Windows drops a raw carriage return. */
     private Set<BackupId> syncTogether(List<BackupId> backups, String report) throws Exception {
-        return store(runner((command, _) -> alias(command, "!echo '" + report + "'")))
+        String escaped = report.replace("\r", "\\r").replace("\n", "\\n");
+        return store(runner((command, _) -> alias(command, "!printf '%b\\n' '" + escaped + "'")))
                 .syncSnapshots(worldId, backups).toCompletableFuture().get(60, TimeUnit.SECONDS).synced();
     }
 
