@@ -167,7 +167,7 @@ final class CleanupPlanner {
                 && Snapshot.listsOwnZip(record);
     }
 
-    private static boolean keepsIntactZip(Snapshot snapshot, BackupRecord record) {
+    static boolean keepsIntactZip(Snapshot snapshot, BackupRecord record) {
         return ownZipOnDisk(snapshot, record) && record.result().destination(DestinationType.ZIP)
                 .map(DestinationResult::verificationStatus)
                 .filter(status -> status != VerificationStatus.FAILED && status != VerificationStatus.UNAVAILABLE)
