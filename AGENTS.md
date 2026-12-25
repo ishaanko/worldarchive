@@ -84,7 +84,7 @@ Packages have no dependency cycles. The client `ui` package reaches the runtime 
 
 ## Build and verify
 
-`./gradlew build` is the whole verification story: compile, unit tests, Checkstyle, and the quality gates in `gradle/quality.gradle`. CI runs the same command, so green locally means green in CI. `./gradlew runClient` starts the game for in-game verification.
+`./gradlew build` is the whole verification story: compile, unit tests, Checkstyle, and the quality gates in `gradle/quality.gradle`. CI runs the same command on Linux and on Windows, so green on your computer can still fail on the other system. `./gradlew runClient` starts the game for in-game verification.
 
 The gates enforce hard ceilings you should design within, not bump into:
 
