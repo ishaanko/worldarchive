@@ -8,6 +8,7 @@ import dev.ishaanko.worldarchive.model.ProgressListener;
 import dev.ishaanko.worldarchive.model.SafeText;
 import dev.ishaanko.worldarchive.support.Observers;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.channels.ClosedByInterruptException;
 import java.lang.foreign.Arena;
 import java.nio.file.Files;
@@ -90,7 +91,7 @@ final class GitSnapshotConverter {
             world.compactQuietly();
         }
         return new GitConversion(converted.stream().map(GitSnapshot::backupId).toList(), unchanged, failures,
-                Math.max(0, before - repositoryBytes()), cancelled);
+                bytesFreedSince(before), cancelled);
     }
 
     int oldFormatCount() throws IOException, InterruptedException, GitStorageException {
@@ -225,6 +226,17 @@ final class GitSnapshotConverter {
         Observers.safely(() -> listener.onProgress(new OperationProgress(operationId, snapshot.worldId(),
                 Optional.of(snapshot.backupId()), BackupOperation.CONVERT, OperationPhase.WRITING, index, total,
                 "Converting backup " + (index + 1) + " of " + total)));
+    }
+
+    // The snapshots have moved by now, so failing here would hide from the backup list which ones.
+    private long bytesFreedSince(long before) {
+        try {
+            return Math.max(0, before - repositoryBytes());
+        } catch (IOException | UncheckedIOException failure) {
+            LOGGER.warn("The space that converting backups of world {} freed could not be measured: {}",
+                    world.worldId(), SafeText.from(failure, "the Git folder cannot be read", 512));
+            return 0;
+        }
     }
 
     private long repositoryBytes() throws IOException {
