@@ -5,6 +5,7 @@ import dev.ishaanko.worldarchive.core.RestoreBackupResult;
 import dev.ishaanko.worldarchive.model.BackupOperation;
 import dev.ishaanko.worldarchive.model.BackupResult;
 import dev.ishaanko.worldarchive.model.BackupStatus;
+import dev.ishaanko.worldarchive.model.DestinationType;
 import dev.ishaanko.worldarchive.model.OperationProgress;
 import dev.ishaanko.worldarchive.model.ProgressListener;
 import dev.ishaanko.worldarchive.model.SafeText;
@@ -93,8 +94,49 @@ final class BackupOperationScreen<T> extends ColumnScreen {
             Screen parent, Component title, OperationStarter<List<BackupResult>> starter, List<BackupRow> rows) {
         return of(parent, BackupOperation.DELETE, title, starter, results -> {
             DeleteBatchSummary summary = DeleteBatchSummary.from(results, rows);
-            return Presentation.finished(
-                    Component.literal(summary.headline()), color(summary.status()), literal(summary.details()));
+            return Presentation.finished(deleteHeadline(summary), color(summary.status()), deleteDetails(summary));
+        });
+    }
+
+    private static Component deleteHeadline(DeleteBatchSummary summary) {
+        boolean one = summary.total() == 1;
+        if (summary.deleted() == summary.total()) {
+            return one
+                    ? Component.translatable("screen.worldarchive.operation.delete_done_one")
+                    : Component.translatable("screen.worldarchive.operation.delete_done_many", summary.total());
+        }
+        if (summary.deleted() > 0) {
+            return Component.translatable(
+                    "screen.worldarchive.operation.delete_partial", summary.deleted(), summary.total());
+        }
+        if (summary.partlyDeleted()) {
+            return Component.translatable(one
+                    ? "screen.worldarchive.operation.delete_copies_one"
+                    : "screen.worldarchive.operation.delete_copies_many");
+        }
+        return Component.translatable("screen.worldarchive.operation.delete_none");
+    }
+
+    private static List<Component> deleteDetails(DeleteBatchSummary summary) {
+        List<Component> lines = new ArrayList<>();
+        if (summary.partlyDeleted()) {
+            lines.add(Component.translatable("screen.worldarchive.operation.delete_again"));
+        }
+        summary.shown().forEach(detail -> lines.add(detail.removed()
+                .map(removed -> Component.translatable("screen.worldarchive.operation.delete_copy_left",
+                        detail.name(), copyName(removed), copyName(detail.copy()), detail.reason()))
+                .orElseGet(() -> Component.translatable("screen.worldarchive.operation.delete_copy",
+                        detail.name(), copyName(detail.copy()), detail.reason()))));
+        if (summary.more() > 0) {
+            lines.add(Component.translatable("screen.worldarchive.operation.sync_batch_more", summary.more()));
+        }
+        return lines;
+    }
+
+    private static Component copyName(DestinationType type) {
+        return Component.translatable(switch (type) {
+            case GIT -> "screen.worldarchive.row.copies_git";
+            case ZIP -> "screen.worldarchive.row.copies_zip";
         });
     }
 

@@ -105,10 +105,14 @@ class DeleteEndToEndTest {
         assertEquals(1, records.size());
         assertTrue(records.getFirst().result().destinations().stream()
                 .anyMatch(result -> result.destination() == DestinationType.GIT));
-        // The player reads that the delete failed.
+        assertEquals(DestinationStatus.SUCCESS, destination(deleted, DestinationType.ZIP).status());
+        assertTrue(archives(engine.zipFolder(world.id())).isEmpty());
         DeleteBatchSummary batch = DeleteBatchSummary.from(List.of(deleted), List.of(BackupRow.from(records.getFirst())));
-        assertEquals(BackupStatus.FAILED, batch.status());
-        assertEquals("No backups were deleted", batch.headline());
+        assertEquals(BackupStatus.PARTIAL_SUCCESS, batch.status(), batch.toString());
+        assertEquals(0, batch.deleted());
+        assertEquals(1, batch.details().size());
+        assertEquals(DestinationType.GIT, batch.details().getFirst().copy());
+        assertEquals(Optional.of(DestinationType.ZIP), batch.details().getFirst().removed());
     }
 
     @Test

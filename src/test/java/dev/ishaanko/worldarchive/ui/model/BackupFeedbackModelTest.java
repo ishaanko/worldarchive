@@ -1,6 +1,7 @@
 package dev.ishaanko.worldarchive.ui.model;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import dev.ishaanko.worldarchive.model.BackupId;
@@ -74,21 +75,30 @@ class BackupFeedbackModelTest {
                 DestinationResult.success(DestinationType.ZIP, "zip"),
                 DestinationResult.pendingSync(DestinationType.GIT, "refs/heads/x", "deletion pending on the remote"));
 
+        BackupResult untouched = result(refused, DestinationResult.failed(DestinationType.ZIP, "file is locked"));
+
         DeleteBatchSummary all = DeleteBatchSummary.from(List.of(success), rows);
         assertEquals(BackupStatus.SUCCESS, all.status());
-        assertEquals("Deleted 1 backup", all.headline());
+        assertEquals(1, all.deleted());
         assertTrue(all.details().isEmpty());
 
         DeleteBatchSummary partial = DeleteBatchSummary.from(List.of(success, partlyDeleted), rows);
         assertEquals(BackupStatus.PARTIAL_SUCCESS, partial.status());
-        assertEquals("Deleted 1 of 2 backups", partial.headline());
-        assertEquals(List.of(BackupText.name(rows.get(1)) + " · GIT: remote refused"), partial.details());
+        assertEquals(1, partial.deleted());
+        assertEquals(2, partial.total());
+        assertEquals(List.of(new DeleteBatchSummary.Detail(BackupText.name(rows.get(1)), DestinationType.GIT,
+                Optional.of(DestinationType.ZIP), "remote refused")), partial.details());
 
-        DeleteBatchSummary none = DeleteBatchSummary.from(List.of(partlyDeleted, remoteWaits), rows);
+        DeleteBatchSummary copiesOnly = DeleteBatchSummary.from(List.of(partlyDeleted, remoteWaits), rows);
+        assertEquals(BackupStatus.PARTIAL_SUCCESS, copiesOnly.status());
+        assertEquals(0, copiesOnly.deleted());
+        assertTrue(copiesOnly.partlyDeleted());
+        assertEquals(List.of(BackupText.name(rows.get(1)), BackupText.name(rows.get(2))),
+                copiesOnly.details().stream().map(DeleteBatchSummary.Detail::name).toList());
+
+        DeleteBatchSummary none = DeleteBatchSummary.from(List.of(untouched), rows);
         assertEquals(BackupStatus.FAILED, none.status());
-        assertEquals("No backups were deleted", none.headline());
-        assertEquals(2, none.details().size());
-        assertTrue(none.details().get(1).startsWith(BackupText.name(rows.get(2))), none.details().toString());
+        assertFalse(none.partlyDeleted());
     }
 
     @Test
