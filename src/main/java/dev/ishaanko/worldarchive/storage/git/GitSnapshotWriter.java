@@ -33,8 +33,8 @@ import java.util.function.Function;
  */
 final class GitSnapshotWriter {
     private static final int BUFFER_BYTES = 64 * 1_024;
-    /** Each with all its buckets at once: a bucket mostly waits for its flush, however few processors there are. */
-    private static final int REGIONS_AT_ONCE = 8;
+    /** Each with all its buckets, which mostly wait for their flush. More would slow the game on few processors. */
+    private static final int REGIONS_AT_ONCE = Math.min(8, 2 * ParallelWork.CPU_WORKERS);
     /** Whole files can be large, and copying and hashing them is work for the processors, not for the disk alone. */
     private static final int WHOLE_FILES_AT_ONCE = 16;
     private final GitRepository repository;
