@@ -40,18 +40,22 @@ import dev.ishaanko.worldarchive.model.VerificationStatus;
 import dev.ishaanko.worldarchive.storage.git.GitSnapshot;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.FileTime;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
@@ -128,6 +132,53 @@ class GitStorageEndToEndTest {
                 .toList());
     }
 
+    /** Git exits 0 and answers "missing" for a blob whose header it cannot read. */
+    @Test
+    void aDeleteFreesNothingWhileGitCannotReadWhatAKeptBackupUses() throws Exception {
+        engine = start(root, Engine.onlyDestination(DestinationType.GIT));
+        TestWorld world = TestWorld.create(engine, "Unreadable");
+        BackupId deleted = engine.backupNow(world, BackupTrigger.MANUAL).backupId();
+        engine.clock.advance(Duration.ofMinutes(1));
+        world.write("level.dat", bytes(4_096, 74));
+        BackupId kept = engine.backupNow(world, BackupTrigger.MANUAL).backupId();
+        Path repository = engine.git.repositoryFor(world.id());
+        String pointer = git(repository, "rev-parse", commit(kept, world) + ":region/r.0.0.mca").strip();
+        damageInKeptPack(repository, pointer);
+        long before = fileCount(repository.resolve("lfs/objects"));
+
+        BackupResult result = delete(deleted);
+
+        assertEquals(BackupStatus.SUCCESS, result.status(), result.destinations().toString());
+        assertEquals(List.of(kept), await(engine.git.listSnapshots(Optional.of(world.id()))).stream()
+                .map(GitSnapshot::backupId)
+                .toList());
+        assertTrue(Files.exists(lfsObject(repository, world.files().get("region/r.0.0.mca"))), "the kept backup uses it");
+        assertEquals(before, fileCount(repository.resolve("lfs/objects")), "nothing was swept");
+        ExecutionException failure = assertThrows(ExecutionException.class,
+                () -> await(engine.git.compactCurrentStorage(world.id())));
+        assertTrue(failure.getCause().getMessage().contains("none of its large files were removed"), failure.toString());
+    }
+
+    @Test
+    void aFinishedDeleteIsNotReportedAsFailedWhenItsSpaceCannotBeFreed() throws Exception {
+        Assumptions.assumeTrue(Files.getFileStore(root).supportsFileAttributeView("posix"));
+        engine = start(root, Engine.onlyDestination(DestinationType.GIT));
+        TestWorld world = TestWorld.create(engine, "Locked objects");
+        BackupId backupId = engine.backupNow(world, BackupTrigger.MANUAL).backupId();
+        Path locked = Files.createDirectories(engine.git.repositoryFor(world.id()).resolve("lfs/objects/locked"));
+        Files.setPosixFilePermissions(locked, Set.of());
+        try {
+            BackupResult result = delete(backupId);
+
+            assertEquals(BackupStatus.SUCCESS, result.status(), result.destinations().toString());
+            assertTrue(engine.records(world.id()).isEmpty());
+        } finally {
+            Files.setPosixFilePermissions(locked, PosixFilePermissions.fromString("rwx------"));
+        }
+        await(engine.git.compactCurrentStorage(world.id()));
+        assertEquals(0, fileCount(engine.git.repositoryFor(world.id()).resolve("lfs/objects")), "the next try frees it");
+    }
+
     @Test
     void locksLeftByAStoppedGitDoNotBlockTheNextBackupOrDelete() throws Exception {
         Path remote = bareRepository(root.resolve("locked.git"));
@@ -155,6 +206,52 @@ class GitStorageEndToEndTest {
         assertEquals(SyncStatus.SYNCED, gitCopy(next).syncStatus(), next.destinations().toString());
         assertEquals(BackupStatus.SUCCESS, deleted.status(), deleted.destinations().toString());
         assertTrue(locks.stream().noneMatch(Files::exists));
+    }
+
+    @Test
+    void anOldPackFileThatStaysStopsNothingAndAnOldLockThatStaysStopsADeleteBeforeTheRemote() throws Exception {
+        Assumptions.assumeTrue(FileSystems.getDefault().supportedFileAttributeViews().contains("posix"));
+        Path remote = bareRepository(root.resolve("leftovers.git"));
+        TestWorld world = TestWorld.create(root.resolve("saves"), "Leftovers");
+        engine = start(root, remoteConfig(world, remote, RemoteUpload.EVERY_BACKUP));
+        Map<String, byte[]> files = world.files();
+        BackupId first = engine.backupNow(world, BackupTrigger.MANUAL).backupId();
+        Path repository = engine.git.repositoryFor(world.id());
+        git(repository, "repack", "-adq");
+        Path packs = repository.resolve("objects/pack");
+        List<Path> realPacks;
+        try (Stream<Path> packed = Files.list(packs)) {
+            realPacks = packed.toList();
+        }
+        assertFalse(realPacks.isEmpty());
+        Path oldPack = Files.write(packs.resolve("tmp_pack_old"), bytes(64, 1));
+        Path newPack = Files.write(packs.resolve("tmp_pack_new"), bytes(64, 2));
+        Files.setPosixFilePermissions(oldPack, PosixFilePermissions.fromString("r--r--r--"));
+        Path lockFolder = Files.createDirectories(repository.resolve("refs/stuck"));
+        for (Path old : Stream.concat(realPacks.stream(), Stream.of(oldPack)).toList()) {
+            makeOld(old);
+        }
+
+        BackupResult synced = whileNothingCanBeDeletedIn(packs,
+                () -> await(engine.recovery.syncBackup(first, ProgressListener.NO_OP)));
+        assertEquals(BackupStatus.SUCCESS, synced.status(), synced.destinations().toString());
+        assertTrue(Files.exists(oldPack), "the test needs a pack file that could not be removed");
+
+        Path oldLock = Files.write(lockFolder.resolve("old.lock"), new byte[0]);
+        makeOld(oldLock);
+        BackupResult deleted = whileNothingCanBeDeletedIn(lockFolder, () -> delete(first));
+        assertEquals(BackupStatus.FAILED, deleted.status(), deleted.destinations().toString());
+        assertEquals(Set.of(first), remoteBranches(remote).keySet());
+
+        engine.clock.advance(Duration.ofMinutes(1));
+        world.write("level.dat", bytes(4_096, 72));
+        BackupResult next = engine.backupNow(world, BackupTrigger.MANUAL);
+        assertEquals(BackupStatus.SUCCESS, next.status(), next.destinations().toString());
+        assertFalse(Files.exists(oldPack));
+        assertFalse(Files.exists(oldLock));
+        assertTrue(Files.exists(newPack), "a new pack file may belong to a Git command that is still running");
+        assertTrue(realPacks.stream().allMatch(Files::exists));
+        assertSameFiles(files, restore(first, "Leftovers restored"));
     }
 
     @Test
@@ -375,6 +472,20 @@ class GitStorageEndToEndTest {
         assertTrue(engine.catalog.find(backups.get(2)).isPresent());
     }
 
+    private static void makeOld(Path file) throws IOException {
+        Files.setLastModifiedTime(file, FileTime.from(Instant.now().minus(Duration.ofMinutes(10))));
+    }
+
+    private static <T> T whileNothingCanBeDeletedIn(Path folder, Callable<T> work) throws Exception {
+        Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("r-xr-xr-x"));
+        try {
+            Assumptions.assumeFalse(Files.isWritable(folder), "permissions do not apply to this user");
+            return work.call();
+        } finally {
+            Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("rwxr-xr-x"));
+        }
+    }
+
     private List<BackupId> backupOnThreeMinutes(TestWorld world) throws Exception {
         List<BackupId> backups = new ArrayList<>();
         for (int minute = 0; minute < 3; minute++) {
@@ -425,6 +536,28 @@ class GitStorageEndToEndTest {
         rotten[rotten.length / 2] ^= 0x40;
         Path replacement = Files.write(object.resolveSibling("rotten"), rotten);
         Files.move(replacement, object, StandardCopyOption.REPLACE_EXISTING);
+    }
+
+    /** Git's gc does not read the blobs of a pack with a .keep file, so it succeeds despite the damage. */
+    private static void damageInKeptPack(Path repository, String blob) throws Exception {
+        git(repository, "repack", "-a", "-d", "-q", "--window=0");
+        Path index;
+        try (Stream<Path> packs = Files.list(repository.resolve("objects/pack"))) {
+            index = packs.filter(file -> file.toString().endsWith(".idx")).findFirst().orElseThrow();
+        }
+        String name = index.getFileName().toString().replace(".idx", "");
+        String[] entry = git(repository, "verify-pack", "-v", index.toString()).lines()
+                .filter(line -> line.startsWith(blob))
+                .findFirst()
+                .orElseThrow()
+                .split(" +");
+        int length = Integer.parseInt(entry[3]);
+        int offset = Integer.parseInt(entry[4]);
+        Files.createFile(index.resolveSibling(name + ".keep"));
+        Path pack = index.resolveSibling(name + ".pack");
+        byte[] bytes = Files.readAllBytes(pack);
+        Arrays.fill(bytes, offset, offset + length, (byte) 0xff);
+        Files.move(Files.write(index.resolveSibling("damaged"), bytes), pack, StandardCopyOption.REPLACE_EXISTING);
     }
 
     private static void deleteTree(Path folder) throws IOException {

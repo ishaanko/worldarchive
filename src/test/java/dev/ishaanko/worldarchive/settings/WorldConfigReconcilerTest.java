@@ -29,8 +29,12 @@ class WorldConfigReconcilerTest {
 
         WorldId replacement = WorldId.create();
         var replaced = WorldConfigReconciler.reconcile(List.of(stored), List.of(new DiscoveredWorld(old, replacement)));
-        assertEquals(List.of(WorldConfig.defaults(replacement, old)), replaced.worlds());
+        WorldConfig displaced = stored.withPath(SAVES.resolve(".worldarchive-missing-" + worldId).resolve("old-name"));
+        assertEquals(List.of(WorldConfig.defaults(replacement, old), displaced), replaced.worlds());
         assertEquals(List.of(new WorldNotice.IdentityReplaced(old)), replaced.notices());
+
+        var returned = WorldConfigReconciler.reconcile(replaced.worlds(), List.of(new DiscoveredWorld(moved, worldId)));
+        assertEquals(List.of(stored.withPath(moved), WorldConfig.defaults(replacement, old)), returned.worlds());
     }
 
     @Test

@@ -8,7 +8,6 @@ import java.io.IOException;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
-import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
@@ -311,30 +310,32 @@ final class GitRepository {
         AtomicFiles.writeUtf8(file, content);
     }
 
-    // The age limit spares a Git command the player may be running by hand.
+    // The age limit spares a Git command the player may be running by hand. An old lock that stays stops the work here:
+    // a delete would otherwise change the remote and then fail on the lock. The other leftovers only take up space.
     private void removeLeftovers() throws IOException {
-        Instant staleBefore = Instant.now().minus(settings.commandTimeout());
-        deleteStale(directory, 1, staleBefore, name -> name.endsWith(".lock") || name.startsWith("fast_import_crash_"));
-        deleteStale(directory.resolve("refs"), Integer.MAX_VALUE, staleBefore, name -> name.endsWith(".lock"));
-        deleteStale(directory.resolve("objects").resolve("pack"), 1, staleBefore, name -> name.startsWith("tmp_"));
+        Predicate<String> lock = name -> name.endsWith(".lock");
+        for (Path file : staleFiles(directory, 1, lock)) {
+            FileSystemSafety.deleteTree(file);
+        }
+        for (Path file : staleFiles(directory.resolve("refs"), Integer.MAX_VALUE, lock)) {
+            FileSystemSafety.deleteTree(file);
+        }
+        staleFiles(directory, 1, name -> name.startsWith("fast_import_crash_")).forEach(GitTemporaryFiles::deleteTree);
+        staleFiles(directory.resolve("objects").resolve("pack"), 1, name -> name.startsWith("tmp_"))
+                .forEach(GitTemporaryFiles::deleteTree);
         Files.createDirectories(temporaryFolder());
         FileSystemSafety.deleteContents(temporaryFolder());
     }
 
-    private static void deleteStale(Path folder, int depth, Instant staleBefore, Predicate<String> leftover)
-            throws IOException {
+    private List<Path> staleFiles(Path folder, int depth, Predicate<String> leftover) throws IOException {
         if (!Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) {
-            return;
+            return List.of();
         }
+        FileTime staleBefore = FileTime.from(Instant.now().minus(settings.commandTimeout()));
         try (Stream<Path> files = Files.find(folder, depth, (path, attributes) -> attributes.isRegularFile()
                 && leftover.test(path.getFileName().toString())
-                && attributes.lastModifiedTime().compareTo(FileTime.from(staleBefore)) < 0)) {
-            for (Path file : files.toList()) {
-                try {
-                    Files.deleteIfExists(file);
-                } catch (NoSuchFileException ignored) {
-                }
-            }
+                && attributes.lastModifiedTime().compareTo(staleBefore) < 0)) {
+            return files.toList();
         }
     }
 }

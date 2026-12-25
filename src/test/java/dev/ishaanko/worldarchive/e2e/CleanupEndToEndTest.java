@@ -23,6 +23,8 @@ import dev.ishaanko.worldarchive.storage.management.CleanupItem;
 import dev.ishaanko.worldarchive.storage.management.CleanupPlan;
 import dev.ishaanko.worldarchive.storage.management.CleanupRequest;
 import dev.ishaanko.worldarchive.storage.management.CleanupResult;
+import dev.ishaanko.worldarchive.storage.management.StorageForecast;
+import dev.ishaanko.worldarchive.storage.management.StorageOverview;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -308,6 +310,63 @@ class CleanupEndToEndTest {
         assertEquals(Set.of(oldest), result.failures().keySet());
         assertEquals(Set.of(DestinationType.GIT, DestinationType.ZIP), engine.catalog.find(oldest).orElseThrow()
                 .result().destinations().stream().map(destination -> destination.destination()).collect(Collectors.toSet()));
+    }
+
+    @Test
+    void theWorldListAndTheStorageScreenAgreeOnWhenToReview() throws Exception {
+        TestWorld world = TestWorld.create(root.resolve("saves"), "Growing");
+        engine = start(withLimit(world, StoragePolicy.MAXIMUM_BUDGET_BYTES));
+        engine.backupNow(world, BackupTrigger.MANUAL);
+        long before = await(engine.cleanup.overview(world.id())).totalBytes();
+        assertReview(world, Duration.ZERO, before, StorageForecast.State.REACHED, true);
+        assertReview(world, Duration.ZERO, before + 1, StorageForecast.State.LEARNING, false);
+        Duration later = Duration.ofDays(8);
+        engine.clock.advance(later);
+        world.write("region/r.0.1.mca", bytes(256 * 1_024, 5));
+        engine.backupNow(world, BackupTrigger.MANUAL);
+        StorageOverview grown = await(engine.cleanup.overview(world.id()));
+        assertTrue(grown.gitBytes() > 0 && grown.zipBytes() > 0, grown.toString());
+        long total = grown.totalBytes();
+        long growthPerDay = (total - before) / later.toDays();
+
+        assertReview(world, later, total, StorageForecast.State.REACHED, true);
+        assertReview(world, later, total + 10 * growthPerDay, StorageForecast.State.ESTIMATED, true);
+        assertReview(world, later, total + 60 * growthPerDay, StorageForecast.State.ESTIMATED, false);
+    }
+
+    @Test
+    void theWorldListStillAsksForAReviewWhenGitOrTheBackupListCannotBeRead() throws Exception {
+        TestWorld world = TestWorld.create(root.resolve("saves"), "Unreadable");
+        engine = start(withLimit(world, 1_024));
+        engine.backupNow(world, BackupTrigger.MANUAL);
+        Path head = engine.git.repositoryFor(world.id()).resolve("HEAD");
+        Path hidden = Files.move(head, root.resolve("HEAD"));
+
+        assertThrows(ExecutionException.class, () -> await(engine.cleanup.overview(world.id())));
+        assertTrue(await(engine.cleanup.claimReviewNotice(world.id())));
+
+        Files.move(hidden, head);
+        await(engine.cleanup.overview(world.id()));
+        Files.writeString(engine.catalogFile(), "{\"schemaVersion\": 99, \"records\": []}");
+        assertThrows(ExecutionException.class, () -> await(engine.cleanup.overview(world.id())));
+        assertTrue(await(engine.cleanup.claimReviewNotice(world.id())));
+    }
+
+    private void assertReview(TestWorld world, Duration sinceFirstBackup, long limit, StorageForecast.State state,
+            boolean review) throws Exception {
+        engine.close();
+        engine = start(withLimit(world, limit));
+        engine.clock.advance(sinceFirstBackup);
+        boolean notice = await(engine.cleanup.claimReviewNotice(world.id()));
+        StorageOverview screen = await(engine.cleanup.overview(world.id()));
+        assertEquals(state, screen.forecast().state(), screen.toString());
+        assertEquals(review, screen.cleanupReviewRecommended(), screen.toString());
+        assertEquals(review, notice, screen.toString());
+    }
+
+    private static WorldArchiveConfig withLimit(TestWorld world, long bytes) {
+        return Engine.defaultConfig(Engine.world(
+                world.id(), world.path(), Optional.empty(), new StoragePolicy(bytes, 1, 0, 0)));
     }
 
     private List<BackupId> backupOnFourDays(TestWorld world, Optional<String> firstLabel) throws Exception {
