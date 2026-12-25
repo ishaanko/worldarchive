@@ -39,6 +39,10 @@ final class GitRecoveryDestination implements RecoveryDestination {
             + " remote in its settings, so the backup was kept. Add the remote again in the world's settings,"
             + " then delete the backup again.";
 
+    // The delete screen shows 160 characters.
+    private static final String NOT_FOUND = "No copy was in the Git folder, so nothing was deleted. If it is in another"
+            + " folder, choose that one in the settings to list it again.";
+
     private static final String IMPORTED = "Imported backups are not uploaded to this world's remote.";
 
     private static final String NO_LOCAL_COPY = "WorldArchive found no copy on this computer to upload.";
@@ -145,10 +149,11 @@ final class GitRecoveryDestination implements RecoveryDestination {
                             .filter(_ -> maybeUploaded.contains(backupId) && !onRemote.contains(backupId))
                     : Optional.of(DELETED_HERE_ONLY).filter(_ -> synced);
             results.put(backupId, switch (deletion.outcome()) {
-                case DELETED, NOT_FOUND -> deleted(copy, note);
+                case DELETED -> deleted(copy, note);
+                case NOT_FOUND -> DestinationResult.skipped(DestinationType.GIT, note.orElse(NOT_FOUND));
                 case REMOTE_NOT_CONFIGURED -> synced
                         ? DestinationResult.failed(DestinationType.GIT, KEPT_ON_REMOTE)
-                        : deleted(copy, Optional.empty());
+                        : DestinationResult.skipped(DestinationType.GIT, NOT_FOUND);
                 case FAILED -> DestinationResult.failed(DestinationType.GIT, deletion.message());
             });
         }
@@ -169,8 +174,9 @@ final class GitRecoveryDestination implements RecoveryDestination {
 
     private DestinationResult deleteLocalOnly(WorldId worldId, BackupId backupId, DestinationResult copy) {
         try {
-            RecoverySupport.awaitStopped(git.deleteLocalSnapshot(worldId, backupId));
-            return deleted(copy, Optional.empty());
+            return RecoverySupport.awaitStopped(git.deleteLocalSnapshot(worldId, backupId))
+                    ? deleted(copy, Optional.empty())
+                    : DestinationResult.skipped(DestinationType.GIT, NOT_FOUND);
         } catch (Exception failure) {
             return DestinationResult.failed(DestinationType.GIT, SafeText.from(failure, "The Git delete failed", 1_024));
         }

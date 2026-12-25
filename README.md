@@ -106,7 +106,8 @@ holds 10 GiB of them.
 
 - **Delete** removes every copy of a backup: the ZIP, the local Git copy, and
   the copy on the remote. If the remote refuses, the Git copies stay and the
-  delete reports a failure.
+  delete reports a failure. If a copy is not in the backup folder, the delete says
+  so and only takes it off the list.
 - **Cleanup** frees space on this computer only. It never touches the remote
   and never deletes a labeled backup.
 - **Restore** copies a backup into a new world. It warns when the backup comes
@@ -128,6 +129,10 @@ Paths are relative to the Minecraft instance folder, usually `.minecraft`.
 
 Keep your Git and ZIP folders outside your world folders, and don't point two
 computers at the same Git folder at once.
+
+If you move a backup folder, or its drive gets another letter, choose the new
+place in the settings. WorldArchive accepts it when it holds all the backups in
+your list.
 
 ## Build
 

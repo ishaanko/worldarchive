@@ -60,7 +60,7 @@ Finish what you were asked to do. A failing build, a flaky test, a tool error, a
 - **trigger**: what started a backup: manual, world exit, or schedule.
 - **label**: a user mark that protects a backup from cleanup.
 - **cleanup**: a user-confirmed deletion plan with a preview.
-- **deletion mark**: an entry in `deleted-backups.txt` that keeps a deleted backup out of a catalog rebuild while any file of it is left.
+- **deletion mark**: an entry in `deleted-backups.txt` that keeps a deleted backup out of a catalog rebuild while any file of it is left. A backup with a copy that the delete did not find gets none, because that copy may be in another folder.
 - **import** / **recovery**: bringing old or external backups into the catalog, and restoring or deleting from it.
 
 ## How a backup happens

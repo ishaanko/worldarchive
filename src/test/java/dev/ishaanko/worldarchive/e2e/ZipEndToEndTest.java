@@ -186,7 +186,7 @@ class ZipEndToEndTest {
 
         BackupResult deleted = engine.delete(backup.backupId(), ProgressListener.NO_OP);
 
-        assertEquals(BackupStatus.SUCCESS, deleted.status(), deleted.toString());
+        assertEquals(BackupStatus.SKIPPED, deleted.status(), deleted.toString());
         assertEquals(List.of(), engine.records(world.id()));
     }
 

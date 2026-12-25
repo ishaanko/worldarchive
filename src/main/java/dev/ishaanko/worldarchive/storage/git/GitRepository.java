@@ -64,10 +64,16 @@ final class GitRepository {
                 && Files.isDirectory(directory.resolve("refs"), LinkOption.NOFOLLOW_LINKS);
     }
 
-    boolean removedFromDefaultFolder() {
+    /** A default folder that does not exist proves nothing: after lost settings, the backups are in another folder. */
+    boolean removedFromDefaultFolder() throws GitStorageException {
+        Path folder = directory.getParent();
+        if (settings.folderOrigin() == FolderOrigin.DEFAULT && Files.notExists(folder, LinkOption.NOFOLLOW_LINKS)) {
+            throw new GitStorageException("The Git folder does not exist. Choose your old one in the settings, or make an"
+                    + " empty one if you deleted the backups: " + folder);
+        }
         return settings.folderOrigin() == FolderOrigin.DEFAULT
                 && Files.notExists(directory, LinkOption.NOFOLLOW_LINKS)
-                && FolderOrigin.DEFAULT.listable(directory.getParent());
+                && Files.isDirectory(folder);
     }
 
     void requireFolder() throws IOException, GitStorageException {

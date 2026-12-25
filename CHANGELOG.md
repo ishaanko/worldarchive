@@ -29,7 +29,10 @@
   of world copies that a crash left behind. The next start does both again.
 - The ZIP folder can be changed to a folder that already holds all the listed ZIP backups, for
   example after the settings were reset or a drive got a new letter. If only some of them are
-  there, WorldArchive says how many and changes nothing.
+  there, WorldArchive says how many, names one that is missing, and changes nothing. An archive
+  that was copied only in part counts as missing.
+- The Git folder can be changed in the same way, to a folder that already holds the listed Git
+  backups. Before, it could not be changed at all while the list had Git backups.
 - Importing many Git backups of one world is faster: files that the backups share are looked up
   and checked once instead of once per backup.
 
@@ -72,6 +75,11 @@
 - Deleting a ZIP backup reported success when WorldArchive's default ZIP folder did not exist,
   for example right after the settings were reset, although the archive was still in the folder
   used before. The delete now fails and the backup stays in the list.
+- Deleting a backup whose file or Git copy was not in the backup folder said that it was deleted.
+  It now says that nothing was found to delete and only takes the backup off the list. The backup
+  is listed again when you choose the folder that holds it; before, it stayed hidden.
+- Deleting a Git backup fails while WorldArchive's default Git folder does not exist, for example
+  right after the settings were reset. Before, the delete said that it was done.
 - Deleting a backup when only one of its two copies could be deleted said "No backups were
   deleted". It now says which copy was deleted, which is left, and what to do.
 - Deleting a backup after the world's Git remote address changed now says that a copy at the

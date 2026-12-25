@@ -13,6 +13,7 @@ import dev.ishaanko.worldarchive.core.LockingWorldOperationGate;
 import dev.ishaanko.worldarchive.core.SerializedBackupCoordinator;
 import dev.ishaanko.worldarchive.importing.FileBackupImportService;
 import dev.ishaanko.worldarchive.importing.FileImportSourceRegistry;
+import dev.ishaanko.worldarchive.model.BackupRecord;
 import dev.ishaanko.worldarchive.model.SafeText;
 import dev.ishaanko.worldarchive.model.WorldId;
 import dev.ishaanko.worldarchive.recovery.BackupRecoveryService;
@@ -206,7 +207,12 @@ public final class ServiceGraph {
         }
         ConfigurationGate.Permit permit = gate.enterFolderChange();
         try {
-            RuntimeDestinationPathGuard.requireAllowed(before, after, catalog.listAll());
+            List<BackupRecord> records = catalog.listAll();
+            RuntimeDestinationPathGuard.requireZipFolders(before, after, records);
+            if (!before.gitRepository().equals(after.gitRepository())) {
+                RuntimeDestinationPathGuard.requireGitFolder(
+                        state.get().git(), build(defaults.resolve(config), executor).git(), records);
+            }
             return permit::close;
         } catch (IOException failure) {
             permit.close();

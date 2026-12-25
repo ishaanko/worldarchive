@@ -120,7 +120,8 @@ final class RecoveryDeleteOperation {
         }
     }
 
-    // Marked deleted before any file changes; a backup that keeps a copy stays listed and is unmarked.
+    // Marked deleted before any file changes. A backup that keeps a copy stays listed and is unmarked, and so is one with
+    // a copy that was not found: the mark would hide that copy when its folder is chosen again.
     private Map<BackupId, BackupResult> deleteMatched(WorldId worldId, List<BackupRecord> records, Progress progress)
             throws IOException {
         List<BackupId> backupIds = records.stream().map(record -> record.manifest().backupId()).toList();
@@ -138,9 +139,12 @@ final class RecoveryDeleteOperation {
         }
         Set<BackupId> listed = unlist(records, outcomes);
         try {
-            deletions.unmark(backupIds.stream().filter(listed::contains).toList());
+            deletions.unmark(backupIds.stream()
+                    .filter(backupId -> listed.contains(backupId) || outcomes.values().stream().anyMatch(results ->
+                            results.containsKey(backupId) && results.get(backupId).status() == DestinationStatus.SKIPPED))
+                    .toList());
         } catch (IOException failure) {
-            LOGGER.warn("Backups that kept a copy are still marked deleted, so a rebuild of the backup list"
+            LOGGER.warn("Backups that may still have a copy are still marked deleted, so a rebuild of the backup list"
                     + " will not list them again: {}", failure.toString());
         }
         Map<BackupId, BackupResult> results = new LinkedHashMap<>();
@@ -172,14 +176,16 @@ final class RecoveryDeleteOperation {
                     .map(Map.Entry::getKey)
                     .collect(Collectors.toSet());
         } catch (IOException failure) {
-            String reason = "Deleted, but the backup list could not be saved ("
+            String reason = "but the backup list could not be saved ("
                     + SafeText.from(failure, "it could not be written", 300)
                     + "), so the backup is still listed. Delete it again to update the list.";
             outcomes.replaceAll((type, deleted) -> deleted.entrySet().stream().collect(Collectors.toMap(
                     Map.Entry::getKey,
-                    entry -> entry.getValue().status() == DestinationStatus.SUCCESS
-                            ? DestinationResult.failed(type, reason)
-                            : entry.getValue())));
+                    entry -> switch (entry.getValue().status()) {
+                        case SUCCESS -> DestinationResult.failed(type, "Deleted, " + reason);
+                        case SKIPPED -> DestinationResult.failed(type, "No copy was found to delete, " + reason);
+                        default -> entry.getValue();
+                    })));
             return changes.keySet();
         }
     }
@@ -191,8 +197,9 @@ final class RecoveryDeleteOperation {
         return record.withDestinations(record.result().destinations().stream()
                 .filter(destination -> !Optional.ofNullable(outcomes.get(destination.destination()))
                         .map(deleted -> deleted.get(backupId))
-                        .filter(outcome -> outcome.status() == DestinationStatus.SUCCESS
-                                && outcome.artifactId().equals(destination.artifactId()))
+                        .filter(outcome -> outcome.status() == DestinationStatus.SKIPPED
+                                || outcome.status() == DestinationStatus.SUCCESS
+                                        && outcome.artifactId().equals(destination.artifactId()))
                         .isPresent())
                 .toList());
     }

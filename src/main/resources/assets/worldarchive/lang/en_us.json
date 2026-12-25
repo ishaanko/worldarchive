@@ -101,6 +101,7 @@
     "screen.worldarchive.operation.delete_done_many": "Deleted %s backups",
     "screen.worldarchive.operation.delete_done_one": "Deleted 1 backup",
     "screen.worldarchive.operation.delete_none": "No backups were removed from the list",
+    "screen.worldarchive.operation.delete_not_found": "No files were found to delete. Removed from the list: %s",
     "screen.worldarchive.operation.delete_partial": "Deleted %s of %s backups",
     "screen.worldarchive.operation.restored": "Restore finished",
     "screen.worldarchive.operation.restored_detail": "Created %s",

@@ -18,7 +18,8 @@ interface RecoveryDestination {
 
     void restore(BackupRecord record, DestinationResult copy, Path emptyStaging) throws Exception;
 
-    // An interrupt does not stop a delete; every backup gets a result that says what happened.
+    // An interrupt does not stop a delete; every backup gets a result that says what happened. Skipped means that no
+    // copy was found: it leaves the list, but it may still be in a folder that the settings do not name.
     Map<BackupId, DestinationResult> delete(WorldId worldId, List<BackupRecord> records);
 
     record Outcome(VerificationStatus status, Optional<String> message) {

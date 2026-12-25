@@ -321,7 +321,7 @@ class DeleteEndToEndTest {
         assertTrue(reason.startsWith("Deleted, but the backup list could not be saved"), reason);
         assertEquals(List.of(backupId), backupIds(engine.records(world.id())));
         assertTrue(archives(engine.zipFolder(world.id())).isEmpty());
-        assertEquals(BackupStatus.SUCCESS, delete(backupId).status());
+        assertEquals(BackupStatus.SKIPPED, delete(backupId).status(), "the first delete already removed the archive");
         assertTrue(engine.records(world.id()).isEmpty());
     }
 
@@ -398,7 +398,7 @@ class DeleteEndToEndTest {
 
         BackupResult deleted = delete(backupId);
 
-        assertEquals(BackupStatus.SUCCESS, deleted.status(), deleted.toString());
+        assertEquals(BackupStatus.SKIPPED, deleted.status(), deleted.toString());
         assertEquals(List.of(), backupIds(engine.records(world.id())));
         assertFalse(Files.exists(worldFolder), "nothing was created in place of the removed folder");
     }

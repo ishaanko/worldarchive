@@ -14,8 +14,9 @@ import java.util.Optional;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
-// A backup counts as deleted only when no copy of it is left, because until then it stays listed.
-public record DeleteBatchSummary(int deleted, int total, List<Detail> details) {
+// A backup counts as deleted only when no copy of it is left, because until then it stays listed. One of which no copy was
+// found left the list too, but nothing was deleted.
+public record DeleteBatchSummary(int deleted, int notFound, int total, List<Detail> details) {
     private static final int MAXIMUM_SHOWN = 6;
     private static final int MAXIMUM_REASON_LENGTH = 160;
 
@@ -23,13 +24,14 @@ public record DeleteBatchSummary(int deleted, int total, List<Detail> details) {
         Map<BackupId, BackupRow> confirmed = rows.stream()
                 .collect(Collectors.toMap(BackupRow::backupId, Function.identity(), (first, second) -> first));
         int deleted = 0;
+        int notFound = 0;
         List<Detail> details = new ArrayList<>();
         for (BackupResult result : results) {
             String name = confirmed.containsKey(result.backupId())
                     ? BackupText.name(confirmed.get(result.backupId()))
                     : result.backupId().toString();
             Optional<DestinationType> removed = result.destinations().stream()
-                    .filter(destination -> !leftBehind(destination))
+                    .filter(destination -> destination.status() == DestinationStatus.SUCCESS)
                     .map(DestinationResult::destination)
                     .findFirst();
             for (DestinationResult destination : result.destinations()) {
@@ -40,17 +42,18 @@ public record DeleteBatchSummary(int deleted, int total, List<Detail> details) {
                         SafeText.clean(message, MAXIMUM_REASON_LENGTH))));
             }
             if (result.destinations().stream().noneMatch(DeleteBatchSummary::leftBehind)) {
-                deleted++;
+                deleted += removed.isPresent() ? 1 : 0;
+                notFound += removed.isPresent() ? 0 : 1;
             }
         }
-        return new DeleteBatchSummary(deleted, results.size(), details);
+        return new DeleteBatchSummary(deleted, notFound, results.size(), details);
     }
 
     public BackupStatus status() {
         if (deleted == total) {
             return BackupStatus.SUCCESS;
         }
-        return deleted > 0 || partlyDeleted() ? BackupStatus.PARTIAL_SUCCESS : BackupStatus.FAILED;
+        return deleted > 0 || notFound > 0 || partlyDeleted() ? BackupStatus.PARTIAL_SUCCESS : BackupStatus.FAILED;
     }
 
     /** Whether a backup lost one copy and kept the other. */

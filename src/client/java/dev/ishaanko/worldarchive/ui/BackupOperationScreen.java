@@ -109,6 +109,9 @@ final class BackupOperationScreen<T> extends ColumnScreen {
             return Component.translatable(
                     "screen.worldarchive.operation.delete_partial", summary.deleted(), summary.total());
         }
+        if (summary.notFound() > 0) {
+            return Component.translatable("screen.worldarchive.operation.delete_not_found", summary.notFound());
+        }
         if (summary.partlyDeleted()) {
             return Component.translatable(one
                     ? "screen.worldarchive.operation.delete_copies_one"
