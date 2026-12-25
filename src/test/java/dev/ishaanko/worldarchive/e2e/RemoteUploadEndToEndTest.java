@@ -17,6 +17,7 @@ import dev.ishaanko.worldarchive.config.RemoteUpload;
 import dev.ishaanko.worldarchive.config.WorldArchiveConfig;
 import dev.ishaanko.worldarchive.core.SourceCaptureObserver;
 import dev.ishaanko.worldarchive.model.BackupId;
+import dev.ishaanko.worldarchive.model.BackupOperation;
 import dev.ishaanko.worldarchive.model.BackupResult;
 import dev.ishaanko.worldarchive.model.BackupStatus;
 import dev.ishaanko.worldarchive.model.BackupTrigger;
@@ -25,6 +26,7 @@ import dev.ishaanko.worldarchive.model.DestinationStatus;
 import dev.ishaanko.worldarchive.model.OperationPhase;
 import dev.ishaanko.worldarchive.model.ProgressListener;
 import dev.ishaanko.worldarchive.model.SyncStatus;
+import dev.ishaanko.worldarchive.ui.model.BackupOutcomeSummary;
 import dev.ishaanko.worldarchive.ui.model.BackupRow;
 import dev.ishaanko.worldarchive.ui.model.BackupText;
 import dev.ishaanko.worldarchive.ui.model.DeleteBatchSummary;
@@ -266,6 +268,61 @@ class RemoteUploadEndToEndTest {
         assertEquals(DestinationStatus.SUCCESS, listed(newer.backupId()).status());
         assertEquals(SyncStatus.SYNCED, listed(newer.backupId()).syncStatus());
         assertEquals(newest, remoteMain(remote));
+    }
+
+    /** The world moved to a new remote: its imported backup and its remote-only backup cannot be sent there. */
+    @Test
+    void syncDoesNotCountBackupsItNeverSentAsUploaded() throws Exception {
+        Path oldRemote = bareRepository(root.resolve("old.git"));
+        Path newRemote = bareRepository(root.resolve("new.git"));
+        TestWorld world = TestWorld.create(root.resolve("saves"), "Moved");
+        engine = new Engine(root.resolve("laptop"), new Engine.TestClock(Instant.parse("2026-08-01T08:00:00Z")),
+                remoteConfig(world, oldRemote, RemoteUpload.EVERY_BACKUP), SourceCaptureObserver.NONE);
+        BackupId imported = backup(world, 1).backupId();
+        engine.close();
+        engine = start(remoteConfig(world, oldRemote, RemoteUpload.EVERY_BACKUP));
+        engine.importAll(await(engine.imports.previewGit(oldRemote.toString())));
+        BackupId remoteOnly = backup(world, 2).backupId();
+        assertTrue(await(engine.git.deleteLocalSnapshot(world.id(), remoteOnly)));
+        engine.close();
+        engine = start(remoteConfig(world, newRemote, RemoteUpload.ONLY_WITH_SYNC));
+        BackupId local = backup(world, 3).backupId();
+        List<DestinationResult> before = List.of(listed(imported), listed(remoteOnly));
+        SyncBatch batch = selected(imported, remoteOnly, local);
+
+        List<BackupResult> results = await(engine.recovery.syncBackups(
+                world.id(), batch.backupIds(), ProgressListener.NO_OP));
+
+        SyncBatch.Summary summary = batch.summarize(results);
+        assertEquals(List.of(local), List.copyOf(remoteBranches(newRemote).keySet()));
+        assertEquals(1, summary.uploaded(), summary.toString());
+        assertEquals(2, summary.notSent(), summary.toString());
+        assertEquals(BackupStatus.PARTIAL_SUCCESS, summary.status());
+        assertEquals(before, List.of(listed(imported), listed(remoteOnly)), "the backup list keeps their state");
+        for (BackupId notSent : List.of(imported, remoteOnly)) {
+            BackupOutcomeSummary single = BackupOutcomeSummary.from(BackupOperation.SYNC,
+                    await(engine.recovery.syncBackup(notSent, ProgressListener.NO_OP)));
+            assertEquals(BackupStatus.SKIPPED, single.status(), single.toString());
+            assertEquals("Backup not sent to the remote", single.headline());
+            assertEquals(1, single.lines().size(), single.toString());
+        }
+    }
+
+    /** For example a Git folder on an unplugged drive. */
+    @Test
+    void aBackupThatNeverUploadedAndIsNotFoundHereIsAFailedSync() throws Exception {
+        Path remote = bareRepository(root.resolve("unplugged.git"));
+        TestWorld world = TestWorld.create(root.resolve("saves"), "Unplugged");
+        engine = start(remoteConfig(world, remote, RemoteUpload.ONLY_WITH_SYNC));
+        BackupId backupId = backup(world, 1).backupId();
+        SyncBatch batch = selected(backupId);
+        assertTrue(await(engine.git.deleteLocalSnapshot(world.id(), backupId)));
+
+        SyncBatch.Summary summary = batch.summarize(await(engine.recovery.syncBackups(
+                world.id(), batch.backupIds(), ProgressListener.NO_OP)));
+
+        assertEquals(BackupStatus.FAILED, summary.status(), summary.toString());
+        assertEquals(BackupText.name(batch.rows().getFirst()), summary.failures().getFirst().name());
     }
 
     @Test
