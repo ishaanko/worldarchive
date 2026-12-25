@@ -37,6 +37,7 @@ public final class LfsTestServer implements AutoCloseable {
     public final List<String> named = new CopyOnWriteArrayList<>();
     /** Ends when the server leaves the first request without an answer. */
     public final CountDownLatch waiting = new CountDownLatch(1);
+    public final AtomicInteger unanswered = new AtomicInteger();
     private final Map<String, byte[]> contents = new ConcurrentHashMap<>();
     private final Map<String, Integer> refusals = new ConcurrentHashMap<>();
     private final CountDownLatch closed = new CountDownLatch(1);
@@ -118,6 +119,7 @@ public final class LfsTestServer implements AutoCloseable {
     private void batch(HttpExchange exchange) throws IOException {
         if (silent && uploads.size() >= answers) {
             waiting.countDown();
+            unanswered.incrementAndGet();
             try {
                 closed.await();
             } catch (InterruptedException exception) {
@@ -196,6 +198,7 @@ public final class LfsTestServer implements AutoCloseable {
                 return;
             }
             waiting.countDown();
+            unanswered.incrementAndGet();
             closed.await();
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();

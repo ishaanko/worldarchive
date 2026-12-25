@@ -11,6 +11,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import dev.ishaanko.worldarchive.config.FolderOrigin;
 import dev.ishaanko.worldarchive.config.GitDestinationConfig;
 import dev.ishaanko.worldarchive.config.RemoteUpload;
 import dev.ishaanko.worldarchive.config.StoragePolicy;
@@ -18,11 +19,17 @@ import dev.ishaanko.worldarchive.config.WorldArchiveConfig;
 import dev.ishaanko.worldarchive.core.RestoreBackupRequest;
 import dev.ishaanko.worldarchive.core.SourceCaptureObserver;
 import dev.ishaanko.worldarchive.model.BackupId;
+import dev.ishaanko.worldarchive.model.BackupManifest;
 import dev.ishaanko.worldarchive.model.BackupRecord;
 import dev.ishaanko.worldarchive.model.BackupTrigger;
 import dev.ishaanko.worldarchive.model.ProgressListener;
 import dev.ishaanko.worldarchive.model.SyncStatus;
+import dev.ishaanko.worldarchive.storage.git.GitBackendSettings;
+import dev.ishaanko.worldarchive.storage.git.GitCommandTimeoutException;
+import dev.ishaanko.worldarchive.storage.git.GitVerification;
 import dev.ishaanko.worldarchive.storage.git.LfsTestServer;
+import dev.ishaanko.worldarchive.storage.git.SystemGitCommandRunner;
+import dev.ishaanko.worldarchive.storage.git.WorldGitSnapshotStore;
 import dev.ishaanko.worldarchive.storage.management.CleanupPlan;
 import dev.ishaanko.worldarchive.storage.management.CleanupRequest;
 import dev.ishaanko.worldarchive.storage.management.CleanupResult;
@@ -36,6 +43,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
@@ -213,6 +222,35 @@ class CleanupRemoteProofEndToEndTest {
         assertEquals(4, zips().size());
         assertEquals(2, await(engine.git.listSnapshots(Optional.of(world.id()))).size());
         assertSameFiles(files.getLast(), restored(alsoHere));
+    }
+
+    /** The time limit is minutes long in the game, so one wait has to answer for every backup. */
+    @Test
+    void aRemoteThatStopsAnsweringProvesNothingAndIsWaitedForOnce() throws Exception {
+        backups(RemoteUpload.EVERY_BACKUP);
+        Set<Path> storedHere = objectsHere();
+        server.silentAfter(0);
+        GitBackendSettings impatient = new GitBackendSettings(true, engine.git.repositoryRoot(), FolderOrigin.DEFAULT,
+                "git", "origin", Optional.empty(), GitDestinationConfig.DEFAULT_LFS_PATTERNS, Duration.ofSeconds(2),
+                1_024 * 1_024);
+        List<BackupManifest> remoteOnly = new ArrayList<>();
+        for (BackupId backupId : made.subList(0, 3)) {
+            remoteOnly.add(engine.catalog.find(backupId).orElseThrow().manifest());
+        }
+        try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            WorldGitSnapshotStore store = new WorldGitSnapshotStore(
+                    impatient, Map.of(world.id(), remote.toString()), new SystemGitCommandRunner(), executor);
+
+            Map<BackupId, GitVerification> results = await(store.proveRemoteCopies(world.id(), remoteOnly));
+
+            assertEquals(Set.copyOf(made.subList(0, 3)), results.keySet());
+            for (GitVerification result : results.values()) {
+                assertFalse(result.valid());
+                assertTrue(GitCommandTimeoutException.isReasonOf(result.message()), result.toString());
+            }
+        }
+        assertEquals(1, server.unanswered.get());
+        assertNothingDownloadedStays(storedHere);
     }
 
     @Test
