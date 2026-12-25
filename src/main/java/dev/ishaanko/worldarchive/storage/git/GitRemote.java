@@ -40,6 +40,8 @@ final class GitRemote {
     private static final Pattern BRANCH =
             Pattern.compile(BRANCHES + "(\\d{4}-\\d{2}-\\d{2}/\\d{2}-\\d{2}-\\d{2}Z)-([0-9a-f-]{36})");
     private static final String SOURCE_IDENTITY = "source-identity: ";
+    private static final String COMMITTER = "committer WorldArchive <worldarchive@localhost> ";
+    private static final String PLACEHOLDER = "WorldArchive: all backups were deleted";
     private static final String LAST_UPLOAD = "worldarchive/last-upload";
     private static final int LAST_UPLOAD_BYTES = 4_096;
     private final GitRepository repository;
@@ -136,7 +138,8 @@ final class GitRemote {
     }
 
     DestinationResult upload(GitSnapshot snapshot, boolean moveMain, LocalDate day) {
-        return attempt(snapshot, day, () -> push(snapshot, moveMain, Optional.empty()));
+        return attempt(snapshot, day, () -> push(snapshot,
+                moveMain ? mainLease(branches().main()) : Optional.empty(), Optional.empty()));
     }
 
     DestinationResult sync(GitSnapshot snapshot, List<GitSnapshot> local, LocalDate today) {
@@ -156,7 +159,9 @@ final class GitRemote {
                     oldNames.add(Change.delete(branch));
                 }
             }
-            push(snapshot, !holdsNewer(branches, snapshot, local), replacing);
+            Optional<String> mainLease =
+                    holdsNewer(branches, snapshot, local) ? Optional.empty() : mainLease(branches.main());
+            push(snapshot, mainLease, replacing);
             if (!oldNames.isEmpty()) {
                 change(oldNames);
             }
@@ -170,6 +175,52 @@ final class GitRemote {
         return branches.snapshots().stream()
                 .flatMap(branch -> datedTime(branch).or(() -> Optional.ofNullable(here.get(branch.backupId()))).stream())
                 .anyMatch(time -> time.isAfter(own));
+    }
+
+    // What main must still be when it moves, "" for no main yet. Empty when main holds what this world did not write.
+    private Optional<String> mainLease(Optional<String> main) throws InterruptedException {
+        if (main.isEmpty()) {
+            return Optional.of("");
+        }
+        try {
+            if (wroteMain(main.get())) {
+                return main;
+            }
+            LOGGER.warn("The main branch of world {}'s Git remote holds something else, so it stays as it is."
+                    + " Backups go to their own branches.", worldId);
+        } catch (IOException | GitStorageException exception) {
+            LOGGER.warn("The main branch of world {}'s Git remote could not be read, so it stays as it is: {}",
+                    worldId, SafeText.from(exception, "", 512));
+        }
+        return Optional.empty();
+    }
+
+    private boolean wroteMain(String commit) throws IOException, InterruptedException, GitStorageException {
+        GitCommandResult local = repository.result("cat-file", "commit", commit);
+        String object = local.successful() ? local.standardOutput() : downloadMain(commit);
+        int end = object.indexOf("\n\n");
+        if (end < 0 || object.substring(0, end).lines().noneMatch(line -> line.startsWith(COMMITTER))) {
+            return false;
+        }
+        String message = object.substring(end + 2);
+        return message.startsWith("WorldArchive snapshot\n\nworld-id: " + worldId + "\n")
+                || message.strip().equals(PLACEHOLDER);
+    }
+
+    // Goes to a throwaway repository: a shallow, partial fetch would change how this one reads its own history.
+    private String downloadMain(String commit) throws IOException, InterruptedException, GitStorageException {
+        Path folder = repository.temporaryFolder().resolve("main-" + UUID.randomUUID());
+        String throwaway = "--git-dir=" + folder;
+        String url = repository.settings().remoteUrl().orElseThrow();
+        try {
+            repository.git("-c", "core.longpaths=true", "init", "--bare", "--quiet", "--object-format=sha1",
+                    folder.toString());
+            repository.network(throwaway, "-c", "core.longpaths=true", "-c", "remote." + remoteName() + ".url=" + url,
+                    "fetch", "--depth=1", "--filter=tree:0", "--no-tags", "--progress", remoteName(), MAIN);
+            return repository.git(throwaway, "cat-file", "commit", commit);
+        } finally {
+            GitTemporaryFiles.deleteTree(folder);
+        }
     }
 
     private interface Upload {
@@ -219,20 +270,22 @@ final class GitRemote {
         }
     }
 
-    private void push(GitSnapshot snapshot, boolean moveMain, Optional<String> replacing)
+    private void push(GitSnapshot snapshot, Optional<String> mainLease, Optional<String> replacing)
             throws IOException, InterruptedException, GitStorageException {
         repository.connectRemote();
         repository.network("lfs", "push", remoteName(), snapshot.refName());
         String branch = branchName(snapshot.backupId(), snapshot.committedAt());
         String branchRefspec = snapshot.refName() + ":" + branch;
-        List<String> lease = replacing.map(commit -> List.of("--force-with-lease=" + branch + ":" + commit))
-                .orElse(List.of());
-        GitCommandResult result = moveMain
-                ? tryPush(lease, branchRefspec, "+" + snapshot.refName() + ":" + MAIN)
+        List<String> lease = new ArrayList<>();
+        replacing.ifPresent(commit -> lease.add("--force-with-lease=" + branch + ":" + commit));
+        // A "+" before the refspec would switch the lease off.
+        mainLease.ifPresent(commit -> lease.add("--force-with-lease=" + MAIN + ":" + commit));
+        GitCommandResult result = mainLease.isPresent()
+                ? tryPush(lease, branchRefspec, snapshot.refName() + ":" + MAIN)
                 : tryPush(lease, branchRefspec);
         Map<String, Boolean> outcome = refOutcomes(result.standardOutput());
         if (outcome.get(MAIN) == Boolean.FALSE) {
-            LOGGER.warn("The Git remote kept its main branch; it may be protected. {}",
+            LOGGER.warn("The Git remote kept its main branch; it may be protected or have just changed. {}",
                     GitRepository.failureMessage(result));
             // A pre-receive hook that protects main refuses the whole push, so the branch goes alone.
             if (outcome.get(branch) != Boolean.TRUE) {
@@ -316,7 +369,7 @@ final class GitRemote {
                 arguments.add("--force-with-lease=" + change.refName() + ":" + change.expectedCommit()));
         arguments.add(remoteName());
         changes.forEach(change ->
-                arguments.add(change.newCommit().map(commit -> "+" + commit).orElse("") + ":" + change.refName()));
+                arguments.add(change.newCommit().orElse("") + ":" + change.refName()));
         repository.connectRemote();
         repository.network(arguments.toArray(String[]::new));
     }

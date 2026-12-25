@@ -31,6 +31,7 @@ import dev.ishaanko.worldarchive.ui.model.DeleteBatchSummary;
 import dev.ishaanko.worldarchive.ui.model.SyncBatch;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -38,6 +39,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
@@ -300,6 +302,95 @@ class RemoteUploadEndToEndTest {
                 .map(record -> record.manifest().backupId())
                 .toList());
         assertEquals(remoteRefs, git(remote, "for-each-ref"));
+    }
+
+    /** The remote may be a repository the player already uses; its main is not ours to replace. */
+    @Test
+    void uploadsLeaveAMainThatHoldsOtherWorkAsItIs() throws Exception {
+        Path remote = bareRepository(root.resolve("shared.git"));
+        String foreign = commitToMain(remote, "The player's own project\n");
+        TestWorld world = TestWorld.create(root.resolve("saves"), "Shared");
+        engine = start(remoteConfig(world, remote, RemoteUpload.ONCE_A_DAY));
+
+        BackupResult uploaded = backup(world, 1);
+        engine.clock.advance(Duration.ofHours(1));
+        BackupResult later = backup(world, 2);
+        BackupResult synced = await(engine.recovery.syncBackup(later.backupId(), ProgressListener.NO_OP));
+
+        assertEquals(foreign, remoteMain(remote));
+        assertEquals(SyncStatus.SYNCED, gitCopy(uploaded).syncStatus());
+        assertEquals(SyncStatus.SYNCED, gitCopy(synced).syncStatus());
+        assertEquals(List.of(uploaded.backupId(), later.backupId()), List.copyOf(remoteBranches(remote).keySet()));
+
+        assertEquals(BackupStatus.SUCCESS, engine.delete(later.backupId(), ProgressListener.NO_OP).status());
+        assertEquals(foreign, remoteMain(remote));
+        assertEquals(List.of(uploaded.backupId()), List.copyOf(remoteBranches(remote).keySet()));
+    }
+
+    /** Versions before 0.4.0 ended the placeholder without a line break, and compaction removes the local copy. */
+    @Test
+    void uploadsReplaceTheMainThatAnEarlierVersionLeftAfterDeletingEverything() throws Exception {
+        Path remote = bareRepository(root.resolve("emptied.git"));
+        commitToMain(remote, "WorldArchive: all backups were deleted");
+        TestWorld world = TestWorld.create(root.resolve("saves"), "Emptied");
+        engine = start(remoteConfig(world, remote, RemoteUpload.EVERY_BACKUP));
+
+        BackupResult first = backup(world, 1);
+        assertEquals(remoteBranches(remote).get(first.backupId()), remoteMain(remote));
+
+        assertEquals(BackupStatus.SUCCESS, engine.delete(first.backupId(), ProgressListener.NO_OP).status());
+        engine.clock.advance(Duration.ofHours(1));
+        BackupResult second = backup(world, 2);
+        assertEquals(remoteBranches(remote).get(second.backupId()), remoteMain(remote));
+    }
+
+    /** Someone else can push to main between the look at it and the push; both an upload and a delete must notice. */
+    @Test
+    void aMainThatChangesAfterItWasReadIsNotReplaced() throws Exception {
+        Path remote = bareRepository(root.resolve("raced.git"));
+        TestWorld world = TestWorld.create(root.resolve("saves"), "Raced");
+        engine = start(remoteConfig(world, remote, RemoteUpload.EVERY_BACKUP));
+        backup(world, 1);
+        engine.clock.advance(Duration.ofHours(1));
+        String shown = remoteMain(remote);
+        String foreign = commitToMain(remote, "Pushed by someone else\n");
+        changeMainAfterEachListing(world, remote, shown, foreign);
+
+        BackupResult raced = backup(world, 2);
+
+        assertEquals(SyncStatus.SYNCED, gitCopy(raced).syncStatus());
+        assertEquals(foreign, remoteMain(remote));
+
+        String commit = remoteBranches(remote).get(raced.backupId());
+        changeMainAfterEachListing(world, remote, commit, foreign);
+        BackupResult refused = engine.delete(raced.backupId(), ProgressListener.NO_OP);
+
+        assertEquals(DestinationStatus.FAILED, gitCopy(refused).status());
+        assertEquals(foreign, remoteMain(remote));
+        assertEquals(commit, remoteBranches(remote).get(raced.backupId()));
+    }
+
+    /** Every listing shows main at one commit, and main is at the other one as soon as the listing ends. */
+    private void changeMainAfterEachListing(TestWorld world, Path remote, String listed, String after)
+            throws Exception {
+        Path uploadPack = Files.writeString(root.resolve("racing-upload-pack"), """
+                #!/bin/sh
+                git --git-dir='%1$s' update-ref refs/heads/main %2$s
+                git-upload-pack "$@"
+                git --git-dir='%1$s' update-ref refs/heads/main %3$s
+                """.formatted(remote, listed, after));
+        assertTrue(uploadPack.toFile().setExecutable(true));
+        git(engine.git.repositoryFor(world.id()), "config", "remote.origin.uploadpack", uploadPack.toString());
+    }
+
+    private static String commitToMain(Path remote, String message) throws Exception {
+        String tree = git(remote, "mktree").strip();
+        String commit = git(remote, message.getBytes(StandardCharsets.UTF_8), Map.of(
+                "GIT_AUTHOR_NAME", "WorldArchive", "GIT_AUTHOR_EMAIL", "worldarchive@localhost",
+                "GIT_COMMITTER_NAME", "WorldArchive", "GIT_COMMITTER_EMAIL", "worldarchive@localhost"),
+                "commit-tree", tree).strip();
+        git(remote, "update-ref", "refs/heads/main", commit);
+        return commit;
     }
 
     /** The former remote still holds the backups, so the delete must not read as if every copy were gone. */
