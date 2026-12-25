@@ -31,7 +31,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.OptionalLong;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -236,7 +235,7 @@ class GitRegionSnapshotsTest {
         });
         assertFalse(failed.cancelled());
         assertEquals(2, failed.failures().size(), "the two later backups, one old and one new, could not be read");
-        assertEquals(OptionalLong.empty(), failed.bytesFreed());
+        assertTrue(failed.bytesFreed().isEmpty());
     }
 
     private interface Fault {
