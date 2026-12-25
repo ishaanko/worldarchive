@@ -27,6 +27,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -110,6 +111,42 @@ class ZipBackupStoreTest {
                         artifact.archivePath(),
                         Files.size(artifact.archivePath()) + Files.size(checksumOf(artifact)))),
                 store.listSizes(artifact.manifest().worldId()));
+    }
+
+    @Test
+    void onlyRegionFilesSkipZlibAndEveryFileComesBack() throws Exception {
+        byte[] region = bytes(ParallelZipOutput.CHUNK_BYTES * 2, 3);
+        Arrays.fill(region, 5_000, 90_000, (byte) 0);
+        Arrays.fill(region, ParallelZipOutput.CHUNK_BYTES - 700, ParallelZipOutput.CHUNK_BYTES + 700, (byte) 0);
+        byte[] repeats = bytes(ParallelZipOutput.CHUNK_BYTES, 4);
+        for (int index = 1_024; index < repeats.length; index++) {
+            repeats[index] = repeats[index - 1_024];
+        }
+        Map<String, byte[]> worldFiles = new TreeMap<>(Map.of(
+                "level.dat", bytes(100, 5),
+                "region/r.0.0.mca", region,
+                "region/r.0.1.mca", Arrays.copyOf(region, region.length - 4_096),
+                "region/r.0.2.mca", new byte[0],
+                "region/r.0.3.mca", "uncompressed chunk ".repeat(50_000).getBytes(StandardCharsets.UTF_8),
+                "data/repeats.dat", repeats));
+        Path world = ZipTestFixtures.world(temporaryDirectory.resolve("world"), worldFiles);
+        ZipBackupStore store = store();
+
+        ZipBackupArtifact artifact = store.create(capture(world, worldId, CREATED_AT), NO_PROGRESS);
+
+        assertEquals(List.of(), store.verify(artifact.archivePath()).problems());
+        Path staging = Files.createDirectory(temporaryDirectory.resolve("staging"));
+        store.materialize(artifact.archivePath(), staging);
+        assertSameFiles(worldFiles, staging);
+        try (ZipFile zip = new ZipFile(artifact.archivePath().toFile())) {
+            assertTrue(packedSize(zip, "region/r.0.0.mca") < region.length - 85_000);
+            assertTrue(packedSize(zip, "region/r.0.3.mca") < 20_000);
+            assertTrue(packedSize(zip, "data/repeats.dat") < 20_000);
+        }
+    }
+
+    private static long packedSize(ZipFile zip, String path) {
+        return zip.getEntry(ZipArchiveFormat.WORLD_PREFIX + path).getCompressedSize();
     }
 
     @Test
