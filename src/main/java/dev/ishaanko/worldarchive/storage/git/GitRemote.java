@@ -441,46 +441,56 @@ final class GitRemote {
     }
 
     /**
-     * Ends normally only when the remote has every object. A failure makes this computer's copies suspect too: a remote
-     * that checks what it receives refuses a damaged one. Only then are they read, all of them when none is named.
+     * Ends normally only when the remote has every object of the snapshot. A remote that checks what it receives refuses
+     * a damaged object, often without a clear reason, so after a failure this computer's objects are read.
      */
     private void pushLfsObjects(GitSnapshot snapshot) throws IOException, InterruptedException, GitStorageException {
-        Set<GitLfsPointer> objects = completeLfsObjects(snapshot).orElse(Set.of());
-        GitStorageException failure;
-        List<GitLfsPointer> suspects;
+        Optional<Set<GitLfsPointer>> complete = completeLfsObjects(snapshot);
+        Set<GitLfsPointer> objects = complete.orElse(Set.of());
+        // Up to 0.3.1 a snapshot had the one before it as parent; only a push of the ref also sends that one's objects.
+        boolean chained = hasParents(snapshot);
         try {
-            if (pushedInShares(snapshot, objects)) {
+            if (chained || objects.size() <= LFS_BATCH * LFS_PUSHES || !pushLfsObjectsAtOnce(objects)) {
+                pushWithHistory(snapshot);
+            }
+        } catch (GitStorageException failure) {
+            // What the remote did not get can belong to an earlier backup, and that one must not hold this one back.
+            if (chained && complete.isPresent() && arrive(objects)) {
                 return;
             }
-            String report =
-                    repository.uploadLfs(GitCommand.Input.NONE, "lfs", "push", remoteName(), snapshot.refName());
-            // Without a count there was nothing to send: every Git LFS that hides a refusal counts what it sends.
-            Optional<LfsCount> incomplete = lastCount(report).filter(count -> count.done() != count.total());
-            if (incomplete.isEmpty()) {
-                return;
+            GitLfsObjects lfs = new GitLfsObjects(repository);
+            try {
+                ParallelWork.<GitLfsPointer, GitStorageException>forEach(objects, ParallelWork.CPU_WORKERS,
+                        object -> lfs.copyTo(object, OutputStream.nullOutputStream()));
+            } catch (IOException unreadable) {
+                failure.addSuppressed(unreadable);
             }
-            LfsCount count = incomplete.get();
-            failure = new GitStorageException("the Git remote did not take " + (count.total() - count.done()) + " of "
-                    + count.total() + " large files, so the backup was not published there. Check the remote's limits"
-                    + " and its log");
-            suspects = List.copyOf(objects);
-        } catch (GitStorageException refused) {
-            failure = refused;
-            suspects = objects.stream().filter(object -> refused.getMessage().contains(object.sha256())).toList();
+            throw failure;
         }
-        GitLfsObjects lfs = new GitLfsObjects(repository);
-        ParallelWork.<GitLfsPointer, GitStorageException>forEach(suspects, ParallelWork.CPU_WORKERS,
-                object -> lfs.copyTo(object, OutputStream.nullOutputStream()));
-        throw failure;
     }
 
-    /** False when the whole snapshot has to be pushed: it is small, or this did not prove that every object arrived. */
-    private boolean pushedInShares(GitSnapshot snapshot, Set<GitLfsPointer> objects)
-            throws IOException, InterruptedException, GitStorageException {
-        // Up to 0.3.1 a snapshot had the one before it as parent; only a push of the ref also sends that one's objects.
-        if (objects.size() <= LFS_BATCH * LFS_PUSHES || hasParents(snapshot)) {
+    private void pushWithHistory(GitSnapshot snapshot) throws IOException, InterruptedException, GitStorageException {
+        String report = repository.uploadLfs(GitCommand.Input.NONE, "lfs", "push", remoteName(), snapshot.refName());
+        // Without a count there was nothing to send: every Git LFS that hides a refusal counts what it sends.
+        LfsCount count = lastCount(report).orElse(new LfsCount(0, 0));
+        if (count.done() != count.total()) {
+            throw new GitStorageException("the Git remote did not take " + (count.total() - count.done()) + " of "
+                    + count.total() + " large files, so the backup was not published there. Check the remote's limits"
+                    + " and its log");
+        }
+    }
+
+    private boolean arrive(Set<GitLfsPointer> objects) throws IOException, InterruptedException {
+        try {
+            return pushLfsObjects(objects);
+        } catch (GitStorageException refused) {
             return false;
         }
+    }
+
+    /** False when this did not prove that every object arrived. */
+    private boolean pushLfsObjectsAtOnce(Set<GitLfsPointer> objects)
+            throws IOException, InterruptedException, GitStorageException {
         try {
             return pushLfsObjects(objects);
         } catch (GitStorageException exception) {

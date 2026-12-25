@@ -24,7 +24,10 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
-/** A Git LFS server that refuses damaged objects as Forgejo does, can refuse others, or stop answering uploads while it keeps their connections open. */
+/**
+ * A Git LFS server that refuses damaged objects as Forgejo does. It can refuse others too, or stop answering uploads
+ * while it keeps their connections open.
+ */
 public final class LfsTestServer implements AutoCloseable {
     public final Set<String> stored = ConcurrentHashMap.newKeySet();
     /** The object of every upload that arrived in full, in order. */
@@ -116,15 +119,16 @@ public final class LfsTestServer implements AutoCloseable {
         response.addProperty("transfer", "basic");
         response.add("objects", objects);
         exchange.getResponseHeaders().set("Content-Type", "application/vnd.git-lfs+json");
-        reply(exchange, response.toString().getBytes(StandardCharsets.UTF_8));
+        reply(exchange, 200, response.toString().getBytes(StandardCharsets.UTF_8));
     }
 
     private void upload(HttpExchange exchange) throws IOException {
         byte[] received = exchange.getRequestBody().readAllBytes();
         String id = exchange.getRequestURI().getPath().substring("/object/".length());
         if (!Digests.hex(Digests.sha256().digest(received)).equals(id)) {
-            exchange.sendResponseHeaders(damagedAnswer, -1);
-            exchange.close();
+            // With a message, Git LFS leaves out which object it was.
+            exchange.getResponseHeaders().set("Content-Type", "application/vnd.git-lfs+json");
+            reply(exchange, damagedAnswer, "{\"message\":\"content does not match\"}".getBytes(StandardCharsets.UTF_8));
             return;
         }
         if (refusals.computeIfPresent(id, (_, left) -> left - 1) instanceof Integer left && left >= 0) {
@@ -148,7 +152,7 @@ public final class LfsTestServer implements AutoCloseable {
             if (answered) {
                 closed.await(delay.toMillis(), TimeUnit.MILLISECONDS);
                 stored.add(id);
-                reply(exchange, new byte[0]);
+                reply(exchange, 200, new byte[0]);
                 return;
             }
             closed.await();
@@ -157,8 +161,8 @@ public final class LfsTestServer implements AutoCloseable {
         }
     }
 
-    private static void reply(HttpExchange exchange, byte[] body) throws IOException {
-        exchange.sendResponseHeaders(200, body.length == 0 ? -1 : body.length);
+    private static void reply(HttpExchange exchange, int status, byte[] body) throws IOException {
+        exchange.sendResponseHeaders(status, body.length == 0 ? -1 : body.length);
         exchange.getResponseBody().write(body);
         exchange.close();
     }

@@ -19,12 +19,14 @@ import dev.ishaanko.worldarchive.model.DestinationStatus;
 import dev.ishaanko.worldarchive.model.ProgressListener;
 import dev.ishaanko.worldarchive.model.SyncStatus;
 import dev.ishaanko.worldarchive.storage.git.LfsTestServer;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -111,6 +113,31 @@ class RefusedUploadEndToEndTest {
         assertEquals(SyncStatus.SYNCED, listed(made.get(1)).syncStatus());
     }
 
+    /** Up to 0.3.1 a backup had the one before it as parent, and a push of its branch sends the objects of both. */
+    @Test
+    void aDamagedBackupDoesNotHoldBackALaterOneThatNamesItAsParent() throws Exception {
+        List<BackupId> made = backups(3);
+        Path repository = engine.git.repositoryFor(world.id());
+        for (int backup = 1; backup < 3; backup++) {
+            String child = "refs/heads/worldarchive/" + world.id() + "/" + made.get(backup);
+            String parent = git(repository, "rev-parse", child.replace(made.get(backup).toString(),
+                    made.get(backup - 1).toString())).strip();
+            String commit = git(repository, "cat-file", "commit", child)
+                    .replaceFirst("\n", "\nparent " + parent + "\n");
+            git(repository, "update-ref", child, git(repository, commit.getBytes(StandardCharsets.UTF_8), Map.of(),
+                    "hash-object", "-t", "commit", "-w", "--stdin").strip());
+        }
+        damage(2);
+
+        sync(List.of(made.get(2)));
+        assertEquals(List.of(made.get(2)), List.copyOf(remoteBranches(remote).keySet()));
+        sync(made);
+
+        assertDamagedHere(made.get(1));
+        assertEquals(List.of(made.get(0), made.get(2)), List.copyOf(remoteBranches(remote).keySet()));
+        assertEquals(SyncStatus.SYNCED, listed(made.get(2)).syncStatus());
+    }
+
     /** Git LFS prints no count when it has nothing to send. */
     @Test
     void aBackupWithoutLargeFilesOrWithAllOfThemOnTheRemoteSyncs() throws Exception {
@@ -156,6 +183,7 @@ class RefusedUploadEndToEndTest {
         BackupId backupId = engine.backupNow(world, BackupTrigger.MANUAL).backupId();
         engine.clock.advance(Duration.ofHours(1));
         git(engine.git.repositoryFor(world.id()), "config", "lfs.url", server.url());
+        git(engine.git.repositoryFor(world.id()), "config", "lfs.transfer.maxretries", "1");
         return backupId;
     }
 
