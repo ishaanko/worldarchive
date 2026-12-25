@@ -34,7 +34,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -60,18 +59,24 @@ final class GitRemote {
     // A share of a slow line can need more than the default 30 seconds to drain the send buffer, and Git LFS then sends
     // the object again. A much higher limit would hold the upload longer when a server stops answering.
     private static final int LFS_ACTIVITY_SECONDS = 60;
-    static final String DAMAGED_HERE = "This backup is damaged on this computer, so it was not uploaded: one of its"
-            + " large files is missing or no longer holds what was backed up. Make a new backup to keep the world as it"
-            + " is now. Verify shows which other backups are damaged.";
-    private static final Pattern LFS_COUNT = Pattern.compile("\\((\\d{1,9})/(\\d{1,9})\\)");
+    // The remote did not answer which objects it needs, or could not be reached: no object of the backup was at fault.
+    private static final Pattern NO_OBJECT_REFUSED = Pattern.compile("batch re(quest|sponse): |[a-z] \"https?://");
+    private static final String DAMAGED_HERE = "The upload failed, and this backup is damaged on this computer: one of"
+            + " its large files is missing or no longer holds what was backed up. Make a new backup to keep the world"
+            + " as it is now. Verify shows which other backups are damaged.";
+    private static final Pattern LFS_COUNT = Pattern.compile("% \\((\\d{1,9})/(\\d{1,9})\\)");
     /** A group holds the repository lock for all its new objects, so it stops growing before that takes long. */
     private static final long GROUP_BYTES = 64L * 1_024 * 1_024;
     private final GitRepository repository;
     private final WorldId worldId;
+    private final GitLfsObjects lfs;
+    private final GitSnapshotReader reader;
 
     GitRemote(GitRepository repository, WorldId worldId) {
         this.repository = repository;
         this.worldId = worldId;
+        this.lfs = new GitLfsObjects(repository);
+        this.reader = new GitSnapshotReader(repository, lfs);
     }
 
     record Branch(String refName, String commitId, BackupId backupId) {
@@ -160,21 +165,24 @@ final class GitRemote {
     }
 
     DestinationResult upload(GitSnapshot snapshot, boolean moveMain, LocalDate day) {
-        return attempt(snapshot, day, () -> {
+        return attempt(snapshot, Set.of(), day, () -> {
             Optional<String> mainLease = moveMain ? mainLease(branches().main()) : Optional.empty();
             repository.connectRemote();
-            pushLfsObjects(snapshot);
+            pushLfsObjects(snapshot, reader.read(snapshot).lfsObjects());
             publish(List.of(new Publication(snapshot, Optional.empty(), List.of())), snapshot, mainLease);
         });
     }
 
-    DestinationResult sync(GitSnapshot snapshot, List<GitSnapshot> local, LocalDate today) {
-        return attempt(snapshot, today, () -> {
+    /** An object that is missing here does not stop the upload: the remote may have it already. */
+    DestinationResult sync(GitSnapshot snapshot, List<GitSnapshot> local, LocalDate today)
+            throws IOException, InterruptedException, GitStorageException {
+        Set<GitLfsPointer> objects = reader.read(snapshot).lfsObjects();
+        return attempt(snapshot, objects, today, () -> {
             Branches branches = branches();
             Publication publication = publication(snapshot, branches);
             Optional<String> mainLease =
                     holdsNewer(branches, snapshot, local) ? Optional.empty() : mainLease(branches.main());
-            pushLfsObjects(snapshot);
+            pushLfsObjects(snapshot, objects);
             publish(List.of(publication), snapshot, mainLease);
         });
     }
@@ -193,11 +201,10 @@ final class GitRemote {
         long growth = 0;
         try {
             for (GitSnapshot snapshot : backupIds.stream().map(here::get).filter(Objects::nonNull).toList()) {
-                Optional<Set<GitLfsPointer>> own = completeLfsObjects(snapshot);
-                if (own.isEmpty() || hasParents(snapshot)) {
+                Set<GitLfsPointer> added = reader.read(snapshot).lfsObjects();
+                if (!hereInFull(added) || hasParents(snapshot)) {
                     continue;
                 }
-                Set<GitLfsPointer> added = new HashSet<>(own.get());
                 added.removeAll(objects);
                 growth += group.isEmpty() ? 0 : added.stream().mapToLong(GitLfsPointer::size).sum();
                 if (growth > GROUP_BYTES) {
@@ -346,7 +353,8 @@ final class GitRemote {
         void run() throws IOException, InterruptedException, GitStorageException;
     }
 
-    private DestinationResult attempt(GitSnapshot snapshot, LocalDate day, Upload upload) {
+    private DestinationResult attempt(
+            GitSnapshot snapshot, Set<GitLfsPointer> objects, LocalDate day, Upload upload) {
         try {
             upload.run();
             recordUpload(day);
@@ -356,11 +364,18 @@ final class GitRemote {
             return pending(snapshot, "the upload was cancelled");
         } catch (GitDamagedObjectException damage) {
             LOGGER.warn("Backup {} of world {} was not uploaded: {}", snapshot.backupId(), worldId, damage.getMessage());
-            return DestinationResult.pendingSync(DestinationType.GIT, snapshot.refName(), DAMAGED_HERE)
-                    .withSync(SyncStatus.FAILED);
+            return damaged(snapshot, DAMAGED_HERE);
         } catch (IOException | GitStorageException exception) {
-            return pending(snapshot, SafeText.from(exception, "the upload failed", 900));
+            String reason = SafeText.from(exception, "the upload failed", 900);
+            return hereInFull(objects)
+                    ? pending(snapshot, reason)
+                    : damaged(snapshot, DAMAGED_HERE + " The upload failed because: " + reason);
         }
+    }
+
+    private static DestinationResult damaged(GitSnapshot snapshot, String message) {
+        return DestinationResult.pendingSync(DestinationType.GIT, snapshot.refName(), message)
+                .withSync(SyncStatus.FAILED);
     }
 
     private static DestinationResult pending(GitSnapshot snapshot, String reason) {
@@ -442,23 +457,26 @@ final class GitRemote {
 
     /**
      * Ends normally only when the remote has every object of the snapshot. A remote that checks what it receives refuses
-     * a damaged object, often without a clear reason, so after a failure this computer's objects are read.
+     * a damaged object, often without a clear reason, so when it refused one, this computer's objects are read.
      */
-    private void pushLfsObjects(GitSnapshot snapshot) throws IOException, InterruptedException, GitStorageException {
-        Optional<Set<GitLfsPointer>> complete = completeLfsObjects(snapshot);
-        Set<GitLfsPointer> objects = complete.orElse(Set.of());
+    private void pushLfsObjects(GitSnapshot snapshot, Set<GitLfsPointer> objects)
+            throws IOException, InterruptedException, GitStorageException {
         // Up to 0.3.1 a snapshot had the one before it as parent; only a push of the ref also sends that one's objects.
         boolean chained = hasParents(snapshot);
+        // A push by object ID would send one that was cut short; a push of the ref refuses it unless the remote has it.
+        boolean whole = hereInFull(objects);
         try {
-            if (chained || objects.size() <= LFS_BATCH * LFS_PUSHES || !pushLfsObjectsAtOnce(objects)) {
+            if (chained || !whole || objects.size() <= LFS_BATCH * LFS_PUSHES || !pushLfsObjectsAtOnce(objects)) {
                 pushWithHistory(snapshot);
             }
         } catch (GitStorageException failure) {
+            if (NO_OBJECT_REFUSED.matcher(failure.getMessage()).find()) {
+                throw failure;
+            }
             // What the remote did not get can belong to an earlier backup, and that one must not hold this one back.
-            if (chained && complete.isPresent() && arrive(objects)) {
+            if (chained && whole && arrive(objects)) {
                 return;
             }
-            GitLfsObjects lfs = new GitLfsObjects(repository);
             try {
                 ParallelWork.<GitLfsPointer, GitStorageException>forEach(objects, ParallelWork.CPU_WORKERS,
                         object -> lfs.copyTo(object, OutputStream.nullOutputStream()));
@@ -470,7 +488,10 @@ final class GitRemote {
     }
 
     private void pushWithHistory(GitSnapshot snapshot) throws IOException, InterruptedException, GitStorageException {
-        String report = repository.uploadLfs(GitCommand.Input.NONE, "lfs", "push", remoteName(), snapshot.refName());
+        // By default Git LFS ends at an object that is missing on both sides, and with hundreds of others it then hangs.
+        // Allowed to go on, it leaves that object out of the count.
+        String report = repository.uploadLfs(GitCommand.Input.NONE,
+                "-c", "lfs.allowincompletepush=true", "lfs", "push", remoteName(), snapshot.refName());
         // Without a count there was nothing to send: every Git LFS that hides a refusal counts what it sends.
         LfsCount count = lastCount(report).orElse(new LfsCount(0, 0));
         if (count.done() != count.total()) {
@@ -544,20 +565,16 @@ final class GitRemote {
         return !repository.git("rev-parse", snapshot.commitId() + "^@").isBlank();
     }
 
-    /**
-     * Nothing unless every object is here in full: a push by object ID would send one that was cut short, while a push
-     * of the snapshot refuses it.
-     */
-    private Optional<Set<GitLfsPointer>> completeLfsObjects(GitSnapshot snapshot)
-            throws IOException, InterruptedException {
+    private boolean hereInFull(Set<GitLfsPointer> objects) {
         try {
-            GitSnapshotReader.Contents contents = new GitSnapshotReader(repository, new GitLfsObjects(repository))
-                    .verify(snapshot, GitSnapshotReader.LfsCheck.SIZE);
-            return Optional.of(Stream.concat(contents.lfsFiles().values().stream(),
-                            contents.regions().stream().flatMap(region -> region.buckets().values().stream()))
-                    .collect(Collectors.toSet()));
-        } catch (GitStorageException incomplete) {
-            return Optional.empty();
+            for (GitLfsPointer object : objects) {
+                if (!lfs.hasSize(object)) {
+                    return false;
+                }
+            }
+            return true;
+        } catch (IOException unreadable) {
+            return false;
         }
     }
 

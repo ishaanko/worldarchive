@@ -19,20 +19,27 @@ import dev.ishaanko.worldarchive.model.DestinationStatus;
 import dev.ishaanko.worldarchive.model.ProgressListener;
 import dev.ishaanko.worldarchive.model.SyncStatus;
 import dev.ishaanko.worldarchive.storage.git.LfsTestServer;
+import dev.ishaanko.worldarchive.storage.git.RegionFileBuilder;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** A remote that does not take one of a backup's large files; for HTTP 422 Git LFS still reports success. */
 class RefusedUploadEndToEndTest {
@@ -43,6 +50,7 @@ class RefusedUploadEndToEndTest {
     private TestWorld world;
     private Engine engine;
     private LfsTestServer server;
+    private final Map<Integer, Path> ownObjects = new HashMap<>();
 
     @BeforeEach
     void start() throws Exception {
@@ -113,6 +121,46 @@ class RefusedUploadEndToEndTest {
         assertEquals(SyncStatus.SYNCED, listed(made.get(1)).syncStatus());
     }
 
+    /** Left to its defaults, Git LFS hangs when a file is missing on both sides and there are hundreds of others. */
+    @ParameterizedTest
+    @ValueSource(ints = {0, 450})
+    void aFileThatIsGoneHereMattersOnlyWhenTheRemoteLacksItToo(int moreFiles) throws Exception {
+        for (int file = 0; file < moreFiles; file++) {
+            world.write("region/r." + file + ".9.mca", bytes(100, 1_000 + file));
+        }
+        List<BackupId> made = backups(2);
+        sync(made.subList(0, 1));
+        assertEquals(SyncStatus.SYNCED, listed(made.get(0)).syncStatus());
+        Files.delete(object(1));
+        Files.delete(object(2));
+
+        sync(made.subList(0, 1));
+        sync(made.subList(1, 2));
+        sync(made);
+
+        assertEquals(SyncStatus.SYNCED, listed(made.get(0)).syncStatus());
+        assertDamagedHere(made.get(1));
+        assertEquals(made.subList(0, 1), List.copyOf(remoteBranches(remote).keySet()));
+    }
+
+    /** Reading would find the damage and set the file aside, so what stays in place was not read. */
+    @Test
+    void aRemoteThatTakesNoFilesAtAllIsNoReasonToReadThem() throws Exception {
+        List<BackupId> made = backups(2);
+        damage(2);
+        server.useUpBudget();
+
+        sync(made);
+
+        for (BackupId backupId : made) {
+            DestinationResult copy = listed(backupId);
+            assertEquals(SyncStatus.PENDING, copy.syncStatus());
+            assertTrue(copy.message().orElseThrow().contains("exceeded its LFS budget"), copy.toString());
+        }
+        assertTrue(Files.exists(object(2)));
+        assertEquals("", git(remote, "for-each-ref"));
+    }
+
     /** Up to 0.3.1 a backup had the one before it as parent, and a push of its branch sends the objects of both. */
     @Test
     void aDamagedBackupDoesNotHoldBackALaterOneThatNamesItAsParent() throws Exception {
@@ -179,16 +227,30 @@ class RefusedUploadEndToEndTest {
     }
 
     private BackupId backup(int seed) throws Exception {
-        world.write(LARGE_FILE, bytes(5_000, seed));
+        world.write(LARGE_FILE, RegionFileBuilder.scattered(3, 1_000 + seed));
+        Set<Path> before = storedObjects();
         BackupId backupId = engine.backupNow(world, BackupTrigger.MANUAL).backupId();
+        storedObjects().stream().filter(object -> !before.contains(object)).findFirst()
+                .ifPresent(added -> ownObjects.put(seed, added));
         engine.clock.advance(Duration.ofHours(1));
         git(engine.git.repositoryFor(world.id()), "config", "lfs.url", server.url());
         git(engine.git.repositoryFor(world.id()), "config", "lfs.transfer.maxretries", "1");
         return backupId;
     }
 
+    private Set<Path> storedObjects() throws IOException {
+        Path objects = engine.git.repositoryFor(world.id()).resolve("lfs/objects");
+        if (!Files.isDirectory(objects)) {
+            return Set.of();
+        }
+        try (Stream<Path> files = Files.walk(objects)) {
+            return files.filter(Files::isRegularFile).collect(Collectors.toSet());
+        }
+    }
+
+    /** One that the backups before this one do not have. */
     private Path object(int seed) {
-        return GitCli.lfsObject(engine.git.repositoryFor(world.id()), bytes(5_000, seed));
+        return ownObjects.get(seed);
     }
 
     /** What a bad disk can do: the size stays right, and only the hash shows it. */

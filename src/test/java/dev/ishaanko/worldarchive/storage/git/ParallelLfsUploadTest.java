@@ -200,7 +200,7 @@ class ParallelLfsUploadTest {
         DestinationResult result = upload((command, _) -> command);
 
         assertEquals(DestinationStatus.PENDING_SYNC, result.status());
-        assertTrue(result.message().orElseThrow().contains("corrupt"), result.message().orElseThrow());
+        assertTrue(result.message().orElseThrow().contains("damaged on this computer"), result.message().orElseThrow());
         assertEquals("", git("for-each-ref"));
     }
 

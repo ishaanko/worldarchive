@@ -329,12 +329,8 @@ final class GitWorldRepository {
         return locked(() -> {
             List<GitSnapshot> local = snapshots();
             GitSnapshot snapshot = find(local, backupId).orElseThrow(GitWorldRepository::noLocalCopy);
-            try {
-                reader.verify(snapshot, GitSnapshotReader.LfsCheck.SIZE);
-            } catch (GitDamagedObjectException damage) {
-                throw new GitStorageException(GitRemote.DAMAGED_HERE, damage);
-            }
             if (remote.isEmpty()) {
+                reader.verify(snapshot, GitSnapshotReader.LfsCheck.SIZE);
                 return DestinationResult.success(DestinationType.GIT, snapshot.refName());
             }
             // A repository that an older version wrote gets the current settings before it uploads.

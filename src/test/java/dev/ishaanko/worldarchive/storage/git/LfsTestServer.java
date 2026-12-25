@@ -43,6 +43,7 @@ public final class LfsTestServer implements AutoCloseable {
     private final AtomicInteger room = new AtomicInteger(Integer.MAX_VALUE);
     private volatile Duration delay = Duration.ZERO;
     private volatile int damagedAnswer = 422;
+    private volatile boolean budgetUsedUp;
 
     public LfsTestServer() throws IOException {
         server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
@@ -59,6 +60,11 @@ public final class LfsTestServer implements AutoCloseable {
     /** What an upload whose bytes do not match its name gets; S3 answers 400. */
     public void answerDamagedWith(int status) {
         damagedAnswer = status;
+    }
+
+    /** From now on GitHub's answer when its storage budget is used up: it refuses the question about the objects. */
+    public void useUpBudget() {
+        budgetUsedUp = true;
     }
 
     /** Answers the next uploads of this object with HTTP 422, which Git LFS does not report as a failure. */
@@ -99,6 +105,10 @@ public final class LfsTestServer implements AutoCloseable {
             }
             return;
         }
+        if (budgetUsedUp) {
+            refuse(exchange, 403, "This repository exceeded its LFS budget.");
+            return;
+        }
         JsonObject request = JsonParser.parseReader(
                 new InputStreamReader(exchange.getRequestBody(), StandardCharsets.UTF_8)).getAsJsonObject();
         JsonArray objects = new JsonArray();
@@ -127,8 +137,7 @@ public final class LfsTestServer implements AutoCloseable {
         String id = exchange.getRequestURI().getPath().substring("/object/".length());
         if (!Digests.hex(Digests.sha256().digest(received)).equals(id)) {
             // With a message, Git LFS leaves out which object it was.
-            exchange.getResponseHeaders().set("Content-Type", "application/vnd.git-lfs+json");
-            reply(exchange, damagedAnswer, "{\"message\":\"content does not match\"}".getBytes(StandardCharsets.UTF_8));
+            refuse(exchange, damagedAnswer, "content does not match");
             return;
         }
         if (refusals.computeIfPresent(id, (_, left) -> left - 1) instanceof Integer left && left >= 0) {
@@ -159,6 +168,13 @@ public final class LfsTestServer implements AutoCloseable {
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
         }
+    }
+
+    private static void refuse(HttpExchange exchange, int status, String message) throws IOException {
+        JsonObject body = new JsonObject();
+        body.addProperty("message", message);
+        exchange.getResponseHeaders().set("Content-Type", "application/vnd.git-lfs+json");
+        reply(exchange, status, body.toString().getBytes(StandardCharsets.UTF_8));
     }
 
     private static void reply(HttpExchange exchange, int status, byte[] body) throws IOException {
