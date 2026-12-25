@@ -219,10 +219,7 @@ class UnfinishedExitBackupEndToEndTest {
                 .start();
         try (BufferedReader output = new BufferedReader(
                 new InputStreamReader(killed.getInputStream(), StandardCharsets.UTF_8))) {
-            assertEquals("left", output.readLine());
-            while (completeRecords().isEmpty() && killed.isAlive()) {
-                Thread.onSpinWait();
-            }
+            assertEquals("copied", output.readLine());
         } finally {
             killed.destroyForcibly().waitFor();
         }
@@ -345,17 +342,6 @@ class UnfinishedExitBackupEndToEndTest {
             }
         }
         ExitBackupGame.abandonCaptures(captures);
-    }
-
-    private List<Path> completeRecords() throws IOException {
-        Path captures = root.resolve("worldarchive/capture-temp");
-        if (!Files.isDirectory(captures)) {
-            return List.of();
-        }
-        try (Stream<Path> files = Files.find(captures, 2, (file, attributes) ->
-                file.toString().endsWith(".exit-0") && attributes.size() > 0)) {
-            return files.toList();
-        }
     }
 
     private void assertNoCopyIsLeft() throws IOException {

@@ -51,15 +51,14 @@ final class ExitBackupGame implements AutoCloseable, BackgroundReports {
         live = new LiveWorldBackups(engine.graph, resolver, this, System::nanoTime);
     }
 
-    /** Arguments: the root folder and the world's name. Leaves the world, and says when the backup is done. */
+    /** Arguments: the root folder and the world's name. Leaves the world, and says when only its copy is complete. */
     public static void main(String[] arguments) throws Exception {
         Path root = Path.of(arguments[0]);
         Path world = root.resolve("saves").resolve(arguments[1]);
         ExitBackupGame game = new ExitBackupGame(root, Engine.defaultConfig(), Instant.now());
-        game.leave(new TestWorld(new WorldIdentityStore().loadOrCreate(world), world, arguments[1]));
-        System.out.println("left");
-        game.awaitIdle();
-        System.out.println("done");
+        game.leaveAndHoldAt(
+                new TestWorld(new WorldIdentityStore().loadOrCreate(world), world, arguments[1]), OperationPhase.WRITING);
+        System.out.println("copied");
         Thread.sleep(Long.MAX_VALUE);
     }
 
