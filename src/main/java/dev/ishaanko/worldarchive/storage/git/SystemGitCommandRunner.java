@@ -20,7 +20,7 @@ import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.LockSupport;
-import java.util.function.LongSupplier;
+import java.util.function.BooleanSupplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -43,11 +43,16 @@ public final class SystemGitCommandRunner implements GitCommandRunner {
 
     @Override
     public GitCommandResult run(GitCommand command) throws IOException, InterruptedException {
-        try (OutputFile output = OutputFile.create(); OutputFile error = OutputFile.create()) {
+        TransferProgress progress = new TransferProgress(command.idleTimeout().orElse(Duration.ZERO));
+        try (OutputFile output = OutputFile.create(); OutputFile error = OutputFile.create();
+                OutputFile transfers = OutputFile.create()) {
             ProcessBuilder builder = builder(command)
                     .redirectOutput(output.path().toFile())
                     .redirectError(error.path().toFile());
-            int exitCode = execute(builder, command, () -> output.size() + error.size(), _ -> {
+            builder.environment().put("GIT_LFS_PROGRESS", transfers.path().toAbsolutePath().toString());
+            BooleanSupplier advanced = () -> progress.advanced(
+                    output.readNew() + error.readNew(), transfers.readNew(), System.nanoTime());
+            int exitCode = execute(builder, command, advanced, _ -> {
             });
             int limit = command.maximumOutputBytes();
             return new GitCommandResult(
@@ -61,7 +66,7 @@ public final class SystemGitCommandRunner implements GitCommandRunner {
         int limit = command.maximumOutputBytes();
         try (OutputFile error = OutputFile.create()) {
             ProcessBuilder builder = builder(command).redirectError(error.path().toFile());
-            int exitCode = execute(builder, command, error::size, process -> {
+            int exitCode = execute(builder, command, () -> !error.readNew().isEmpty(), process -> {
                 InputStream output = process.getInputStream();
                 try (CancelWatch _ = new CancelWatch(process)) {
                     reader.read(output);
@@ -91,8 +96,8 @@ public final class SystemGitCommandRunner implements GitCommandRunner {
         void accept(Process process) throws IOException, InterruptedException, E;
     }
 
-    private static <E extends Exception> int execute(ProcessBuilder builder, GitCommand command, LongSupplier written,
-            ProcessBody<E> body) throws IOException, InterruptedException, E {
+    private static <E extends Exception> int execute(ProcessBuilder builder, GitCommand command,
+            BooleanSupplier advanced, ProcessBody<E> body) throws IOException, InterruptedException, E {
         Process process;
         try {
             process = builder.start();
@@ -106,7 +111,7 @@ public final class SystemGitCommandRunner implements GitCommandRunner {
             if (Thread.interrupted()) {
                 throw new InterruptedException("The Git command was cancelled");
             }
-            awaitExit(process, command.idleTimeout(), written);
+            awaitExit(process, command.idleTimeout(), advanced);
             exited = true;
             input.finish(process.exitValue());
             return process.exitValue();
@@ -161,19 +166,16 @@ public final class SystemGitCommandRunner implements GitCommandRunner {
         return os.contains("mac") || os.contains("darwin");
     }
 
-    private static void awaitExit(Process process, Optional<Duration> idleLimit, LongSupplier written)
+    private static void awaitExit(Process process, Optional<Duration> idleLimit, BooleanSupplier advanced)
             throws InterruptedException, GitCommandTimeoutException {
         if (idleLimit.isEmpty()) {
             process.waitFor();
             return;
         }
         long limit = idleLimit.get().toNanos();
-        long lastWritten = written.getAsLong();
         long lastChange = System.nanoTime();
         while (!process.waitFor(IDLE_CHECK_MILLIS, TimeUnit.MILLISECONDS)) {
-            long current = written.getAsLong();
-            if (current != lastWritten) {
-                lastWritten = current;
+            if (advanced.getAsBoolean()) {
                 lastChange = System.nanoTime();
             } else if (System.nanoTime() - lastChange >= limit) {
                 throw new GitCommandTimeoutException(idleLimit.get());
@@ -251,9 +253,31 @@ public final class SystemGitCommandRunner implements GitCommandRunner {
         }
     }
 
-    private record OutputFile(Path path) implements AutoCloseable {
+    private static final class OutputFile implements AutoCloseable {
+        private final Path path;
+        private long position;
+
+        private OutputFile(Path path) {
+            this.path = path;
+        }
+
         static OutputFile create() throws IOException {
             return new OutputFile(Files.createTempFile("worldarchive-git-", ".log"));
+        }
+
+        Path path() {
+            return path;
+        }
+
+        String readNew() {
+            try (InputStream input = Files.newInputStream(path)) {
+                input.skipNBytes(position);
+                byte[] bytes = input.readAllBytes();
+                position += bytes.length;
+                return new String(bytes, StandardCharsets.UTF_8);
+            } catch (IOException exception) {
+                return "";
+            }
         }
 
         long size() {

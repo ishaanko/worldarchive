@@ -43,6 +43,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
@@ -227,6 +228,51 @@ class WorldGitSnapshotStoreTest {
         assertTrue(pending.message().orElseThrow().contains("no progress"), pending.message().orElseThrow());
         assertEquals(SyncStatus.SYNCED, synced.syncStatus());
         assertEquals(Set.of(capture.manifest().backupId()), await(store.remoteSnapshotCommits(worldId)).keySet());
+    }
+
+    /** Git LFS starts a dead transfer again every second here, and writes its progress line each time. */
+    @Test
+    void anLfsUploadThatOnlyRetriesIsPendingAndALaterSyncSendsTheRest() throws Exception {
+        WorldId worldId = WorldId.create();
+        Path remote = bareRepository("hanging.git");
+        GitBackendSettings impatient = new GitBackendSettings(true, temporaryDirectory.resolve("hanging"),
+                FolderOrigin.DEFAULT, "git", "origin", Optional.empty(), GitDestinationConfig.DEFAULT_LFS_PATTERNS,
+                Duration.ofSeconds(4), 1_024 * 1_024);
+        WorldGitSnapshotStore store = new WorldGitSnapshotStore(
+                impatient, Map.of(worldId, remote.toString()), new SystemGitCommandRunner(), executor);
+        Path world = world("Hanging");
+        backup(store, world, worldId, START);
+        for (int file = 0; file < 40; file++) {
+            write(world.resolve("region/r." + file + ".9.mca"), bytes(4_096, 900 + file));
+        }
+        BackupCapture capture = capture(world, worldId, START.plusSeconds(60));
+        try (LfsTestServer server = new LfsTestServer()) {
+            Path repository = store.repositoryFor(worldId);
+            git(repository, "config", "lfs.url", server.url());
+            git(repository, "config", "lfs.activitytimeout", "1");
+            git(repository, "config", "lfs.transfer.maxretrydelay", "0");
+            server.hangAfter(10);
+
+            DestinationResult pending = store.createBackup(capture, ProgressListener.NO_OP);
+            Set<String> processes = ProcessHandle.current().descendants()
+                    .map(process -> process.info().command().orElse(""))
+                    .filter(command -> command.contains("git"))
+                    .collect(Collectors.toSet());
+            Set<BackupId> remoteBackups = await(store.remoteSnapshotCommits(worldId)).keySet();
+            List<String> arrived = List.copyOf(server.uploads);
+            server.recover();
+            DestinationResult synced = await(store.syncSnapshot(worldId, capture.manifest().backupId()));
+
+            assertEquals(DestinationStatus.PENDING_SYNC, pending.status(), pending.message().orElse(""));
+            assertTrue(pending.message().orElseThrow().contains("no progress"), pending.message().orElseThrow());
+            assertEquals(Set.of(), processes);
+            assertFalse(remoteBackups.contains(capture.manifest().backupId()));
+            assertEquals(10, arrived.size());
+            assertEquals(SyncStatus.SYNCED, synced.syncStatus(), synced.message().orElse(""));
+            assertEquals(server.stored.size(), server.uploads.size(), "Sync sends only what is missing");
+            assertTrue(server.stored.size() >= 40);
+            assertTrue(await(store.remoteSnapshotCommits(worldId)).containsKey(capture.manifest().backupId()));
+        }
     }
 
     @Test
