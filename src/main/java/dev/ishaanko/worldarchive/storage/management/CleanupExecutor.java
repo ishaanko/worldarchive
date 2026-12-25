@@ -145,25 +145,24 @@ final class CleanupExecutor {
             List<CleanupItem> items,
             Optional<BackupId> provenZip,
             Map<BackupId, String> failures) throws InterruptedException {
-        List<BackupManifest> onlyOnRemote = new ArrayList<>();
         Map<BackupId, String> problems = new LinkedHashMap<>();
         for (CleanupItem item : items) {
             BackupId backupId = item.backupId();
-            BackupManifest manifest = snapshot.record(backupId).orElseThrow().manifest();
-            switch (RemainingCopy.of(snapshot, item)) {
-                case NONE -> { }
-                case ZIP -> {
-                    if (provenZip.filter(backupId::equals).isEmpty() && !zipIsIntact(snapshot, backupId)) {
-                        problems.put(backupId, "The ZIP copy of this backup is damaged, was renamed or cannot be read, so"
-                                + " its local Git copy was not deleted. Verify this backup, then review cleanup again.");
-                    }
-                }
-                case LOCAL_GIT -> localGitProblem(manifest).ifPresent(reason -> problems.put(backupId, reason));
-                case REMOTE -> onlyOnRemote.add(manifest);
-            }
+            Optional<String> problem = switch (RemainingCopy.of(snapshot, item)) {
+                case NONE, REMOTE -> Optional.empty();
+                case ZIP -> provenZip.filter(backupId::equals).isPresent() || zipIsIntact(snapshot, backupId)
+                        ? Optional.empty()
+                        : Optional.of("The ZIP copy of this backup is damaged, was renamed or cannot be read, so its local"
+                                + " Git copy was not deleted. Verify this backup, then review cleanup again.");
+                case LOCAL_GIT -> localGitProblem(snapshot.record(backupId).orElseThrow().manifest());
+            };
+            problem.ifPresent(reason -> problems.put(backupId, reason));
         }
-        // Last, because only the remote can change while the other copies are read.
-        problems.putAll(remoteProblems(worldId, onlyOnRemote));
+        // The remote comes last, because only it can change while the other copies are read.
+        problems.putAll(remoteProblems(worldId, items.stream()
+                .filter(item -> RemainingCopy.of(snapshot, item) == RemainingCopy.REMOTE)
+                .map(item -> snapshot.record(item.backupId()).orElseThrow().manifest())
+                .toList()));
         failures.putAll(problems);
         return items.stream().filter(item -> !problems.containsKey(item.backupId())).toList();
     }
