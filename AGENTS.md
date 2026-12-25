@@ -77,7 +77,8 @@ manifest, folders, sizes and hashes once the copy is complete. When the game end
 stays. The next start takes it over (`CaptureWorkspace`), waits for the scan of the backup folders, reads and hashes
 the whole copy again, and only then writes the destinations (`finishExitBackup`), with the ID and time of the exit. A
 destination that already holds the backup proves its copy instead of writing it. Nothing reads the world. The record
-is deleted before its capture and at once on a cancel, so a capture without one is never finished. After three starts
+is deleted before its capture and at once on a cancel, so a capture without one is never finished. It also remembers
+that the backup list named the backup: one that the player deleted since is not finished. After three starts
 that tried, or when anything is missing or damaged, the capture is deleted and the player reads that no backup was made.
 
 ## Where code lives

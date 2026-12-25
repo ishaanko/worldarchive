@@ -5,7 +5,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import dev.ishaanko.worldarchive.config.RemoteUpload;
+import dev.ishaanko.worldarchive.config.StoragePolicy;
 import dev.ishaanko.worldarchive.config.WorldArchiveConfig;
+import dev.ishaanko.worldarchive.config.WorldConfig;
 import dev.ishaanko.worldarchive.core.RestoreBackupRequest;
 import dev.ishaanko.worldarchive.model.BackupId;
 import dev.ishaanko.worldarchive.model.BackupRecord;
@@ -111,11 +113,8 @@ class UnfinishedExitBackupEndToEndTest {
     @ParameterizedTest
     @EnumSource(DestinationType.class)
     void aDestinationThatFinishedBeforeTheEndIsNotWrittenAgain(DestinationType missing) throws Exception {
-        play(Engine.defaultConfig(), EXIT).leaveAndHoldAt(world, OperationPhase.PUBLISHING);
-        Path killed = copyOfCaptures();
-        game.close();
+        killTheGameWhenBothCopiesAreMade(Engine.defaultConfig());
         Files.delete(game.engine.catalogFile());
-        bringBackCaptures(killed);
         BackupId backupId = BackupId.parse(onlyArchive().getFileName().toString().replaceAll(".* - |\\.zip", ""));
         if (missing == DestinationType.ZIP) {
             Files.delete(onlyArchive());
@@ -166,23 +165,39 @@ class UnfinishedExitBackupEndToEndTest {
         assertNoCopyIsLeft();
     }
 
-    /** The ZIP copy is listed, the Git copy is missing, and the player deletes the backup while the game starts. */
+    /** The backup list names the copies that were finished, and the player deletes the backup between two tries. */
     @Test
     void aBackupThatThePlayerDeletesIsNotFinished() throws Exception {
-        play(Engine.defaultConfig(), EXIT).leaveAndHoldAt(world, OperationPhase.PUBLISHING);
-        Path killed = copyOfCaptures();
-        game.close();
-        bringBackCaptures(killed);
-        play(Engine.defaultConfig(), NEXT_START);
-        game.live.addUnfinished(await(game.engine.graph.removeAbandonedCaptures()));
-
+        killTheGameWhenBothCopiesAreMade(Engine.defaultConfig());
+        play(Engine.defaultConfig(new WorldConfig(
+                world.id(), false, world.path(), Optional.empty(), Optional.empty(), StoragePolicy.defaults())), NEXT_START)
+                .finishUnfinished();
+        assertEquals(List.of("finish_later"), outcomes());
         game.engine.delete(onlyBackup().manifest().backupId(), ProgressListener.NO_OP);
-        game.live.finishUnfinished();
-        game.awaitIdle();
+        game.close();
 
-        assertEquals(List.of("exit_cancelled"), outcomes());
+        play(Engine.defaultConfig(), NEXT_START).finishUnfinished();
+
+        assertEquals(List.of(), outcomes());
         assertEquals(List.of(), game.engine.records(world.id()));
         assertNoCopyIsLeft();
+    }
+
+    @Test
+    void aListedCopyOnADriveThatIsAwayStaysListed() throws Exception {
+        Path drive = Files.createDirectory(root.resolve("drive"));
+        WorldArchiveConfig defaults = Engine.defaultConfig();
+        WorldArchiveConfig config = defaults.withZip(defaults.zip().withDestination(Optional.of(drive)));
+        killTheGameWhenBothCopiesAreMade(config);
+        Path away = Files.move(drive, root.resolve("away"));
+
+        play(config, NEXT_START).finishUnfinished();
+        Files.move(away, drive);
+
+        assertEquals(List.of("exit_warnings"), outcomes());
+        BackupRecord backup = onlyBackup();
+        assertTrue(backup.result().destination(DestinationType.GIT).orElseThrow().isDurable());
+        assertTrue(backup.result().destination(DestinationType.ZIP).orElseThrow().isDurable());
     }
 
     @Test
@@ -272,6 +287,14 @@ class UnfinishedExitBackupEndToEndTest {
     private void endTheGameBeforeAnyDestination(WorldArchiveConfig config) throws Exception {
         play(config, EXIT).leaveAndHoldAt(world, OperationPhase.WRITING);
         game.close();
+    }
+
+    /** The game that goes on here also lists the backup. */
+    private void killTheGameWhenBothCopiesAreMade(WorldArchiveConfig config) throws Exception {
+        play(config, EXIT).leaveAndHoldAt(world, OperationPhase.PUBLISHING);
+        Path killed = copyOfCaptures();
+        game.close();
+        bringBackCaptures(killed);
     }
 
     private ExitBackupGame play(WorldArchiveConfig config, Instant now) {

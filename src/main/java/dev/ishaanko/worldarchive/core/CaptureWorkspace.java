@@ -19,6 +19,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -111,6 +112,8 @@ final class CaptureWorkspace {
                 FileSystemSafety.deleteTree(folder);
                 // Delete the lock file while holding it, so no instance sees a half-removed owner.
                 Files.deleteIfExists(entry);
+            } else {
+                removeAllBut(unfinished, folder);
             }
             return unfinished;
         } finally {
@@ -119,6 +122,22 @@ final class CaptureWorkspace {
             } else {
                 LOCAL_OWNERS.add(entryOwner);
                 ADOPTED.add(channel);
+            }
+        }
+    }
+
+    private static void removeAllBut(List<ExitRecord> unfinished, Path folder) throws IOException {
+        Set<String> kept = unfinished.stream().map(exit -> exit.backupId().toString()).collect(Collectors.toSet());
+        try (Stream<Path> children = Files.list(folder)) {
+            for (Path child : children.toList()) {
+                String name = child.getFileName().toString();
+                if (kept.stream().noneMatch(name::startsWith)) {
+                    try {
+                        FileSystemSafety.deleteTree(child);
+                    } catch (IOException exception) {
+                        LOGGER.warn("An old world copy could not be removed: {}", exception.toString());
+                    }
+                }
             }
         }
     }

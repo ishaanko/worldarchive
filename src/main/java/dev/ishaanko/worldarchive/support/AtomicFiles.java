@@ -85,7 +85,7 @@ public final class AtomicFiles {
     }
 
     // Windows reports a target held open as access denied or a plain file system error; anything else is final.
-    private static void replace(Path temporary, Path target) throws IOException {
+    public static void replace(Path temporary, Path target) throws IOException {
         for (int attempt = 1; ; attempt++) {
             try {
                 Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);

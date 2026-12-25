@@ -9,8 +9,8 @@ import dev.ishaanko.worldarchive.core.FileSystemBackupCaptureFactory.CopyMark;
 import dev.ishaanko.worldarchive.core.WorldSaver;
 import dev.ishaanko.worldarchive.core.WorldTree;
 import dev.ishaanko.worldarchive.model.BackupManifest;
-import dev.ishaanko.worldarchive.model.BackupRecord;
 import dev.ishaanko.worldarchive.model.BackupResult;
+import dev.ishaanko.worldarchive.model.BackupStatus;
 import dev.ishaanko.worldarchive.model.BackupTrigger;
 import dev.ishaanko.worldarchive.model.ProgressListener;
 import dev.ishaanko.worldarchive.model.SafeText;
@@ -54,7 +54,7 @@ public final class LiveWorldBackups {
     private final Object lock = new Object();
     private final Map<WorldId, Notice> warnings = new ConcurrentHashMap<>();
     private final AtomicInteger exitBackups = new AtomicInteger();
-    private final Queue<Unfinished> unfinished = new ConcurrentLinkedQueue<>();
+    private final Queue<ExitRecord> unfinished = new ConcurrentLinkedQueue<>();
     private Session session;
     private boolean closed;
 
@@ -237,25 +237,30 @@ public final class LiveWorldBackups {
     /** The exit backups that earlier games did not finish. Call it before the player can delete a backup. */
     public void addUnfinished(List<ExitRecord> exits) {
         for (ExitRecord exit : exits) {
-            unfinished.add(new Unfinished(exit, listed(exit).isPresent()));
+            markIfListed(exit);
+            unfinished.add(exit);
         }
     }
 
     /** Call it when the backup list is up to date and Git is checked; what settings hold up now waits for a next call. */
     public void finishUnfinished() {
-        for (Unfinished next = unfinished.poll(); next != null; next = unfinished.poll()) {
-            Unfinished backup = next;
+        synchronized (lock) {
+            if (closed) {
+                return;
+            }
+        }
+        for (ExitRecord next = unfinished.poll(); next != null; next = unfinished.poll()) {
+            ExitRecord exit = next;
             ConfigurationGate.Permit permit;
             try {
                 permit = graph.gate().enterWork();
             } catch (IllegalStateException settingsBeingSaved) {
-                unfinished.add(backup);
+                unfinished.add(exit);
                 return;
             }
-            AsyncTasks.supplyChecked(graph.executor(), () -> finish(backup, permit)).whenComplete((started, failure) -> {
-                if (failure != null) {
-                    LOGGER.warn("An exit backup of an earlier game could not be finished now: {}",
-                            SafeText.from(failure, "no reason was given", 300));
+            AsyncTasks.supplyChecked(graph.executor(), () -> finish(exit, permit)).whenComplete((started, failure) -> {
+                if (failure != null && !graph.executor().isShutdown()) {
+                    reports.exitNotMade(BackgroundNotices.finishLater(BackgroundNotices.exitOutcome(null, failure)));
                 }
                 if (failure != null || !started) {
                     permit.close();
@@ -264,10 +269,15 @@ public final class LiveWorldBackups {
         }
     }
 
-    private boolean finish(Unfinished backup, ConfigurationGate.Permit permit) throws IOException {
-        ExitRecord exit = backup.exit;
+    private boolean finish(ExitRecord exit, ConfigurationGate.Permit permit) throws IOException {
         Optional<RuntimeState> current = graph.current();
         if (current.isEmpty()) {
+            return false;
+        }
+        // The scan of the backup folders may have listed what a destination finished before the game ended.
+        markIfListed(exit);
+        if (current.get().coordinator().deletedByPlayer(exit)) {
+            discard(exit);
             return false;
         }
         Optional<BackupCapture> copy = Optional.empty();
@@ -276,7 +286,7 @@ public final class LiveWorldBackups {
             copy = exit.read();
         }
         if (copy.isEmpty()) {
-            exit.discard();
+            discard(exit);
             reports.exitNotMade(lost(exit));
             return false;
         }
@@ -290,7 +300,7 @@ public final class LiveWorldBackups {
         if (TriggerCheck.evaluate(state, resolver.storageIssue(), request)
                 instanceof TriggerCheck.Decision.Refused refused) {
             if (!exit.mayTryAgain()) {
-                exit.discard();
+                discard(exit);
             }
             reports.exitNotMade(finishOutcome(exit, manifest, null, new IllegalStateException(refused.message())));
             return false;
@@ -299,7 +309,7 @@ public final class LiveWorldBackups {
         BackgroundReports.ExitReport report = reports.exitStarted(
                 BackgroundNotices.finishStarted(manifest.worldName()), () -> cancel.complete(null));
         CompletableFuture<BackupResult> finished = state.coordinator().finishExitBackup(
-                request, exit, copy.get(), backup.listed || listed(exit).isPresent(), report);
+                request, exit, copy.get(), report);
         finished.whenComplete((result, failure) ->
                         ended(worldId, report, finishOutcome(exit, manifest, result, failure)))
                 .whenComplete((result, failure) -> state.releaseWhenIdle(permit, worldId));
@@ -315,21 +325,42 @@ public final class LiveWorldBackups {
         return switch (outcome.severity()) {
             case SUCCESS -> BackgroundNotices.finishDone(manifest.worldName());
             case WARNING -> outcome;
-            case ERROR -> exit.mayTryAgain() ? BackgroundNotices.finishLater(outcome) : outcome;
+            case ERROR -> exit.mayTryAgain()
+                    ? BackgroundNotices.finishLater(outcome)
+                    : listedOutcome(exit).orElse(outcome);
         };
     }
 
     /** Without its private copy, only what a destination finished before the game ended is left of the backup. */
     private Notice lost(ExitRecord exit) {
-        return listed(exit).map(record -> BackgroundNotices.exitOutcome(record.result(), null))
-                .orElseGet(BackgroundNotices::exitInterrupted);
+        return listedOutcome(exit).orElseGet(BackgroundNotices::exitInterrupted);
     }
 
-    private Optional<BackupRecord> listed(ExitRecord exit) {
+    private Optional<Notice> listedOutcome(ExitRecord exit) {
         try {
-            return graph.catalog().find(exit.backupId());
+            return graph.catalog().find(exit.backupId()).map(record -> record.result().status() == BackupStatus.SUCCESS
+                    ? BackgroundNotices.finishDone(record.manifest().worldName())
+                    : BackgroundNotices.exitOutcome(record.result(), null));
         } catch (IOException unreadable) {
             return Optional.empty();
+        }
+    }
+
+    private void markIfListed(ExitRecord exit) {
+        try {
+            if (graph.catalog().find(exit.backupId()).isPresent()) {
+                exit.markListed();
+            }
+        } catch (IOException failure) {
+            LOGGER.warn("An unfinished exit backup could not be compared with the backup list: {}", failure.toString());
+        }
+    }
+
+    private static void discard(ExitRecord exit) {
+        try {
+            exit.discard();
+        } catch (IOException inUse) {
+            LOGGER.warn("The world copy of an exit backup could not be removed: {}", inUse.toString());
         }
     }
 
@@ -685,10 +716,6 @@ public final class LiveWorldBackups {
         } catch (IOException missing) {
             return world;
         }
-    }
-
-    /** @param listed whether the backup list named the backup when the game started */
-    private record Unfinished(ExitRecord exit, boolean listed) {
     }
 
     private static final class Session {

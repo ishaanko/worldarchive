@@ -110,15 +110,12 @@ public final class SerializedBackupCoordinator {
     /**
      * Finishes an exit backup of an earlier game from its private copy, never from the world. A try that makes no copy
      * leaves it for the next start while the record allows one.
-     *
-     * @param listed whether the backup list named the backup before. If it no longer does, the player deleted it.
      */
     public CompletableFuture<BackupResult> finishExitBackup(
-            CreateBackupRequest request, ExitRecord exit, BackupCapture copy, boolean listed, ProgressListener listener) {
+            CreateBackupRequest request, ExitRecord exit, BackupCapture copy, ProgressListener listener) {
         Operation operation = new Operation(request, exit.backupId(), destinationSelector.select(request), listener);
         operation.capture = new CapturedBackup(copy, new CaptureWorkspace.Lease(copy.worldDirectory(), Optional.of(exit)));
         operation.finishing = true;
-        operation.listed = listed;
         operation.lane.add();
         operation.attach(AsyncTasks.supplyInterruptible(executor, () -> {
             captureFactory.requireIntact(copy, (completed, total) ->
@@ -159,9 +156,17 @@ public final class SerializedBackupCoordinator {
                 operation.report(OperationPhase.PREPARING, 0, 0,
                         "The file list of the last backup is unreadable. Every file counts as changed.");
             }
-            return captureFactory.capture(request, saver, mark, operation.backupId, clock.instant(), previous,
-                    (completed, total) ->
+            CapturedBackup captured = captureFactory.capture(
+                    request, saver, mark, operation.backupId, clock.instant(), previous, (completed, total) ->
                             operation.report(OperationPhase.READING, completed, total, "Copying world files"));
+            // In one step with a cancel, so a cancelled backup never has a complete record.
+            synchronized (operation.lane) {
+                operation.capture = captured;
+                if (!operation.cancelRequested) {
+                    captured.lease().exit().ifPresent(ExitRecord::complete);
+                }
+            }
+            return captured;
         }
     }
 
@@ -209,7 +214,7 @@ public final class SerializedBackupCoordinator {
                 operation.permit = permit;
                 capture = operation.cancelRequested ? null : operation.capture.capture();
             }
-            if (capture == null || operation.listed && catalog.find(operation.backupId).isEmpty()) {
+            if (capture == null || operation.finishing && deletedByPlayer(operation.capture.lease().exit().get())) {
                 finish(operation, null, cancellation());
                 return;
             }
@@ -288,6 +293,11 @@ public final class SerializedBackupCoordinator {
             operation.report(OperationPhase.PUBLISHING, bytes, bytes,
                     "The file list for the next backup could not be saved.");
         }
+    }
+
+    /** A damaged list proves nothing: the scan of the backup folders may not have found everything again. */
+    public boolean deletedByPlayer(ExitRecord exit) throws IOException {
+        return exit.wasListed() && !catalog.lostRecords() && catalog.find(exit.backupId()).isEmpty();
     }
 
     private boolean hasNewerBackup(BackupManifest manifest) throws IOException {
@@ -447,7 +457,6 @@ public final class SerializedBackupCoordinator {
         private CapturedBackup capture;
         private WorldOperationGate.Permit permit;
         private boolean finishing;
-        private boolean listed;
 
         private Operation(
                 CreateBackupRequest request,

@@ -141,7 +141,7 @@ public final class FileBackupCatalog implements BackupCatalog {
 
     private static DestinationResult finished(DestinationResult listed, DestinationResult own) {
         if (!listed.isDurable() || !own.isDurable()) {
-            return own;
+            return listed.isDurable() ? listed : own;
         }
         DestinationResult result = listed.syncStatus() == SyncStatus.SYNCED
                 ? own.withState(DestinationStatus.SUCCESS, Optional.empty(), SyncStatus.SYNCED)

@@ -29,28 +29,31 @@ import org.slf4j.LoggerFactory;
 /**
  * The file beside the private copy of a world exit backup that lets a later start of the game finish the backup. It is
  * empty until the copy is complete. It is deleted before the copy, so a copy without one is not wanted any more. Its
- * name ends in how many starts have tried, because a rename also works on a full disk.
+ * name ends in how many starts have tried, and in whether the backup list named the backup before, because a rename
+ * also works on a full disk.
  */
 public final class ExitRecord {
     private static final Logger LOGGER = LoggerFactory.getLogger("WorldArchive");
     private static final int MAXIMUM_TRIES = 3;
     private static final int MAXIMUM_BYTES = 256 * 1_024 * 1_024;
-    private static final Pattern NAME = Pattern.compile("([0-9a-f-]{36})\\.exit-([0-" + MAXIMUM_TRIES + "])");
+    private static final Pattern NAME = Pattern.compile("([0-9a-f-]{36})\\.exit-([0-" + MAXIMUM_TRIES + "])(-listed)?");
     private static final Gson GSON = new Gson();
     private static final JsonFields<IOException> FIELDS = new JsonFields<>(IOException::new);
     private final BackupId backupId;
     private volatile Path file;
     private volatile int tries;
+    private volatile boolean listed;
     private volatile boolean complete;
 
-    private ExitRecord(Path file, BackupId backupId, int tries) {
+    private ExitRecord(Path file, BackupId backupId, int tries, boolean listed) {
         this.file = file;
         this.backupId = backupId;
         this.tries = tries;
+        this.listed = listed;
     }
 
     static ExitRecord begin(Path copy, BackupId backupId) throws IOException {
-        return new ExitRecord(Files.createFile(file(copy, 0)), backupId, 0);
+        return new ExitRecord(Files.createFile(file(copy, 0, false)), backupId, 0, false);
     }
 
     static List<ExitRecord> in(Path folder) throws IOException {
@@ -62,15 +65,16 @@ public final class ExitRecord {
             for (Path file : files.toList()) {
                 Matcher name = NAME.matcher(file.getFileName().toString());
                 if (name.matches()) {
-                    records.add(new ExitRecord(file, BackupId.parse(name.group(1)), Integer.parseInt(name.group(2))));
+                    records.add(new ExitRecord(file, BackupId.parse(name.group(1)),
+                            Integer.parseInt(name.group(2)), name.group(3) != null));
                 }
             }
         }
         return records;
     }
 
-    private static Path file(Path copy, int tries) {
-        return copy.resolveSibling(copy.getFileName() + ".exit-" + tries);
+    private static Path file(Path copy, int tries, boolean listed) {
+        return copy.resolveSibling(copy.getFileName() + ".exit-" + tries + (listed ? "-listed" : ""));
     }
 
     public BackupId backupId() {
@@ -88,10 +92,26 @@ public final class ExitRecord {
 
     /** Counted before the try, so a try that ends the game counts too. */
     public void countTry() throws IOException {
-        Path counted = file(copy(), tries + 1);
-        Files.move(file, counted);
-        file = counted;
-        tries++;
+        rename(tries + 1, listed);
+    }
+
+    /** Once listed, a backup that the list no longer names was deleted by the player, and no start may finish it. */
+    public void markListed() throws IOException {
+        if (!listed) {
+            rename(tries, true);
+        }
+    }
+
+    public boolean wasListed() {
+        return listed;
+    }
+
+    private void rename(int newTries, boolean newListed) throws IOException {
+        Path renamed = file(copy(), newTries, newListed);
+        Files.move(file, renamed);
+        file = renamed;
+        tries = newTries;
+        listed = newListed;
     }
 
     boolean isComplete() {
@@ -102,8 +122,12 @@ public final class ExitRecord {
         return file.resolveSibling(backupId.toString());
     }
 
-    /** The backup goes on without it: then a game that stops now makes no backup, as before. */
-    void complete(BackupManifest manifest, Collection<String> folders, WorldInventory inventory) {
+    private Path prepared() {
+        return copy().resolveSibling(backupId + ".prepared");
+    }
+
+    /** Writes what {@link #complete} then puts in place at once. */
+    void prepare(BackupManifest manifest, Collection<String> folders, WorldInventory inventory) {
         JsonObject root = new JsonObject();
         JsonObject encodedManifest = new JsonObject();
         BackupManifestJson.write(manifest, encodedManifest);
@@ -113,7 +137,16 @@ public final class ExitRecord {
         String json = GSON.toJson(root);
         String digest = Digests.sha256(ByteBuffer.wrap(json.getBytes(StandardCharsets.UTF_8)));
         try {
-            AtomicFiles.writeUtf8(file, digest + "\n" + json, MAXIMUM_BYTES);
+            AtomicFiles.writeUtf8(prepared(), digest + "\n" + json, MAXIMUM_BYTES);
+        } catch (IOException failure) {
+            LOGGER.warn("A later start could not finish this world exit backup: {}", failure.toString());
+        }
+    }
+
+    /** The backup goes on when this fails: then a game that stops now makes no backup, as before. */
+    void complete() {
+        try {
+            AtomicFiles.replace(prepared(), file);
             complete = true;
         } catch (IOException failure) {
             LOGGER.warn("A later start could not finish this world exit backup: {}", failure.toString());
@@ -154,6 +187,7 @@ public final class ExitRecord {
     public void discard() throws IOException {
         try {
             delete();
+            Files.deleteIfExists(prepared());
         } finally {
             FileSystemSafety.deleteTree(copy());
         }

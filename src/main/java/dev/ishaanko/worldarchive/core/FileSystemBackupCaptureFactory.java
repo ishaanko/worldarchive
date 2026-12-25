@@ -89,7 +89,7 @@ public final class FileSystemBackupCaptureFactory {
                     inventory.contentSha256(),
                     inventory.inventorySha256(),
                     gameVersion);
-            lease.exit().ifPresent(exit -> exit.complete(manifest, copy.stagedFolders, inventory));
+            lease.exit().ifPresent(exit -> exit.prepare(manifest, copy.stagedFolders, inventory));
             return new CapturedBackup(new BackupCapture(lease.path(), manifest, inventory), lease);
         } catch (IOException | InterruptedException | RuntimeException | Error failure) {
             lease.closeAfterFailure(failure);
