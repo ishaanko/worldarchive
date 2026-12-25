@@ -65,6 +65,9 @@
   from the start.
 - "Find Backups in Repository" on the Import screen stayed grey after an address was entered,
   until the window was resized.
+- Converting old Git backups could report a failure after the backups were converted, when the
+  freed space could not be measured. The converted backups then still showed as synced, although
+  the remote held their old form.
 
 ## 0.6.0 (2026-12-21)
 
