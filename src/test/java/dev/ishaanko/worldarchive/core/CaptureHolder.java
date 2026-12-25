@@ -22,11 +22,11 @@ public final class CaptureHolder {
                 Path.of(arguments[0]), Optional.empty(), SourceCaptureObserver.NONE);
         CreateBackupRequest request = new CreateBackupRequest(
                 WorldId.create(), Path.of(arguments[1]), "Held", Optional.empty(), BackupTrigger.MANUAL);
-        CapturedBackup held = factory.capture(request, CaptureKind.CLOSED_WORLD, BackupId.create(), Instant.now(),
+        CapturedBackup held = factory.capture(request, WorldSaver.CLOSED_WORLD, BackupId.create(), Instant.now(),
                 Optional.empty(), CaptureProgressListener.NO_OP);
         // The instance's own housekeeping and a second capture run while the first one is open.
         factory.removeAbandonedCaptures();
-        factory.capture(request, CaptureKind.CLOSED_WORLD, BackupId.create(), Instant.now(), Optional.empty(),
+        factory.capture(request, WorldSaver.CLOSED_WORLD, BackupId.create(), Instant.now(), Optional.empty(),
                 CaptureProgressListener.NO_OP).close();
         System.out.println(held.capture().worldDirectory());
         System.out.flush();

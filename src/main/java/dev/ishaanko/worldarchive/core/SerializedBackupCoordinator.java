@@ -64,13 +64,13 @@ public final class SerializedBackupCoordinator {
     }
 
     public CompletableFuture<BackupResult> createBackup(CreateBackupRequest request, ProgressListener listener) {
-        return createBackup(request, CaptureKind.CLOSED_WORLD, () -> { }, listener);
+        return createBackup(request, WorldSaver.CLOSED_WORLD, () -> { }, listener);
     }
 
     // captured runs exactly once, when the backup no longer reads the world, also when it failed or was cancelled.
     public CompletableFuture<BackupResult> createBackup(
             CreateBackupRequest request,
-            CaptureKind kind,
+            WorldSaver saver,
             Runnable captured,
             ProgressListener listener) {
         List<BackupBackend> backends;
@@ -87,7 +87,7 @@ public final class SerializedBackupCoordinator {
         }
         Operation operation = new Operation(request, backends, listener);
         operation.lane.add();
-        operation.attach(AsyncTasks.supplyInterruptible(executor, () -> capture(operation, kind)))
+        operation.attach(AsyncTasks.supplyInterruptible(executor, () -> capture(operation, saver)))
                 .whenComplete((capture, failure) -> {
                     Observers.safely(captured);
                     if (failure == null) {
@@ -112,7 +112,7 @@ public final class SerializedBackupCoordinator {
         return lanes.computeIfAbsent(worldId, ignored -> new Lane());
     }
 
-    private CapturedBackup capture(Operation operation, CaptureKind kind) throws IOException, InterruptedException {
+    private CapturedBackup capture(Operation operation, WorldSaver saver) throws IOException, InterruptedException {
         CreateBackupRequest request = operation.request;
         operation.report(OperationPhase.PREPARING, 0, 0, "Preparing private world capture");
         try (WorldOperationGate.Permit copying = captureFactory.markCopying(request.worldDirectory());
@@ -124,7 +124,7 @@ public final class SerializedBackupCoordinator {
                 operation.report(OperationPhase.PREPARING, 0, 0,
                         "Change inventory is unavailable; capturing a full baseline");
             }
-            return captureFactory.capture(request, kind, operation.backupId, clock.instant(), previous,
+            return captureFactory.capture(request, saver, operation.backupId, clock.instant(), previous,
                     (completed, total) ->
                             operation.report(OperationPhase.READING, completed, total, "Capturing world files"));
         }

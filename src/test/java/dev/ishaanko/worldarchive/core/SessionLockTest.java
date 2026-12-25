@@ -97,7 +97,7 @@ final class SessionLockTest {
         CreateBackupRequest request = new CreateBackupRequest(
                 WorldId.create(), world, "World", Optional.empty(), BackupTrigger.MANUAL);
         return new FileSystemBackupCaptureFactory(temporaryDirectory.resolve("captures"), Optional.empty(), observer)
-                .capture(request, CaptureKind.CLOSED_WORLD, BackupId.create(), Instant.now(), Optional.empty(),
+                .capture(request, WorldSaver.CLOSED_WORLD, BackupId.create(), Instant.now(), Optional.empty(),
                         CaptureProgressListener.NO_OP);
     }
 

@@ -176,7 +176,7 @@ final class SerializedBackupCoordinatorTest {
         CountDownLatch captured = new CountDownLatch(1);
 
         CompletableFuture<BackupResult> exit = coordinator.createBackup(request(BackupTrigger.WORLD_EXIT),
-                CaptureKind.CLOSED_WORLD, captured::countDown, exitProgress::add);
+                WorldSaver.CLOSED_WORLD, captured::countDown, exitProgress::add);
 
         assertTrue(captured.await(5, TimeUnit.SECONDS));
         awaitCondition(() -> exitProgress.stream().anyMatch(progress -> progress.phase() == OperationPhase.QUEUED));

@@ -1,8 +1,9 @@
 package dev.ishaanko.worldarchive.runtime;
 
-import dev.ishaanko.worldarchive.core.CaptureKind;
 import dev.ishaanko.worldarchive.core.CreateBackupRequest;
 import dev.ishaanko.worldarchive.core.WorldOperationGate;
+import dev.ishaanko.worldarchive.core.WorldSaver;
+import dev.ishaanko.worldarchive.core.WorldTree;
 import dev.ishaanko.worldarchive.model.BackupResult;
 import dev.ishaanko.worldarchive.model.BackupTrigger;
 import dev.ishaanko.worldarchive.model.ProgressListener;
@@ -17,6 +18,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -33,6 +35,7 @@ public final class LiveWorldBackups {
     // A world that opens waits this long for a backup that still copies it; after that the copy sees writes and fails.
     private static final Duration START_WAIT = Duration.ofMinutes(2);
     private static final int NO_TICK = -1;
+    private static final String CLOSED_UNSAVED = "The world closed before the backup could save it";
     private final ServiceGraph graph;
     private final WorldIdentityResolver resolver;
     private final BackgroundReports reports;
@@ -61,6 +64,11 @@ public final class LiveWorldBackups {
     // Loading writes the world, so wait while a world-exit backup still copies it. The game shows its loading screen.
     public void starting(LiveServer server) {
         Path world = server.worldDirectory();
+        Runnable stale;
+        synchronized (lock) {
+            stale = stopWaiting("The previous world closed before its backup could start");
+        }
+        stale.run();
         try {
             if (!graph.captures().awaitNotCopying(world, START_WAIT)) {
                 LOGGER.warn("The world opens while a backup still copies it; that backup will likely fail");
@@ -90,45 +98,50 @@ public final class LiveWorldBackups {
 
     public void stopping(LiveServer server) {
         Optional<RuntimeState> state = graph.current();
-        Runnable displaced;
+        OpenBackup unsaved;
         synchronized (lock) {
             if (session == null || !session.server.equals(server)) {
                 return;
             }
             session.stopping = true;
-            displaced = stopWaiting("The world closed before the backup could save it");
-            boolean wanted = !closed && state
+            unsaved = session.awaiting;
+            session.exitWanted = !closed && state
                     .map(current -> TriggerCheck.anyDestinationTakes(current.config(), BackupTrigger.WORLD_EXIT))
                     .orElse(true);
-            session.exitSave = wanted ? ExitSave.AWAITED : ExitSave.NONE;
         }
-        displaced.run();
+        if (unsaved != null) {
+            unsaved.failUnsaved();
+        }
     }
 
     public void saved(LiveServer server, boolean flush, boolean force) {
         synchronized (lock) {
-            if (session != null && session.server.equals(server) && session.exitSave == ExitSave.AWAITED
-                    && flush && !force) {
-                session.exitSave = ExitSave.DONE;
+            if (session != null && session.server.equals(server) && session.stopping && flush && !force) {
+                session.finalSaveDone = true;
             }
         }
     }
 
     public void stopped(LiveServer server) {
         Session ended;
-        ExitSave exitSave;
+        boolean exitWanted;
+        CompletableFuture<Optional<WorldTree>> nextSave;
         synchronized (lock) {
             if (session == null || !session.server.equals(server)) {
                 return;
             }
             ended = session;
-            exitSave = ended.exitSave;
-            ended.exitSave = ExitSave.NONE;
+            exitWanted = ended.exitWanted;
+            ended.closedAfterSave = ended.finalSaveDone;
+            nextSave = ended.nextSave;
             session = null;
         }
-        if (exitSave == ExitSave.DONE) {
+        if (nextSave != null) {
+            answerWithoutServer(ended, nextSave);
+        }
+        if (exitWanted && ended.closedAfterSave) {
             startExitBackup(ended);
-        } else if (exitSave == ExitSave.AWAITED) {
+        } else if (exitWanted) {
             reports.exitNotMade(BackgroundNotices.saveMissing());
         }
     }
@@ -266,19 +279,19 @@ public final class LiveWorldBackups {
             current.awaiting = null;
             current.autoSaveBefore = autoSave;
         }
-        int savedAt = server.tickCount();
-        try {
-            server.saveAll();
-        } catch (RuntimeException failure) {
-            resumeSaving(current);
-            LOGGER.warn("The world could not be saved for a backup: {}", SafeText.from(failure, "no reason", 300));
-            backup.completeExceptionally(new IllegalStateException(
-                    "The world could not be saved, so no backup was made. " + SafeText.from(failure, "", 300)));
-            return;
-        }
+        backup.saveNow(backup.firstSave);
         server.setAutoSave(false);
         backup.follow(backup.state.coordinator().createBackup(
-                backup.request, CaptureKind.OPEN_WORLD, () -> resumeSaving(current), backup.listener), savedAt);
+                backup.request, backup::awaitSave, () -> resumeSaving(current), backup.listener));
+    }
+
+    /** After the final save nothing writes the world, so the backup can go on and copy it as a closed one. */
+    private static void answerWithoutServer(Session ended, CompletableFuture<Optional<WorldTree>> save) {
+        if (ended.closedAfterSave) {
+            save.complete(Optional.empty());
+        } else {
+            save.completeExceptionally(new IllegalStateException(CLOSED_UNSAVED));
+        }
     }
 
     private void startScheduledBackup(RuntimeState state) {
@@ -405,7 +418,7 @@ public final class LiveWorldBackups {
                 CompletableFuture<Void> cancel = new CompletableFuture<>();
                 BackgroundReports.ExitReport report = reports.exitStarted(() -> cancel.complete(null));
                 CompletableFuture<BackupResult> backup = state.coordinator()
-                        .createBackup(proceed.request(), CaptureKind.CLOSED_WORLD, copying::close, report);
+                        .createBackup(proceed.request(), WorldSaver.CLOSED_WORLD, copying::close, report);
                 // Chained, so the outcome is reported before the permit that quitting waits for is released.
                 backup.whenComplete((result, failure) -> {
                     exitBackups.decrementAndGet();
@@ -519,12 +532,17 @@ public final class LiveWorldBackups {
             return () -> { };
         }
         OpenBackup requested = session.awaiting;
-        boolean exitAwaited = session.exitSave != ExitSave.NONE;
+        CompletableFuture<Optional<WorldTree>> nextSave = session.nextSave;
+        boolean exitAwaited = session.exitWanted;
         session.awaiting = null;
-        session.exitSave = ExitSave.NONE;
+        session.nextSave = null;
+        session.exitWanted = false;
         return () -> {
             if (requested != null) {
                 requested.completeExceptionally(new IllegalStateException(reason));
+            }
+            if (nextSave != null) {
+                nextSave.completeExceptionally(new IllegalStateException(reason));
             }
             if (exitAwaited) {
                 reports.exitNotMade(BackgroundNotices.saveMissing());
@@ -552,12 +570,6 @@ public final class LiveWorldBackups {
         }
     }
 
-    private enum ExitSave {
-        NONE,
-        AWAITED,
-        DONE
-    }
-
     private static final class Session {
         private final LiveServer server;
         private final BackupWorldSelection selection;
@@ -574,7 +586,11 @@ public final class LiveWorldBackups {
         private long nextScheduled;
         private int lastBackupTick = NO_TICK;
         private OpenBackup awaiting;
-        private ExitSave exitSave = ExitSave.NONE;
+        // A copy that saw a change waits for this save; the server thread, or the end of the server, answers it.
+        private CompletableFuture<Optional<WorldTree>> nextSave;
+        private boolean exitWanted;
+        private boolean finalSaveDone;
+        private boolean closedAfterSave;
         private Boolean autoSaveBefore;
 
         private Session(LiveServer server, BackupWorldSelection selection, Path realWorld, long now) {
@@ -590,6 +606,8 @@ public final class LiveWorldBackups {
         private final RuntimeState state;
         private final CreateBackupRequest request;
         private final ProgressListener listener;
+        private CompletableFuture<Optional<WorldTree>> firstSave = new CompletableFuture<>();
+        private volatile int savedAt;
         private CompletableFuture<BackupResult> running;
         private boolean cancelRequested;
 
@@ -616,7 +634,7 @@ public final class LiveWorldBackups {
             return withdraw() ? super.cancel(mayInterruptIfRunning) : !isDone();
         }
 
-        private void follow(CompletableFuture<BackupResult> backup, int savedAt) {
+        private void follow(CompletableFuture<BackupResult> backup) {
             boolean cancel;
             synchronized (this) {
                 running = backup;
@@ -639,6 +657,72 @@ public final class LiveWorldBackups {
             }
         }
 
+        /** Server thread only, so nothing writes the world between the save and the look at its files. */
+        private void saveNow(CompletableFuture<Optional<WorldTree>> save) {
+            savedAt = session.server.tickCount();
+            try {
+                session.server.saveAll();
+                save.complete(Optional.of(WorldTree.afterSave(session.realWorld)));
+            } catch (RuntimeException failure) {
+                LOGGER.warn("The world could not be saved for a backup: {}", SafeText.from(failure, "no reason", 300));
+                save.completeExceptionally(new IllegalStateException(
+                        "The world could not be saved, so no backup was made. " + SafeText.from(failure, "", 300)));
+            } catch (IOException failure) {
+                save.completeExceptionally(failure);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                save.completeExceptionally(new IllegalStateException(CLOSED_UNSAVED));
+            }
+        }
+
+        private Optional<WorldTree> awaitSave() throws IOException, InterruptedException {
+            CompletableFuture<Optional<WorldTree>> save = firstSave == null ? requestSave() : firstSave;
+            firstSave = null;
+            try {
+                return save.get();
+            } catch (ExecutionException failure) {
+                switch (failure.getCause()) {
+                    case IOException exception -> throw exception;
+                    case RuntimeException exception -> throw exception;
+                    default -> throw new IOException(failure.getCause());
+                }
+            } finally {
+                synchronized (lock) {
+                    session.nextSave = null;
+                }
+            }
+        }
+
+        private CompletableFuture<Optional<WorldTree>> requestSave() {
+            CompletableFuture<Optional<WorldTree>> save = new CompletableFuture<>();
+            boolean open;
+            synchronized (lock) {
+                open = LiveWorldBackups.this.session == session && !closed;
+                session.nextSave = open ? save : null;
+            }
+            if (!open) {
+                answerWithoutServer(session, save);
+                return save;
+            }
+            try {
+                session.server.execute(() -> saveAgain(save));
+            } catch (RejectedExecutionException closing) {
+                LOGGER.debug("The server is closing; the backup goes on when it has stopped");
+            }
+            return save;
+        }
+
+        private void saveAgain(CompletableFuture<Optional<WorldTree>> save) {
+            boolean wanted;
+            synchronized (lock) {
+                // A stopping server makes its own final save, and stopped() answers after that.
+                wanted = session.nextSave == save && !session.stopping;
+            }
+            if (wanted && session.server.isServerThread()) {
+                saveNow(save);
+            }
+        }
+
         private boolean withdraw() {
             synchronized (lock) {
                 if (session.awaiting != this) {
@@ -651,7 +735,7 @@ public final class LiveWorldBackups {
 
         private void failUnsaved() {
             withdraw();
-            completeExceptionally(new IllegalStateException("The world closed before the backup could save it"));
+            completeExceptionally(new IllegalStateException(CLOSED_UNSAVED));
         }
     }
 }

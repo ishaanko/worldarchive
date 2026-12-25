@@ -52,7 +52,7 @@ final class FileSystemBackupCaptureFactoryTest {
                 entry("deleted.dat", "gone"),
                 entry("level.dat", "old-level")));
 
-        CapturedBackup captured = factory(SourceCaptureObserver.NONE).capture(request(world), CaptureKind.CLOSED_WORLD,
+        CapturedBackup captured = factory(SourceCaptureObserver.NONE).capture(request(world), WorldSaver.CLOSED_WORLD,
                 BackupId.create(), CREATED_AT, Optional.of(previous), CaptureProgressListener.NO_OP);
         Path copy = captured.capture().worldDirectory();
         try {
@@ -201,7 +201,7 @@ final class FileSystemBackupCaptureFactoryTest {
         Files.setLastModifiedTime(a, FileTime.from(Instant.now().minus(Duration.ofHours(1))));
         Files.writeString(world.resolve("b.dat"), "stable", StandardCharsets.UTF_8);
 
-        try (CapturedBackup captured = capture(factory(sameTickWrite(a)), CaptureKind.OPEN_WORLD, world)) {
+        try (CapturedBackup captured = capture(factory(sameTickWrite(a)), () -> Optional.of(WorldTree.afterSave(world)), world)) {
             assertEquals("after!", Files.readString(captured.capture().worldDirectory().resolve("a.dat")));
         }
     }
@@ -265,12 +265,12 @@ final class FileSystemBackupCaptureFactoryTest {
 
     private static CapturedBackup capture(FileSystemBackupCaptureFactory factory, Path world)
             throws IOException, InterruptedException {
-        return capture(factory, CaptureKind.CLOSED_WORLD, world);
+        return capture(factory, WorldSaver.CLOSED_WORLD, world);
     }
 
-    private static CapturedBackup capture(FileSystemBackupCaptureFactory factory, CaptureKind kind, Path world)
+    private static CapturedBackup capture(FileSystemBackupCaptureFactory factory, WorldSaver saver, Path world)
             throws IOException, InterruptedException {
-        return factory.capture(request(world), kind, BackupId.create(), CREATED_AT, Optional.empty(),
+        return factory.capture(request(world), saver, BackupId.create(), CREATED_AT, Optional.empty(),
                 CaptureProgressListener.NO_OP);
     }
 

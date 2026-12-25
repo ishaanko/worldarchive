@@ -63,7 +63,7 @@ public final class FileSystemBackupCaptureFactory {
 
     public CapturedBackup capture(
             CreateBackupRequest request,
-            CaptureKind kind,
+            WorldSaver saver,
             BackupId backupId,
             Instant createdAt,
             Optional<WorldInventory> previousInventory,
@@ -72,7 +72,7 @@ public final class FileSystemBackupCaptureFactory {
         Path world = realWorld(request.worldDirectory());
         CaptureWorkspace.Lease lease = workspace.open(world);
         try {
-            WorldInventory inventory = new Copy(world, kind, lease.path(), progressListener).untilStable();
+            WorldInventory inventory = new Copy(world, saver, lease.path(), progressListener).untilStable();
             BackupManifest manifest = BackupManifest.create(
                     backupId,
                     request.worldId(),
@@ -156,15 +156,15 @@ public final class FileSystemBackupCaptureFactory {
 
     private final class Copy {
         private final Path world;
-        private final CaptureKind kind;
+        private final WorldSaver saver;
         private final Path staging;
         private final CaptureProgressListener listener;
         private final Map<String, CopiedFile> copies = new ConcurrentHashMap<>();
         private final Set<String> stagedFolders = new HashSet<>();
 
-        private Copy(Path world, CaptureKind kind, Path staging, CaptureProgressListener listener) {
+        private Copy(Path world, WorldSaver saver, Path staging, CaptureProgressListener listener) {
             this.world = world;
-            this.kind = kind;
+            this.saver = saver;
             this.staging = staging;
             this.listener = listener;
         }
@@ -173,7 +173,8 @@ public final class FileSystemBackupCaptureFactory {
             CaptureChangedException lastChange = null;
             for (int attempt = 0; attempt < MAXIMUM_ATTEMPTS; attempt++) {
                 try {
-                    return attempt();
+                    Optional<WorldTree> saved = saver.save();
+                    return saved.isPresent() ? copySaved(saved.get()) : copyClosed();
                 } catch (CaptureChangedException exception) {
                     lastChange = exception;
                 }
@@ -181,12 +182,46 @@ public final class FileSystemBackupCaptureFactory {
             throw lastChange;
         }
 
-        private WorldInventory attempt() throws IOException, InterruptedException {
+        /**
+         * The copy holds the world as of the save. A write after a file's copy does no harm, so the files that the
+         * game still writes while autosave is paused go first: all but the region files, and the small ones first.
+         */
+        private WorldInventory copySaved(WorldTree saved) throws IOException, InterruptedException {
+            matchFolders(saved);
+            ByteProgress progress = new ByteProgress(listener, saved.byteCount());
+            List<SourceFile> gameWritesFirst = saved.files().stream()
+                    .sorted(Comparator.comparing(Copy::isInRegionFolder)
+                            .thenComparingLong(file -> file.state().size()))
+                    .toList();
+            ParallelWork.forEach(gameWritesFirst, WORKERS, file -> copyAsSaved(file, progress));
+            return inventory(saved);
+        }
+
+        private static boolean isInRegionFolder(SourceFile file) {
+            return file.path().getParent().endsWith("region");
+        }
+
+        /** Read twice, because a file that the game keeps open can show a write late in its time. */
+        private void copyAsSaved(SourceFile file, ByteProgress progress) throws IOException, InterruptedException {
+            CopiedFile existing = copies.get(file.portablePath());
+            if (existing == null || !existing.source().equals(file.state())) {
+                Instant statedAt = Instant.now();
+                Digest copied = copy(file);
+                if (!read(file).equals(copied)
+                        || !FileState.read(file).equals(file.state())
+                        || copied.size() != file.state().size()) {
+                    throw written(file);
+                }
+                copies.put(file.portablePath(),
+                        new CopiedFile(file.state(), statedAt, copied.size(), copied.sha256()));
+            }
+            progress.add(file.state().size());
+        }
+
+        private WorldInventory copyClosed() throws IOException, InterruptedException {
             SessionLock sessionLock = new SessionLock(world);
             Optional<FileState> lockBefore = sessionLock.state();
-            if (kind == CaptureKind.CLOSED_WORLD) {
-                sessionLock.requireNotHeldByAnotherProcess();
-            }
+            sessionLock.requireNotHeldByAnotherProcess();
             WorldTree before = WorldTree.scan(world);
             matchFolders(before);
             ByteProgress progress = new ByteProgress(listener, before.byteCount());
@@ -194,13 +229,15 @@ public final class FileSystemBackupCaptureFactory {
             before.requireUnchanged(WorldTree.scan(world));
             FileTime newestWindow = recentSince(before.newestModified());
             ParallelWork.forEach(before.files(), WORKERS, file -> verify(file, newestWindow));
-            if (kind == CaptureKind.CLOSED_WORLD) {
-                if (!sessionLock.state().equals(lockBefore)) {
-                    throw WorldTree.changed("a game opened the world");
-                }
-                sessionLock.requireNotHeldByAnotherProcess();
+            if (!sessionLock.state().equals(lockBefore)) {
+                throw WorldTree.changed("a game opened the world");
             }
-            return WorldInventory.create(before.files().stream()
+            sessionLock.requireNotHeldByAnotherProcess();
+            return inventory(before);
+        }
+
+        private WorldInventory inventory(WorldTree tree) {
+            return WorldInventory.create(tree.files().stream()
                     .map(file -> copies.get(file.portablePath()).entry(file.portablePath()))
                     .toList());
         }
@@ -238,12 +275,21 @@ public final class FileSystemBackupCaptureFactory {
                 progress.add(existing.size());
                 return;
             }
+            Instant statedAt = Instant.now();
+            FileState source = FileState.read(file);
+            Digest copied = copy(file);
+            if (copied.size() != source.size()) {
+                throw written(file);
+            }
+            copies.put(file.portablePath(), new CopiedFile(source, statedAt, copied.size(), copied.sha256()));
+            progress.add(copied.size());
+        }
+
+        private Digest copy(SourceFile file) throws IOException, InterruptedException {
             // The copy overwrites the staged file, so no entry may vouch for it until the new copy is complete.
             copies.remove(file.portablePath());
             Path relative = Path.of(file.portablePath());
             observer.beforeFileCopy(relative);
-            Instant statedAt = Instant.now();
-            FileState source = FileState.read(file);
             Digest copied;
             try (InputStream input = Files.newInputStream(file.path(), LinkOption.NOFOLLOW_LINKS);
                     OutputStream output = Files.newOutputStream(
@@ -259,33 +305,33 @@ public final class FileSystemBackupCaptureFactory {
                         : exception;
             }
             observer.afterFileCopy(relative);
-            if (copied.size() != source.size()) {
-                throw WorldTree.changed("\"" + file.portablePath() + "\" was written");
-            }
-            copies.put(file.portablePath(), new CopiedFile(source, statedAt, copied.size(), copied.sha256()));
-            progress.add(copied.size());
+            return copied;
         }
 
-        /**
-         * The game can write a file twice within one timestamp tick, so an unchanged time proves nothing in the open
-         * world or for a recent file; those are read again.
-         */
+        private static Digest read(SourceFile file) throws IOException {
+            try (InputStream input = Files.newInputStream(file.path(), LinkOption.NOFOLLOW_LINKS)) {
+                return copyAndHash(input, OutputStream.nullOutputStream());
+            } catch (NoSuchFileException exception) {
+                throw WorldTree.changed("\"" + file.portablePath() + "\" disappeared");
+            }
+        }
+
+        private static CaptureChangedException written(SourceFile file) {
+            return WorldTree.changed("\"" + file.portablePath() + "\" was written");
+        }
+
+        /** The game can write a file twice within one timestamp tick, so a recent file is read again. */
         private void verify(SourceFile file, FileTime newestWindow) throws IOException {
             CopiedFile copy = copies.get(file.portablePath());
             Instant statedAt = Instant.now();
             FileState now = FileState.read(file);
-            if (kind == CaptureKind.CLOSED_WORLD && now.equals(copy.source()) && !copy.recent(newestWindow)) {
+            if (now.equals(copy.source()) && !copy.recent(newestWindow)) {
                 return;
             }
-            Digest current;
-            try (InputStream input = Files.newInputStream(file.path(), LinkOption.NOFOLLOW_LINKS)) {
-                current = copyAndHash(input, OutputStream.nullOutputStream());
-            } catch (NoSuchFileException exception) {
-                throw WorldTree.changed("\"" + file.portablePath() + "\" disappeared");
-            }
+            Digest current = read(file);
             if (!FileState.read(file).equals(now) || !current.matches(copy)) {
                 copies.remove(file.portablePath());
-                throw WorldTree.changed("\"" + file.portablePath() + "\" was written");
+                throw written(file);
             }
             copies.put(file.portablePath(), new CopiedFile(now, statedAt, copy.size(), copy.sha256()));
         }
