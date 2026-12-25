@@ -1,0 +1,293 @@
+package dev.ishaanko.worldarchive.e2e;
+
+import static dev.ishaanko.worldarchive.e2e.Engine.await;
+import static dev.ishaanko.worldarchive.e2e.GitCli.git;
+import static dev.ishaanko.worldarchive.e2e.GitCli.gitCopy;
+import static dev.ishaanko.worldarchive.e2e.TestWorld.assertSameFiles;
+import static dev.ishaanko.worldarchive.e2e.TestWorld.bytes;
+import static dev.ishaanko.worldarchive.e2e.TestWorld.deleteTree;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import dev.ishaanko.worldarchive.config.GitDestinationConfig;
+import dev.ishaanko.worldarchive.config.RemoteUpload;
+import dev.ishaanko.worldarchive.config.StoragePolicy;
+import dev.ishaanko.worldarchive.config.WorldArchiveConfig;
+import dev.ishaanko.worldarchive.core.RestoreBackupRequest;
+import dev.ishaanko.worldarchive.core.SourceCaptureObserver;
+import dev.ishaanko.worldarchive.model.BackupId;
+import dev.ishaanko.worldarchive.model.BackupRecord;
+import dev.ishaanko.worldarchive.model.BackupTrigger;
+import dev.ishaanko.worldarchive.model.ProgressListener;
+import dev.ishaanko.worldarchive.model.SyncStatus;
+import dev.ishaanko.worldarchive.storage.git.LfsTestServer;
+import dev.ishaanko.worldarchive.storage.management.CleanupPlan;
+import dev.ishaanko.worldarchive.storage.management.CleanupRequest;
+import dev.ishaanko.worldarchive.storage.management.CleanupResult;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+
+/** Cleanups that leave a backup only on its remote, which first has to prove that it can give the backup back. */
+class CleanupRemoteProofEndToEndTest {
+    private static final StoragePolicy TIGHT = new StoragePolicy(1_024, 1, 0, 0);
+    private static final String OWN_FILE = "region/r.5.5.mca";
+    private static final String FILE_OF_MIDDLE_AND_NEWEST = "region/r.7.7.mca";
+    private static final String FILE_OF_ALL = "region/r.0.0.mca";
+    @TempDir
+    Path root;
+    private Path remote;
+    private LfsTestServer server;
+    private TestWorld world;
+    private Engine engine;
+    /** Oldest first. The last has a local Git copy; the others have a ZIP here and their Git copy on the remote. */
+    private final List<BackupId> made = new ArrayList<>();
+    private final List<Map<String, byte[]>> files = new ArrayList<>();
+
+    @BeforeEach
+    void start() throws Exception {
+        remote = GitCli.bareRepository(root.resolve("remote.git"));
+        server = new LfsTestServer();
+        world = TestWorld.create(root.resolve("saves"), "Proven");
+    }
+
+    @AfterEach
+    void stop() throws Exception {
+        server.close();
+        engine.close();
+    }
+
+    private enum Problem {
+        DAMAGED_THERE("missing or damaged on the Git remote"),
+        MISSING_THERE("missing or damaged on the Git remote"),
+        BRANCH_GONE("no longer has this backup"),
+        DOWNLOADED_BUT_UPLOAD_REFUSED("did not take 1 of");
+
+        private final String reason;
+
+        Problem(String reason) {
+            this.reason = reason;
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource
+    void onlyTheBackupThatTheRemoteCannotProveKeepsItsZip(Problem problem) throws Exception {
+        backups(RemoteUpload.EVERY_BACKUP);
+        BackupId kept = made.get(1);
+        switch (problem) {
+            case DAMAGED_THERE -> server.damage(objectOf(1, OWN_FILE));
+            case MISSING_THERE -> server.stored.remove(objectOf(1, OWN_FILE));
+            case BRANCH_GONE -> git(remote, "update-ref", "-d", GitCli.remoteBranch(remote, kept));
+            case DOWNLOADED_BUT_UPLOAD_REFUSED -> {
+                server.stored.remove(objectOf(1, FILE_OF_MIDDLE_AND_NEWEST));
+                server.refuse(objectOf(1, FILE_OF_MIDDLE_AND_NEWEST), Integer.MAX_VALUE);
+            }
+        }
+        BackupRecord record = engine.catalog.find(kept).orElseThrow();
+        String branches = git(remote, "for-each-ref");
+        Set<Path> storedHere = objectsHere();
+
+        CleanupResult result = cleanUp(Set.copyOf(made.subList(0, 3)));
+
+        assertEquals(Set.of(kept), result.failures().keySet(), result.failures().toString());
+        assertTrue(result.failures().get(kept).contains(problem.reason), result.failures().toString());
+        assertEquals(record, engine.catalog.find(kept).orElseThrow());
+        assertEquals(2, zips().size(), "the kept backup and the newest");
+        assertEquals(branches, git(remote, "for-each-ref"));
+        assertNothingDownloadedStays(storedHere);
+        // Only the ZIP is left to give the kept backup back, and only the remote to give the others.
+        deleteTree(engine.git.repositoryFor(world.id()));
+        assertSameFiles(files.get(1), restored(kept));
+        git(remote, "config", "lfs.url", server.url());
+        for (int backup : List.of(0, 2)) {
+            restoreFromServer(backup);
+        }
+    }
+
+    private enum Step {
+        LISTING, DOWNLOAD, UPLOAD
+    }
+
+    /** Only closing the game stops a cleanup. */
+    @ParameterizedTest
+    @EnumSource
+    void aCleanupThatIsStoppedWhileItChecksDeletesNothingAndLeavesNoDownload(Step step) throws Exception {
+        backups(RemoteUpload.EVERY_BACKUP);
+        Path repository = engine.git.repositoryFor(world.id());
+        Path listing = root.resolve("listing");
+        switch (step) {
+            case LISTING -> git(repository, "config", "remote.origin.uploadpack",
+                    "touch '" + listing.toString().replace('\\', '/') + "'; sleep 60; git-upload-pack");
+            case DOWNLOAD -> server.silentAfter(0);
+            case UPLOAD -> {
+                server.stored.remove(objectOf(1, FILE_OF_MIDDLE_AND_NEWEST));
+                server.hangAfter(0);
+            }
+        }
+        CleanupPlan plan = await(engine.cleanup.prepareCleanup(world.id()));
+        List<BackupRecord> before = engine.records(world.id());
+        Set<Path> storedHere = objectsHere();
+        CompletableFuture<CleanupResult> cleanup = engine.cleanup.applyCleanup(
+                new CleanupRequest(plan.confirmationToken(), Set.copyOf(made.subList(0, 3)))).toCompletableFuture();
+        if (step == Step.LISTING) {
+            for (int wait = 0; wait < 600 && !Files.exists(listing); wait++) {
+                Thread.sleep(50);
+            }
+            assertTrue(Files.exists(listing));
+        } else {
+            assertTrue(server.waiting.await(30, TimeUnit.SECONDS));
+        }
+
+        engine.close();
+
+        assertTrue(cleanup.isCompletedExceptionally());
+        engine = start(RemoteUpload.EVERY_BACKUP);
+        assertEquals(before, engine.records(world.id()));
+        assertEquals(4, zips().size());
+        assertNothingDownloadedStays(storedHere);
+    }
+
+    /** A remote that is a folder takes any bytes under any name, so a damaged file must not get that far. */
+    @Test
+    void aDamagedLocalCopyNeitherRepairsTheRemoteNorIsDeleted() throws Exception {
+        world.write(OWN_FILE, bytes(3_000, 1));
+        engine = start(RemoteUpload.EVERY_BACKUP);
+        made.add(verifiedBackup());
+        engine.clock.advance(Duration.ofDays(1));
+        world.write(OWN_FILE, bytes(3_000, 2));
+        made.add(verifiedBackup());
+        Path here = GitCli.lfsObject(engine.git.repositoryFor(world.id()), bytes(3_000, 1));
+        Path there = GitCli.lfsObject(remote, bytes(3_000, 1));
+        Files.delete(there);
+        assertTrue(here.toFile().setWritable(true));
+        Files.write(here, bytes(3_000, 99));
+
+        CleanupResult result = cleanUp(Set.of(made.getFirst()));
+
+        assertEquals(Set.of(made.getFirst()), result.failures().keySet());
+        assertFalse(Files.exists(there));
+        assertEquals(2, zips().size());
+        assertEquals(2, await(engine.git.listSnapshots(Optional.of(world.id()))).size());
+    }
+
+    @Test
+    void aCleanupLeavesTheDaysUploadToTheNextBackup() throws Exception {
+        backups(RemoteUpload.ONCE_A_DAY);
+
+        CleanupResult result = cleanUp(Set.copyOf(made.subList(0, 3)));
+
+        assertTrue(result.failures().isEmpty(), result.failures().toString());
+        BackupId first = engine.backupNow(world, BackupTrigger.MANUAL).backupId();
+        assertEquals(SyncStatus.SYNCED, gitCopy(engine.catalog.find(first).orElseThrow().result()).syncStatus());
+    }
+
+    /** One backup a day; the clock ends on the day after the last. */
+    private void backups(RemoteUpload upload) throws Exception {
+        engine = start(upload);
+        for (int day = 0; day < 4; day++) {
+            world.write("level.dat", bytes(4_096, 100 + day));
+            world.write(OWN_FILE, bytes(3_000, 200 + day));
+            world.write(FILE_OF_MIDDLE_AND_NEWEST, bytes(3_000, day % 2 == 1 ? 300 : 301 + day));
+            files.add(world.files());
+            made.add(verifiedBackup());
+            if (day == 0) {
+                useServer(engine.git.repositoryFor(world.id()));
+                await(engine.recovery.syncBackup(made.getFirst(), ProgressListener.NO_OP));
+            }
+            if (day < 3) {
+                assertEquals(Map.of(), cleanUp(Set.of(made.getLast())).failures(), "its ZIP stays");
+            }
+            engine.clock.advance(Duration.ofDays(1));
+        }
+        assertEquals(1, await(engine.git.listSnapshots(Optional.of(world.id()))).size());
+        assertEquals(4, zips().size());
+    }
+
+    private void useServer(Path repository) throws Exception {
+        git(repository, "config", "lfs.url", server.url());
+        git(repository, "config", "lfs.transfer.maxretries", "1");
+    }
+
+    private Engine start(RemoteUpload upload) {
+        WorldArchiveConfig both = Engine.defaultConfig(
+                Engine.world(world.id(), world.path(), Optional.of(remote.toString()), TIGHT));
+        GitDestinationConfig git = both.git();
+        return new Engine(root, new Engine.TestClock(Instant.parse("2026-09-01T08:00:00Z")),
+                both.withGit(new GitDestinationConfig(
+                        git.enabled(), git.repository(), git.remoteName(), git.triggers(), git.lfsPatterns(), upload)),
+                SourceCaptureObserver.NONE);
+    }
+
+    private BackupId verifiedBackup() throws Exception {
+        BackupId backupId = engine.backupNow(world, BackupTrigger.MANUAL).backupId();
+        await(engine.recovery.verifyBackup(backupId, ProgressListener.NO_OP));
+        return backupId;
+    }
+
+    /** None of the selected backups may be announced as losing its last copy. */
+    private CleanupResult cleanUp(Set<BackupId> selected) throws Exception {
+        CleanupPlan plan = await(engine.cleanup.prepareCleanup(world.id()));
+        assertTrue(plan.items().stream().noneMatch(item ->
+                selected.contains(item.backupId()) && item.removesRestorePoint()), plan.items().toString());
+        return await(engine.cleanup.applyCleanup(new CleanupRequest(plan.confirmationToken(), selected)));
+    }
+
+    private Path restored(BackupId backupId) throws Exception {
+        return await(engine.recovery.restoreBackup(new RestoreBackupRequest(backupId, engine.saves, "Back " + backupId),
+                ProgressListener.NO_OP)).restoredWorldDirectory();
+    }
+
+    private void restoreFromServer(int backup) throws Exception {
+        Path clone = root.resolve("clone" + backup);
+        git(clone, "init", "--bare", "--quiet");
+        git(clone, "config", "lfs.url", server.url());
+        git(clone, "fetch", "--quiet", remote.toString(), GitCli.remoteBranch(remote, made.get(backup)));
+        git(clone, "remote", "add", "origin", remote.toString());
+        git(clone, "lfs", "fetch", "origin", "FETCH_HEAD");
+        byte[] own = files.get(backup).get(OWN_FILE);
+        assertArrayEquals(own, Files.readAllBytes(GitCli.lfsObject(clone, own)));
+        byte[] shared = files.get(backup).get(FILE_OF_ALL);
+        assertArrayEquals(shared, Files.readAllBytes(GitCli.lfsObject(clone, shared)));
+    }
+
+    private void assertNothingDownloadedStays(Set<Path> storedBefore) throws Exception {
+        assertEquals(storedBefore, objectsHere());
+        assertEquals(List.of(made.getLast()), await(engine.git.listSnapshots(Optional.of(world.id()))).stream()
+                .map(snapshot -> snapshot.backupId()).toList());
+        assertEquals("", git(engine.git.repositoryFor(world.id()), "for-each-ref", "refs/worldarchive/"));
+    }
+
+    private String objectOf(int backup, String file) {
+        return GitCli.lfsObject(root, files.get(backup).get(file)).getFileName().toString();
+    }
+
+    private Set<Path> objectsHere() throws Exception {
+        try (Stream<Path> objects = Files.walk(engine.git.repositoryFor(world.id()).resolve("lfs/objects"))) {
+            return Set.copyOf(objects.filter(Files::isRegularFile).toList());
+        }
+    }
+
+    private List<Path> zips() throws Exception {
+        try (Stream<Path> archives = Files.walk(engine.zipFolder(world.id()))) {
+            return archives.filter(path -> path.toString().endsWith(".zip")).toList();
+        }
+    }
+}

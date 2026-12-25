@@ -122,6 +122,13 @@ public final class WorldGitSnapshotStore implements BackupBackend {
         return submit(() -> world(worldId).deleteLocal(backupId));
     }
 
+    /** Whether the remote alone could give these backups back. A backup without a result was not proven. */
+    public CompletionStage<Map<BackupId, GitVerification>> proveRemoteCopies(WorldId worldId,
+            List<BackupManifest> backups) {
+        List<BackupManifest> requested = List.copyOf(backups);
+        return submit(() -> world(worldId).proveRemote(requested));
+    }
+
     public CompletionStage<Map<BackupId, String>> remoteSnapshotCommits(WorldId worldId) {
         return submit(() -> world(worldId).remoteCommits());
     }

@@ -18,7 +18,6 @@ import dev.ishaanko.worldarchive.storage.git.WorldGitSnapshotStore;
 import dev.ishaanko.worldarchive.storage.zip.ZipArchiveSize;
 import dev.ishaanko.worldarchive.support.AsyncTasks;
 import java.io.IOException;
-import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.EnumSet;
@@ -71,17 +70,15 @@ final class CleanupExecutor {
             Optional<BackupId> provenZip = Optional.of(plan.verifiedSafetyFloor())
                     .filter(ignored -> floorCopy == DestinationType.ZIP);
             Map<BackupId, String> failures = new LinkedHashMap<>();
-            List<CleanupItem> candidates = withRemoteCopies(worldId, before, selected, failures);
-            List<CleanupItem> items = withProvenCopies(before, candidates, provenZip, failures);
+            List<CleanupItem> listed = withListedRemoteCopies(worldId, before, selected, failures);
+            List<CleanupItem> items = withProvenCopies(worldId, before, listed, provenZip, failures);
             unlist(before, items);
             Map<BackupId, Set<DestinationType>> kept = deleteCopies(worldId, before, items, failures);
             List<String> warnings = new ArrayList<>();
             relist(before, kept, warnings);
             boolean gitDeleted = items.stream().anyMatch(item -> item.removeGit()
                     && !kept.getOrDefault(item.backupId(), Set.of()).contains(DestinationType.GIT));
-            boolean downloaded = candidates.stream().anyMatch(item ->
-                    RemainingCopy.of(before, item) == RemainingCopy.REMOTE_ONLY);
-            if (gitDeleted || downloaded) {
+            if (gitDeleted) {
                 compact(worldId, warnings);
             }
             long after = measureAfter(before, items, kept, warnings);
@@ -122,7 +119,7 @@ final class CleanupExecutor {
 
     // Which copy the preview promised to keep.
     private enum RemainingCopy {
-        NONE, ZIP, LOCAL_GIT, REMOTE_AND_LOCAL_GIT, REMOTE_ONLY;
+        NONE, ZIP, LOCAL_GIT, REMOTE;
 
         static RemainingCopy of(Snapshot snapshot, CleanupItem item) {
             if (item.removesRestorePoint()) {
@@ -132,82 +129,79 @@ final class CleanupExecutor {
                     && CleanupPlanner.keepsIntactZip(snapshot, snapshot.record(item.backupId()).orElseThrow())) {
                 return ZIP;
             }
-            if (!snapshot.localGitSnapshots().containsKey(item.backupId())) {
-                return REMOTE_ONLY;
-            }
-            return item.removeGit() ? REMOTE_AND_LOCAL_GIT : LOCAL_GIT;
+            boolean localGitStays = !item.removeGit() && snapshot.localGitSnapshots().containsKey(item.backupId());
+            return localGitStays ? LOCAL_GIT : REMOTE;
         }
     }
 
     // An item whose remaining copy cannot be proven loses nothing.
     private List<CleanupItem> withProvenCopies(
+            WorldId worldId,
             Snapshot snapshot,
             List<CleanupItem> items,
             Optional<BackupId> provenZip,
             Map<BackupId, String> failures) throws InterruptedException {
+        Map<BackupId, String> remoteProblems = remoteProblems(worldId, items.stream()
+                .filter(item -> RemainingCopy.of(snapshot, item) == RemainingCopy.REMOTE)
+                .map(item -> snapshot.record(item.backupId()).orElseThrow().manifest())
+                .toList());
         List<CleanupItem> proven = new ArrayList<>();
         for (CleanupItem item : items) {
             BackupId backupId = item.backupId();
-            BackupManifest manifest = snapshot.record(backupId).orElseThrow().manifest();
             Optional<String> problem = switch (RemainingCopy.of(snapshot, item)) {
                 case NONE -> Optional.empty();
                 case ZIP -> provenZip.filter(backupId::equals).isPresent() || zipIsIntact(snapshot, backupId)
                         ? Optional.empty()
                         : Optional.of("The ZIP copy of this backup is damaged or cannot be read, so its local Git copy"
                                 + " was not deleted. Verify this backup, then review cleanup again.");
-                case LOCAL_GIT -> problemOf(() -> proveLocalGit(manifest),
-                        "The local Git copy of this backup could not be verified, so its ZIP was not deleted");
-                case REMOTE_AND_LOCAL_GIT -> problemOf(() -> completeRemoteCopy(manifest),
-                        "The copy on the Git remote could not be confirmed as complete, so nothing of this backup was"
-                                + " deleted");
-                case REMOTE_ONLY -> problemOf(() -> downloadAndCompleteRemoteCopy(manifest),
-                        "The copy on the Git remote could not be downloaded and verified, so nothing of this backup was"
-                                + " deleted");
+                case LOCAL_GIT -> localGitProblem(snapshot.record(backupId).orElseThrow().manifest());
+                case REMOTE -> Optional.ofNullable(remoteProblems.get(backupId));
             };
             problem.ifPresentOrElse(reason -> failures.put(backupId, reason), () -> proven.add(item));
         }
         return proven;
     }
 
-    private interface Proof {
-        void run() throws Exception;
-    }
-
-    private static Optional<String> problemOf(Proof proof, String consequence) throws InterruptedException {
+    private Map<BackupId, String> remoteProblems(WorldId worldId, List<BackupManifest> backups)
+            throws InterruptedException {
+        if (backups.isEmpty()) {
+            return Map.of();
+        }
+        Map<BackupId, GitVerification> results = Map.of();
+        String reason = "";
         try {
-            proof.run();
-            return Optional.empty();
+            results = AsyncTasks.await(git.proveRemoteCopies(worldId, backups));
         } catch (InterruptedException interrupted) {
             throw interrupted;
         } catch (Exception failure) {
-            return Optional.of(consequence + ". " + SafeText.from(failure, "Git failed", 500));
+            reason = SafeText.from(failure, "The Git remote could not be reached", 500);
         }
+        Map<BackupId, String> problems = new LinkedHashMap<>();
+        for (BackupManifest backup : backups) {
+            Optional<GitVerification> result = Optional.ofNullable(results.get(backup.backupId()));
+            if (result.filter(GitVerification::valid).isEmpty()) {
+                problems.put(backup.backupId(), "The copy on the Git remote could not be confirmed as complete, so nothing"
+                        + " of this backup was deleted. " + SafeText.of(
+                                result.map(GitVerification::message).orElse(reason), "Git did not say why.", 500));
+            }
+        }
+        return problems;
     }
 
-    private void proveLocalGit(BackupManifest manifest) throws Exception {
-        GitVerification local = AsyncTasks.await(git.verifyCurrentSnapshot(manifest.worldId(), manifest.backupId()));
-        if (!local.valid()) {
-            throw new IOException(local.message());
+    private Optional<String> localGitProblem(BackupManifest manifest) throws InterruptedException {
+        String reason;
+        try {
+            GitVerification local = AsyncTasks.await(git.verifyCurrentSnapshot(manifest.worldId(), manifest.backupId()));
+            if (local.valid() && local.manifest().equals(Optional.of(manifest))) {
+                return Optional.empty();
+            }
+            reason = local.valid() ? "It holds a different backup than the backup list says." : local.message();
+        } catch (InterruptedException interrupted) {
+            throw interrupted;
+        } catch (Exception failure) {
+            reason = SafeText.from(failure, "Git failed", 500);
         }
-        if (!local.manifest().equals(Optional.of(manifest))) {
-            throw new IOException("It holds a different backup than the backup list says");
-        }
-    }
-
-    // A remote can keep a branch and lose its Git LFS objects, which only an upload asks for. The local copy is read in
-    // full first, so that a damaged object is never what repairs the remote.
-    private void completeRemoteCopy(BackupManifest manifest) throws Exception {
-        AsyncTasks.await(git.verifyRestorableSnapshot(manifest.worldId(), manifest.backupId(), manifest));
-        DestinationResult uploaded = AsyncTasks.await(git.syncSnapshot(manifest.worldId(), manifest.backupId()));
-        if (uploaded.syncStatus() != SyncStatus.SYNCED) {
-            throw new IOException(uploaded.message().orElse("The upload did not finish"));
-        }
-    }
-
-    // Git LFS downloads only the objects that no other local backup has. The upload covers those, so both are needed.
-    private void downloadAndCompleteRemoteCopy(BackupManifest manifest) throws Exception {
-        completeRemoteCopy(manifest);
-        AsyncTasks.await(git.deleteLocalSnapshot(manifest.worldId(), manifest.backupId()));
+        return Optional.of("The local Git copy of this backup could not be verified, so its ZIP was not deleted. " + reason);
     }
 
     private static boolean zipIsIntact(Snapshot snapshot, BackupId backupId) {
@@ -218,18 +212,18 @@ final class CleanupExecutor {
         }
     }
 
-    // An item whose promised remote copy is gone, or cannot be checked, loses nothing.
-    private List<CleanupItem> withRemoteCopies(
+    // A backup whose ZIP stays also stays listed as synced, so the remote must still have it. When the remote is all that
+    // stays, withProvenCopies asks for more than this list.
+    private List<CleanupItem> withListedRemoteCopies(
             WorldId worldId,
             Snapshot snapshot,
             List<CleanupItem> selected,
             Map<BackupId, String> failures) throws InterruptedException {
         List<CleanupItem> relying = selected.stream()
-                .filter(item -> keepsRemoteCopy(snapshot, item.backupId()))
+                .filter(item -> item.removeGit() && keepsRemoteCopy(snapshot, item.backupId()))
+                .filter(item -> RemainingCopy.of(snapshot, item) != RemainingCopy.REMOTE)
                 .toList();
-        // Without a local repository there is no commit to compare; the download that follows creates one.
-        boolean onlyDownloads = git.remoteConfigured(worldId) && !Files.isDirectory(git.repositoryFor(worldId));
-        if (relying.isEmpty() || onlyDownloads) {
+        if (relying.isEmpty()) {
             return selected;
         }
         Map<BackupId, String> commits;
@@ -245,9 +239,8 @@ final class CleanupExecutor {
         }
         List<CleanupItem> confirmed = new ArrayList<>(selected);
         for (CleanupItem item : relying) {
-            Optional<String> remote = Optional.ofNullable(commits.get(item.backupId()));
             GitSnapshot local = snapshot.localGitSnapshots().get(item.backupId());
-            if (remote.filter(commit -> local == null || local.commitId().equals(commit)).isEmpty()) {
+            if (!local.commitId().equals(commits.get(item.backupId()))) {
                 failures.put(item.backupId(), git.remoteConfigured(worldId)
                         ? "The Git remote no longer has this backup, so nothing of it was deleted. Review cleanup again."
                         : "This world has no Git remote in its settings, so the copy there cannot be checked and"

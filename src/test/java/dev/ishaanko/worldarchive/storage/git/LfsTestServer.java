@@ -34,6 +34,8 @@ public final class LfsTestServer implements AutoCloseable {
     final List<String> uploads = new CopyOnWriteArrayList<>();
     /** Every object that a client asked about, once per question. */
     public final List<String> named = new CopyOnWriteArrayList<>();
+    /** Ends when the server leaves the first request without an answer. */
+    public final CountDownLatch waiting = new CountDownLatch(1);
     private final Map<String, byte[]> contents = new ConcurrentHashMap<>();
     private final Map<String, Integer> refusals = new ConcurrentHashMap<>();
     private final CountDownLatch closed = new CountDownLatch(1);
@@ -78,6 +80,11 @@ public final class LfsTestServer implements AutoCloseable {
         room.set(objects);
     }
 
+    /** What a bad disk of the server can do: it still lists the object, and sends other bytes. */
+    public void damage(String id) {
+        contents.get(id)[0] ^= 1;
+    }
+
     public void hangAfter(int uploadsFromNow) {
         answers = uploads.size() + uploadsFromNow;
     }
@@ -99,6 +106,7 @@ public final class LfsTestServer implements AutoCloseable {
 
     private void batch(HttpExchange exchange) throws IOException {
         if (silent && uploads.size() >= answers) {
+            waiting.countDown();
             try {
                 closed.await();
             } catch (InterruptedException exception) {
@@ -176,6 +184,7 @@ public final class LfsTestServer implements AutoCloseable {
                 reply(exchange, 200, new byte[0]);
                 return;
             }
+            waiting.countDown();
             closed.await();
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();

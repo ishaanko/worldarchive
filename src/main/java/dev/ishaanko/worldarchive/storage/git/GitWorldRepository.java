@@ -215,7 +215,7 @@ final class GitWorldRepository {
     void restore(BackupId backupId, BackupManifest expected, Path staging)
             throws IOException, InterruptedException, GitStorageException {
         requireEmptyFolder(staging);
-        requireFreeSpace(staging, expected.sourceByteCount());
+        GitRepository.requireFreeSpace(staging, expected.sourceByteCount(), "restore");
         locked(() -> {
             Optional<GitSnapshot> local = snapshot(backupId);
             Optional<Exception> localProblem = Optional.empty();
@@ -276,13 +276,7 @@ final class GitWorldRepository {
 
     Map<BackupId, GitDeletion> delete(Set<BackupId> backupIds)
             throws IOException, InterruptedException, GitStorageException {
-        // A repository removed from the default folder still has remote copies to delete. One missing from
-        // a chosen folder may be on a drive that is away: it may hold the backups, so nothing is deleted.
-        if (!Files.isDirectory(repository.directory(), LinkOption.NOFOLLOW_LINKS)
-                && !repository.removedFromDefaultFolder()) {
-            throw new GitStorageException("This world's Git backups are in " + repository.directory() + ", which"
-                    + " cannot be reached, so nothing was deleted. Check that its drive is connected and try again.");
-        }
+        requireReachable();
         return locked(() -> {
             Map<BackupId, GitSnapshot> local = snapshots().stream().collect(Collectors.toMap(
                     GitSnapshot::backupId, snapshot -> snapshot, (first, _) -> first, LinkedHashMap::new));
@@ -302,6 +296,28 @@ final class GitWorldRepository {
                 compactQuietly();
             }
             return results;
+        });
+    }
+
+    // A repository removed from the default folder still has remote copies to delete or to rely on. One missing from
+    // a chosen folder may be on a drive that is away: it may hold the backups, so nothing is deleted.
+    private void requireReachable() throws GitStorageException {
+        if (!Files.isDirectory(repository.directory(), LinkOption.NOFOLLOW_LINKS)
+                && !repository.removedFromDefaultFolder()) {
+            throw new GitStorageException("This world's Git backups are in " + repository.directory() + ", which"
+                    + " cannot be reached, so nothing was deleted. Check that its drive is connected and try again.");
+        }
+    }
+
+    Map<BackupId, GitVerification> proveRemote(List<BackupManifest> backups)
+            throws IOException, InterruptedException, GitStorageException {
+        if (remote.isEmpty()) {
+            throw new GitStorageException("This world has no Git remote in its settings.");
+        }
+        requireReachable();
+        return locked(() -> {
+            repository.prepare();
+            return new GitRemoteProof(this, remote.get()).prove(backups);
         });
     }
 
@@ -408,7 +424,7 @@ final class GitWorldRepository {
         });
     }
 
-    private static void requireExpected(GitSnapshotReader.Contents contents, BackupManifest expected)
+    static void requireExpected(GitSnapshotReader.Contents contents, BackupManifest expected)
             throws GitStorageException {
         if (!contents.manifest().manifest().equals(expected)) {
             throw new GitStorageException("The Git snapshot does not match the backup in the catalog");
@@ -443,18 +459,6 @@ final class GitWorldRepository {
                 throw new GitStorageException("A Git restore needs an empty folder");
             }
         }
-    }
-
-    private static void requireFreeSpace(Path staging, long needed) throws IOException, GitStorageException {
-        long usable = Files.getFileStore(staging).getUsableSpace();
-        if (usable < needed) {
-            throw new GitStorageException("There is not enough free space to restore this backup: it needs "
-                    + megabytes(needed) + " and " + megabytes(usable) + " is free. Free some space and try again.");
-        }
-    }
-
-    private static String megabytes(long bytes) {
-        return Math.max(1, (bytes + 999_999) / 1_000_000) + " MB";
     }
 
     private void packIfNeeded() {
