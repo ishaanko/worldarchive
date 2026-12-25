@@ -19,7 +19,6 @@ import org.slf4j.LoggerFactory;
 
 final class RuntimeBackgroundBackupMonitor implements BackgroundReports {
     private static final Logger LOGGER = LoggerFactory.getLogger("WorldArchive");
-    private static final int LEFT_MOUSE_BUTTON = 0;
     private final Minecraft minecraft;
     private final RuntimeNoticeStore notices;
     private final BooleanSupplier closing;
@@ -77,7 +76,7 @@ final class RuntimeBackgroundBackupMonitor implements BackgroundReports {
     }
 
     private boolean clickToast(MouseButtonEvent event) {
-        if (event.button() != LEFT_MOUSE_BUTTON || closing.getAsBoolean()) {
+        if (!event.isLeftMouse() || closing.getAsBoolean()) {
             return false;
         }
         for (BackupProgressToast toast : cancellable) {

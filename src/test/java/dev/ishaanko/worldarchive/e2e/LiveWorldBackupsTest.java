@@ -432,6 +432,27 @@ class LiveWorldBackupsTest {
         TestWorld.assertSameFiles(atExit, restore(onlyRecord(server.world.id()).manifest().backupId()));
     }
 
+    @Test
+    void cancellingTheExitBackupLeavesNoBackupAndLetsTheWaitingWorldOpen() throws Exception {
+        start(Engine.defaultConfig(), holdFirstCapture());
+        FakeServer server = new FakeServer(TestWorld.create(engine, "Cancelled exit"));
+        open(server);
+        stop(server, true);
+        assertTrue(copying.await(30, TimeUnit.SECONDS));
+        CompletableFuture<Void> reopened =
+                CompletableFuture.runAsync(() -> live.starting(new FakeServer(server.world)));
+        assertThrows(TimeoutException.class, () -> reopened.get(300, TimeUnit.MILLISECONDS));
+
+        reports.started.getFirst().run();
+
+        reopened.get(30, TimeUnit.SECONDS);
+        assertEquals("screen.worldarchive.notice.exit_cancelled",
+                reports.exitOutcome.get(30, TimeUnit.SECONDS).key());
+        awaitIdle();
+        assertTrue(engine.records(server.world.id()).isEmpty());
+        assertNoWorldCopies(engine.storage.resolve("capture-temp"));
+    }
+
     /**
      * The settings bind the world's identity to its old folder. The destination selector refuses
      * the world, which once threw out of the stopping event and skipped the game's final save.
