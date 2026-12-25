@@ -470,10 +470,10 @@ final class GitRemote {
             throws IOException, InterruptedException, GitStorageException {
         fetchLost(snapshot, objects);
         try {
-            int refused = refusedOf(snapshot, objects);
+            int refused = refusedOf(objects);
             if (refused > 0) {
                 throw new GitStorageException("the Git remote did not take " + refused + " of " + objects.size()
-                        + " large files, so the backup was not published there. Check the remote's limits and its log");
+                        + " large files, so the backup is not complete there. Check the remote's limits and its log");
             }
         } catch (GitStorageException failure) {
             if (!namesNoObject(failure)) {
@@ -502,6 +502,8 @@ final class GitRemote {
             if (namesNoObject(failure)) {
                 throw failure;
             }
+            LOGGER.warn("Git could not fetch the large files that backup {} lost: {}",
+                    snapshot.backupId(), SafeText.from(failure, "", 512));
         }
         for (GitLfsPointer object : lost) {
             lfs.copyTo(object, OutputStream.nullOutputStream());
@@ -522,22 +524,6 @@ final class GitRemote {
         }
     }
 
-    private int refusedOf(GitSnapshot snapshot, Set<GitLfsPointer> objects)
-            throws IOException, InterruptedException, GitStorageException {
-        try {
-            return refusedOf(objects);
-        } catch (GitStorageException exception) {
-            // An older Git LFS takes object IDs only as arguments, and Windows limits how long those may be.
-            if (!exception.getMessage().contains("unknown flag: --stdin")) {
-                throw exception;
-            }
-            LfsCount count = lastCount(repository.uploadLfs(GitCommand.Input.NONE,
-                    "-c", REFUSE_MISSING, "lfs", "push", remoteName(), snapshot.refName()));
-            // The total includes the objects of earlier backups that this one has as parents.
-            return Math.max(objects.size(), count.total()) - count.done();
-        }
-    }
-
     /**
      * Up to 0.3.1 a snapshot had the one before it as parent, and a host may refuse a branch whose older commits point
      * at unknown objects. What an earlier backup lost does not count against this one. By default Git LFS ends at an
@@ -555,27 +541,43 @@ final class GitRemote {
 
     /**
      * Names every object to the remote, so one that it lost is sent again, and returns how many Git LFS did not count
-     * as done: it also exits with success when the remote refuses an object with HTTP 422.
+     * as done: it also exits with success when the remote refuses an object with HTTP 422. A push by ref would leave out
+     * what Git believes the remote has.
      */
     private int refusedOf(Set<GitLfsPointer> objects) throws IOException, InterruptedException, GitStorageException {
         List<String> ids = objects.stream().map(GitLfsPointer::sha256).distinct().sorted().toList();
         int pushes = ids.size() <= LFS_BATCH * LFS_PUSHES ? 1 : LFS_PUSHES;
-        int size = Math.ceilDiv(ids.size(), pushes);
+        try {
+            return refusedOf(ids, Math.ceilDiv(ids.size(), pushes), true);
+        } catch (GitStorageException exception) {
+            if (!exception.getMessage().contains("unknown flag: --stdin")) {
+                throw exception;
+            }
+            // Before 3.3 Git LFS takes object IDs only as arguments, and Windows limits how long those may be.
+            return refusedOf(ids, LFS_BATCH, false);
+        }
+    }
+
+    private int refusedOf(List<String> ids, int shareSize, boolean stdin)
+            throws IOException, InterruptedException, GitStorageException {
         List<List<String>> shares = new ArrayList<>();
-        for (int start = 0; start < ids.size(); start += size) {
-            shares.add(ids.subList(start, Math.min(start + size, ids.size())));
+        for (int start = 0; start < ids.size(); start += shareSize) {
+            shares.add(ids.subList(start, Math.min(start + shareSize, ids.size())));
         }
         List<String> command = new ArrayList<>(List.of("-c", REFUSE_MISSING));
         // A single push keeps the player's own settings.
-        if (pushes > 1) {
-            command.addAll(List.of("-c", "lfs.concurrenttransfers=" + LFS_TRANSFERS / pushes,
+        if (shares.size() > 1) {
+            command.addAll(List.of("-c", "lfs.concurrenttransfers=" + LFS_TRANSFERS / LFS_PUSHES,
                     "-c", "lfs.activitytimeout=" + LFS_ACTIVITY_SECONDS));
         }
-        command.addAll(List.of("lfs", "push", "--object-id", remoteName(), "--stdin"));
+        command.addAll(List.of("lfs", "push", "--object-id", remoteName()));
         AtomicInteger refused = new AtomicInteger();
-        ParallelWork.<List<String>, GitStorageException>forEach(shares, pushes, share -> {
-            LfsCount count = lastCount(repository.uploadLfs(GitCommand.Input.utf8(String.join("\n", share) + "\n"),
-                    command.toArray(String[]::new)));
+        ParallelWork.<List<String>, GitStorageException>forEach(shares, LFS_PUSHES, share -> {
+            List<String> arguments = new ArrayList<>(command);
+            arguments.addAll(stdin ? List.of("--stdin") : share);
+            GitCommand.Input input =
+                    stdin ? GitCommand.Input.utf8(String.join("\n", share) + "\n") : GitCommand.Input.NONE;
+            LfsCount count = lastCount(repository.uploadLfs(input, arguments.toArray(String[]::new)));
             refused.addAndGet(count.total() == share.size() ? share.size() - count.done() : share.size());
         });
         return refused.get();

@@ -149,15 +149,63 @@ class ParallelLfsUploadTest {
         }
     }
 
-    /** An older Git LFS takes object IDs only as arguments. */
     @Test
-    void anOlderGitLfsUploadsWithOnePush() throws Exception {
-        DestinationResult result = upload((command, _) ->
-                alias(command, "!echo 'Error: unknown flag: --stdin' >&2; exit 127"));
+    void anOlderGitLfsGetsTheObjectIdsAsArguments() throws Exception {
+        DestinationResult result = upload(ParallelLfsUploadTest::withoutStdin);
 
         assertEquals(SyncStatus.SYNCED, result.syncStatus());
-        assertEquals(1, wholePushes.get());
+        assertEquals(0, wholePushes.get());
         assertEquals(FILES, storedObjects());
+    }
+
+    /** A push by ref skips what an earlier backup sent, and would count only what the backups in between sent. */
+    @Test
+    void anOlderGitLfsSendsAgainWhatTheRemoteLostFromAnEarlierBackup() throws Exception {
+        WorldGitSnapshotStore local = new WorldGitSnapshotStore(
+                settings(), Map.of(), new SystemGitCommandRunner(), executor);
+        assertEquals(DestinationStatus.SUCCESS, local.createBackup(capture, ProgressListener.NO_OP).status());
+        Path repository = local.repositoryFor(worldId);
+        String first = git(repository, GitCommand.Input.NONE, "rev-parse", snapshotRef()).strip();
+        git(repository, GitCommand.Input.NONE, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*");
+        assertSyncCompletes();
+        Path region = capture.worldDirectory().resolve("region");
+        Files.write(region.resolve("r.0.0.mca"), new byte[] {1});
+        Files.write(region.resolve("r.1.0.mca"), new byte[] {2});
+        String second = backUpAfter(first, local);
+        for (int file = 0; file < FILES; file++) {
+            if (file != 2) {
+                Files.delete(region.resolve("r." + file + ".0.mca"));
+            }
+        }
+        backUpAfter(second, local);
+        String shared = capture.inventory().files().getFirst().sha256();
+        Path lost = remote.resolve("lfs/objects").resolve(shared.substring(0, 2)).resolve(shared.substring(2, 4))
+                .resolve(shared);
+        Files.delete(lost);
+
+        DestinationResult synced = store(runner(ParallelLfsUploadTest::withoutStdin))
+                .syncSnapshot(worldId, capture.manifest().backupId()).toCompletableFuture().get(60, TimeUnit.SECONDS);
+
+        assertEquals(SyncStatus.SYNCED, synced.syncStatus(), synced.message().orElse(""));
+        assertTrue(Files.exists(lost), "the backup is marked as synced, so the remote has its file again");
+    }
+
+    private static GitCommand withoutStdin(GitCommand command, int push) {
+        return command.arguments().contains("--stdin")
+                ? alias(command, "!echo 'Error: unknown flag: --stdin' >&2; exit 127")
+                : command;
+    }
+
+    /** Makes a backup with a parent, as versions up to 0.3.1 did, and returns its commit. */
+    private String backUpAfter(String parent, WorldGitSnapshotStore local) throws Exception {
+        Path repository = local.repositoryFor(worldId);
+        capture = capture(capture.worldDirectory());
+        assertEquals(DestinationStatus.SUCCESS, local.createBackup(capture, ProgressListener.NO_OP).status());
+        String commit = git(repository, GitCommand.Input.NONE, "cat-file", "commit", snapshotRef());
+        String child = git(repository, GitCommand.Input.utf8(commit.replaceFirst("\n", "\nparent " + parent + "\n")),
+                "hash-object", "-t", "commit", "-w", "--stdin").strip();
+        git(repository, GitCommand.Input.NONE, "update-ref", snapshotRef(), child);
+        return child;
     }
 
     /** Only a count shows that the remote took every object, so without a known one each backup goes alone. */
@@ -207,7 +255,7 @@ class ParallelLfsUploadTest {
         assertEquals("", git("for-each-ref"));
     }
 
-    /** Versions up to 0.3.1 wrote these. A host may refuse a branch whose older commits point at unknown objects. */
+    /** A host may refuse a branch whose older commits point at unknown objects. */
     @Test
     void aSnapshotWithAParentSendsTheObjectsOfItsParentToo() throws Exception {
         WorldGitSnapshotStore local = new WorldGitSnapshotStore(
@@ -217,12 +265,7 @@ class ParallelLfsUploadTest {
         Path repository = local.repositoryFor(worldId);
         String parent = git(repository, GitCommand.Input.NONE, "rev-parse", snapshotRef()).strip();
         Files.write(capture.worldDirectory().resolve("region/r.0.0.mca"), new byte[] {1, 2, 3});
-        capture = capture(capture.worldDirectory());
-        assertEquals(DestinationStatus.SUCCESS, local.createBackup(capture, ProgressListener.NO_OP).status());
-        String commit = git(repository, GitCommand.Input.NONE, "cat-file", "commit", snapshotRef());
-        String child = git(repository, GitCommand.Input.utf8(commit.replaceFirst("\n", "\nparent " + parent + "\n")),
-                "hash-object", "-t", "commit", "-w", "--stdin").strip();
-        git(repository, GitCommand.Input.NONE, "update-ref", snapshotRef(), child);
+        backUpAfter(parent, local);
 
         GitGroupSync together = store(new SystemGitCommandRunner())
                 .syncSnapshots(worldId, List.of(parentBackup, capture.manifest().backupId()))
