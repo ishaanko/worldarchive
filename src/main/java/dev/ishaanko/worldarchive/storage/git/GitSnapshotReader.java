@@ -182,19 +182,36 @@ final class GitSnapshotReader {
         return manifests;
     }
 
-    /** The LFS objects that any object in the repository points at, reachable or not. */
-    Set<String> referencedLfsObjects() throws IOException, InterruptedException, GitStorageException {
+    /**
+     * The LFS objects that any object in the repository points at, reachable or not. Compaction deletes all others, and
+     * Git exits 0 for objects it cannot read, so this fails unless all that the kept commits hold was listed and read.
+     */
+    Set<String> referencedLfsObjects(Collection<String> keptCommits)
+            throws IOException, InterruptedException, GitStorageException {
+        Set<String> unlisted = new HashSet<>();
+        repository.stream(GitCommand.Input.utf8(String.join("\n", keptCommits) + "\n"), output -> {
+            BufferedReader lines = new BufferedReader(new InputStreamReader(output, StandardCharsets.UTF_8));
+            for (String line = lines.readLine(); line != null; line = lines.readLine()) {
+                unlisted.add(line.split(" ", 2)[0]);
+            }
+        }, "rev-list", "--objects", "--stdin");
         List<String> smallBlobs = new ArrayList<>();
         repository.stream(GitCommand.Input.NONE, output -> {
             BufferedReader lines = new BufferedReader(new InputStreamReader(output, StandardCharsets.UTF_8));
             for (String line = lines.readLine(); line != null; line = lines.readLine()) {
                 String[] fields = line.split(" ");
-                if (fields.length == 3 && fields[1].equals("blob")
-                        && fields[2].length() < 5 && Integer.parseInt(fields[2]) < GitLfsPointer.MAXIMUM_BYTES) {
+                if (fields.length != 3) {
+                    throw unreadable(fields[0]);
+                }
+                unlisted.remove(fields[0]);
+                if (fields[1].equals("blob") && Long.parseLong(fields[2]) < GitLfsPointer.MAXIMUM_BYTES) {
                     smallBlobs.add(fields[0]);
                 }
             }
         }, "cat-file", "--batch-all-objects", "--batch-check");
+        if (!unlisted.isEmpty()) {
+            throw unreadable(unlisted.iterator().next());
+        }
         Set<String> referenced = new HashSet<>();
         if (smallBlobs.isEmpty()) {
             return referenced;
@@ -203,13 +220,19 @@ final class GitSnapshotReader {
             GitObjectStream objects = new GitObjectStream(output);
             for (String blob : smallBlobs) {
                 GitObjectStream.Header header = objects.next(blob);
-                if (!header.missing()) {
-                    pointerOrEmpty(objects.bytes(header, GitLfsPointer.MAXIMUM_BYTES))
-                            .ifPresent(pointer -> referenced.add(pointer.sha256()));
+                if (header.missing()) {
+                    throw unreadable(blob);
                 }
+                pointerOrEmpty(objects.bytes(header, GitLfsPointer.MAXIMUM_BYTES))
+                        .ifPresent(pointer -> referenced.add(pointer.sha256()));
             }
         }, "cat-file", "--batch");
         return referenced;
+    }
+
+    private static GitStorageException unreadable(String objectId) {
+        return new GitStorageException("Git cannot read its object " + objectId + ", which a backup of this world may"
+                + " need, so none of its large files were removed. Verify the world's backups to find a damaged one.");
     }
 
     private Contents read(GitSnapshot snapshot, Optional<Restore> restore)

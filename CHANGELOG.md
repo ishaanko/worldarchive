@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- The world list marks worlds that are near or over their storage limit without starting Git or
+  reading the backup list again for each world. With many worlds that have a limit, the marks
+  appear much sooner. A world near or over its limit is now also marked when Git cannot read its
+  backups.
+
 ## 0.6.0 (2026-12-21)
 
 ### Changed

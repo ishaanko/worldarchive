@@ -18,6 +18,7 @@ import dev.ishaanko.worldarchive.support.FileSystemSafety;
 import dev.ishaanko.worldarchive.support.Observers;
 import dev.ishaanko.worldarchive.support.PortablePath;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.channels.ClosedByInterruptException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -348,8 +349,10 @@ final class GitWorldRepository {
             String keeping = repository.git("for-each-ref", "--format=delete %(refname) %(objectname)",
                     "refs/heads/main", "refs/worldarchive/");
             repository.updateRefs(keeping.lines().filter(line -> !line.isBlank()).toList());
+            // Listed before gc rewrites the refs and packs, so nothing it loses can go unnoticed.
+            List<String> kept = repository.git("for-each-ref", "--format=%(objectname)").lines().toList();
             repository.git("gc", "--prune=now", "--quiet");
-            deleteUnreferencedLfsObjects(reader.referencedLfsObjects());
+            deleteUnreferencedLfsObjects(reader.referencedLfsObjects(kept));
             return null;
         });
     }
@@ -481,6 +484,8 @@ final class GitWorldRepository {
                     Files.deleteIfExists(object);
                 }
             }
+        } catch (UncheckedIOException exception) {
+            throw exception.getCause();
         }
     }
 

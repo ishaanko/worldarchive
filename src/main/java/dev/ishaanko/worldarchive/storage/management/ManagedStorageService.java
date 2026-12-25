@@ -3,6 +3,7 @@ package dev.ishaanko.worldarchive.storage.management;
 import dev.ishaanko.worldarchive.catalog.BackupCatalog;
 import dev.ishaanko.worldarchive.catalog.FileBackupDeletionRegistry;
 import dev.ishaanko.worldarchive.config.WorldArchiveConfig;
+import dev.ishaanko.worldarchive.config.WorldConfig;
 import dev.ishaanko.worldarchive.core.ConfirmationLedger;
 import dev.ishaanko.worldarchive.core.WorldOperationGate;
 import dev.ishaanko.worldarchive.model.WorldId;
@@ -12,6 +13,7 @@ import dev.ishaanko.worldarchive.support.AsyncTasks;
 import java.io.IOException;
 import java.time.Clock;
 import java.time.ZoneId;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executor;
@@ -70,14 +72,11 @@ public final class ManagedStorageService {
     }
 
     public CompletionStage<Boolean> claimReviewNotice(WorldId worldId) {
-        boolean budgetEnabled = overviewBuilder.world(worldId)
-                .filter(world -> world.storagePolicy().budgetEnabled())
-                .isPresent();
-        if (!budgetEnabled) {
-            return CompletableFuture.completedFuture(false);
-        }
-        return AsyncTasks.supplyChecked(executor, () ->
-                overviewBuilder.build(overviewBuilder.snapshot(worldId)).cleanupReviewRecommended());
+        Optional<WorldConfig> limited = overviewBuilder.world(worldId)
+                .filter(world -> world.storagePolicy().budgetEnabled());
+        return limited.isEmpty()
+                ? CompletableFuture.completedFuture(false)
+                : AsyncTasks.supplyChecked(executor, () -> overviewBuilder.reviewRecommended(limited.get()));
     }
 
     public CompletionStage<CleanupResult> applyCleanup(CleanupRequest request) {
