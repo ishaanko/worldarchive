@@ -35,8 +35,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * would skip it and the next backup would reuse it.
  */
 final class GitLfsObjects {
-    /** A flush mostly waits for the disk, so more of them at once than processors still helps. */
-    static final int FLUSHES = 16;
+    /** A flush mostly waits for the disk, and one write of the disk's journal can serve all that wait for it. */
+    private static final int FLUSHES = 128;
     private static final int BUFFER_BYTES = 64 * 1_024;
     private final Path objects;
     private final Path temporary;
@@ -185,9 +185,12 @@ final class GitLfsObjects {
         }
     }
 
-    void flushPlaced() throws IOException, InterruptedException {
-        flushFolders(placed);
+    /** @return the objects whose names are safe now, also those that a backup placed before it failed */
+    Set<Path> flushPlaced() throws IOException, InterruptedException {
+        Set<Path> flushed = Set.copyOf(placed);
+        flushFolders(flushed);
         placed.clear();
+        return flushed;
     }
 
     /** Runs a download and flushes what it added, also when it failed part way, because Git LFS does not. */
