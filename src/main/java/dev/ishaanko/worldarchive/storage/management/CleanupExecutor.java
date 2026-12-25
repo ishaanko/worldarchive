@@ -16,6 +16,7 @@ import dev.ishaanko.worldarchive.storage.git.GitStorageException;
 import dev.ishaanko.worldarchive.storage.git.WorldGitSnapshotStore;
 import dev.ishaanko.worldarchive.storage.zip.ZipArchiveSize;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.EnumSet;
@@ -236,7 +237,7 @@ final class CleanupExecutor {
     private void compact(WorldId worldId, List<String> warnings) {
         try {
             git.compactNow(worldId);
-        } catch (IOException | GitStorageException failure) {
+        } catch (IOException | UncheckedIOException | GitStorageException failure) {
             LOGGER.warn("Git could not free the space of old backups of world {}: {}", worldId, failure.toString());
             warnings.add("Git could not free all unused space yet ("
                     + SafeText.from(failure, "Git failed", 300) + "); the next cleanup or delete tries again.");
