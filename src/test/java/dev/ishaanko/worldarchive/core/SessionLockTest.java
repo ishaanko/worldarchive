@@ -31,6 +31,7 @@ final class SessionLockTest {
     Path temporaryDirectory;
     private Path world;
     private Process otherWindow;
+    private BufferedReader otherOutput;
 
     @BeforeEach
     void createWorld() throws IOException {
@@ -63,13 +64,21 @@ final class SessionLockTest {
     }
 
     @Test
+    void aWorldThatAnotherWindowIsAboutToLockWhenTheCopyStartsIsRefused() throws Exception {
+        writeLockFileInAnotherWindow();
+
+        assertOpenElsewhere(assertThrows(IOException.class, () -> capture(duringTheCopy(this::lockInAnotherWindow))));
+    }
+
+    @Test
     void aWorldThatThisGameOpensDuringTheCopyIsCapturedAndStaysLocked() throws Exception {
         capture(SourceCaptureObserver.NONE).close();
         assertFalse(Files.exists(world.resolve("session.lock")));
         AtomicReference<FileChannel> ours = new AtomicReference<>();
 
         capture(duringTheCopy(() -> {
-            ours.set(WorldOpener.open(world));
+            ours.set(WorldOpener.write(world));
+            ours.get().lock();
             return "opened";
         })).close();
 
@@ -102,6 +111,11 @@ final class SessionLockTest {
     }
 
     private String openInAnotherWindow() throws IOException {
+        writeLockFileInAnotherWindow();
+        return lockInAnotherWindow();
+    }
+
+    private void writeLockFileInAnotherWindow() throws IOException {
         otherWindow = new ProcessBuilder(
                 Path.of(System.getProperty("java.home"), "bin", "java").toString(),
                 "-cp",
@@ -110,7 +124,14 @@ final class SessionLockTest {
                 world.toString())
                 .redirectError(ProcessBuilder.Redirect.INHERIT)
                 .start();
-        return new BufferedReader(new InputStreamReader(otherWindow.getInputStream(), StandardCharsets.UTF_8)).readLine();
+        otherOutput = new BufferedReader(new InputStreamReader(otherWindow.getInputStream(), StandardCharsets.UTF_8));
+        assertEquals("written", otherOutput.readLine());
+    }
+
+    private String lockInAnotherWindow() throws IOException {
+        otherWindow.getOutputStream().write('\n');
+        otherWindow.getOutputStream().flush();
+        return otherOutput.readLine();
     }
 
     @FunctionalInterface

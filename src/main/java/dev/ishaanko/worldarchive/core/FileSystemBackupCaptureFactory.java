@@ -194,8 +194,11 @@ public final class FileSystemBackupCaptureFactory {
             before.requireUnchanged(WorldTree.scan(world));
             FileTime newestWindow = recentSince(before.newestModified());
             ParallelWork.forEach(before.files(), WORKERS, file -> verify(file, newestWindow));
-            if (kind == CaptureKind.CLOSED_WORLD && !sessionLock.state().equals(lockBefore)) {
-                throw WorldTree.changed("a game opened the world");
+            if (kind == CaptureKind.CLOSED_WORLD) {
+                if (!sessionLock.state().equals(lockBefore)) {
+                    throw WorldTree.changed("a game opened the world");
+                }
+                sessionLock.requireNotHeldByAnotherProcess();
             }
             return WorldInventory.create(before.files().stream()
                     .map(file -> copies.get(file.portablePath()).entry(file.portablePath()))

@@ -15,8 +15,9 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * Minecraft's lock on an open world. The game writes {@code session.lock} and then locks it before it touches any other
- * file, so a file that is free now and has the same state later proves that no game opened the world in between.
+ * Minecraft's lock on an open world. The game writes {@code session.lock}, then locks it, then touches the other files.
+ * A new state shows that a game opened the world. A game that is between the write and the lock looks closed with the
+ * state it will keep, so a copy asks for the lock again when it is done.
  */
 final class SessionLock {
     private static final int TRIES = 5;

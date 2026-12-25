@@ -6,31 +6,25 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 
-/** Opens a world the way Minecraft does. As a child JVM it says whether that worked, then holds the world open. */
+/** Opens a world the way Minecraft does: it writes the lock file first, and locks it afterwards. */
 public final class WorldOpener {
     private WorldOpener() {
     }
 
-    /** Argument: the world folder. */
+    /** A child JVM that says "written", locks after a line of input, says how that went, and holds the world open. */
     public static void main(String[] arguments) throws Exception {
-        FileChannel lock = open(Path.of(arguments[0]));
-        System.out.println(lock == null ? "refused" : "opened");
-        System.out.flush();
-        if (lock != null) {
-            Thread.sleep(Long.MAX_VALUE);
-        }
+        FileChannel channel = write(Path.of(arguments[0]));
+        System.out.println("written");
+        System.in.read();
+        System.out.println(channel.tryLock() == null ? "refused" : "opened");
+        Thread.sleep(Long.MAX_VALUE);
     }
 
-    /** @return the channel that holds the lock, or null when another process has the world open */
-    static FileChannel open(Path world) throws IOException {
+    static FileChannel write(Path world) throws IOException {
         FileChannel channel = FileChannel.open(
                 world.resolve("session.lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
         channel.write(StandardCharsets.UTF_8.encode("\u2603"));
         channel.force(true);
-        if (channel.tryLock() == null) {
-            channel.close();
-            return null;
-        }
         return channel;
     }
 }
