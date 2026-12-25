@@ -72,11 +72,31 @@ final class GitSnapshotReader {
             }
             return contents;
         }
-        ParallelWork.<GitLfsPointer, GitStorageException>forEach(contents.lfsFiles().values(), ParallelWork.CPU_WORKERS,
-                pointer -> lfs.copyTo(pointer, OutputStream.nullOutputStream()));
-        ParallelWork.<GitRegionFile, GitStorageException>forEach(contents.regions(), ParallelWork.CPU_WORKERS,
-                region -> rebuild(region, file -> { }));
+        prove(contents.lfsFiles().values(), contents.regions());
         return contents;
+    }
+
+    /**
+     * Checks a snapshot as {@link LfsCheck#CONTENT} does, except for the bytes it shares with {@code proven}. Only for
+     * one that passed under the same lock with no failure since: a failure may have set a shared object aside.
+     */
+    Contents verifyAfter(Contents proven, GitSnapshot snapshot)
+            throws IOException, InterruptedException, GitStorageException {
+        Contents contents = read(snapshot, Optional.empty());
+        Set<GitLfsPointer> files = new HashSet<>(contents.lfsFiles().values());
+        files.removeAll(new HashSet<>(proven.lfsFiles().values()));
+        Set<GitRegionFile> regions = new HashSet<>(contents.regions());
+        regions.removeAll(new HashSet<>(proven.regions()));
+        prove(files, regions);
+        return contents;
+    }
+
+    private void prove(Collection<GitLfsPointer> files, Collection<GitRegionFile> regions)
+            throws IOException, InterruptedException, GitStorageException {
+        ParallelWork.<GitLfsPointer, GitStorageException>forEach(files, ParallelWork.CPU_WORKERS,
+                pointer -> lfs.copyTo(pointer, OutputStream.nullOutputStream()));
+        ParallelWork.<GitRegionFile, GitStorageException>forEach(regions, ParallelWork.CPU_WORKERS,
+                region -> rebuild(region, file -> { }));
     }
 
     /** Requires every file to equal the captured one. The writer has already proven the LFS objects it made. */

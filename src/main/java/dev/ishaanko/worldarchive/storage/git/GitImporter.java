@@ -4,7 +4,11 @@ import dev.ishaanko.worldarchive.config.RemoteUrlPolicy;
 import dev.ishaanko.worldarchive.model.BackupId;
 import dev.ishaanko.worldarchive.model.BackupManifest;
 import dev.ishaanko.worldarchive.model.SafeText;
+import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.temporal.ChronoUnit;
@@ -15,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -146,11 +151,10 @@ final class GitImporter {
     private static void fetchLfsObjects(GitRepository repository, List<GitImportCandidate> incoming, String source)
             throws InterruptedException {
         for (List<GitImportCandidate> batch : batches(incoming)) {
-            List<String> arguments = new ArrayList<>(List.of(
-                    "-c", "remote.worldarchive-import.url=" + source, "lfs", "fetch", "worldarchive-import"));
-            batch.forEach(candidate -> arguments.add(candidate.commitId()));
             try {
-                repository.network(arguments.toArray(String[]::new));
+                // A player's own path filters do not know the names in this tree and would skip all of it.
+                repository.network("-c", "remote.worldarchive-import.url=" + source, "lfs", "fetch",
+                        "--include=", "--exclude=", "worldarchive-import", pointerTree(repository, batch));
             } catch (GitStorageException | IOException exception) {
                 LOGGER.warn("Some Git LFS objects of an import could not be downloaded: {}",
                         SafeText.from(exception, "", 512));
@@ -158,24 +162,53 @@ final class GitImporter {
         }
     }
 
+    /**
+     * Git LFS reads every pointer of each commit it is given, also those that the commits share. This tree names each
+     * pointer once. No ref holds it, so the next compaction removes it.
+     */
+    private static String pointerTree(GitRepository repository, List<GitImportCandidate> batch)
+            throws IOException, InterruptedException, GitStorageException {
+        String commits = batch.stream().map(candidate -> candidate.commitId() + "\n").collect(Collectors.joining());
+        ByteArrayOutputStream objects = new ByteArrayOutputStream();
+        repository.stream(GitCommand.Input.utf8(commits), output -> output.transferTo(objects),
+                "rev-list", "--no-walk", "--objects", "--no-object-names", "--stdin");
+        StringBuilder tree = new StringBuilder();
+        repository.stream(GitCommand.Input.of(objects.toByteArray()), output -> {
+            BufferedReader lines = new BufferedReader(new InputStreamReader(output, StandardCharsets.UTF_8));
+            for (String line = lines.readLine(); line != null; line = lines.readLine()) {
+                String[] fields = line.split(" ");
+                if (fields[1].equals("blob") && Long.parseLong(fields[2]) < GitLfsPointer.MAXIMUM_BYTES) {
+                    tree.append("100644 blob ").append(fields[0]).append('\t').append(fields[0]).append('\n');
+                }
+            }
+        }, "cat-file", "--batch-check");
+        return GitRepository.objectId(repository.git(GitCommand.Input.utf8(tree.toString()), "mktree"));
+    }
+
     private static List<String> checked(
             GitWorldRepository world,
             List<GitImportCandidate> incoming,
             Map<BackupId, GitImportInstallStatus> statuses) throws InterruptedException {
         List<String> instructions = new ArrayList<>();
+        // Consecutive backups share almost all of their bytes, so each is checked only for what the last one lacks.
+        Optional<GitSnapshotReader.Contents> proven = Optional.empty();
         for (GitImportCandidate candidate : incoming) {
             BackupManifest manifest = candidate.manifest();
             GitSnapshot snapshot = new GitSnapshot(world.worldId(), manifest.backupId(),
                     GitSnapshot.refName(world.worldId(), manifest.backupId()), candidate.commitId(),
                     manifest.createdAt().truncatedTo(ChronoUnit.SECONDS));
             try {
-                GitSnapshotReader.Contents contents = world.reader().verify(snapshot, GitSnapshotReader.LfsCheck.CONTENT);
+                GitSnapshotReader.Contents contents = proven.isPresent()
+                        ? world.reader().verifyAfter(proven.get(), snapshot)
+                        : world.reader().verify(snapshot, GitSnapshotReader.LfsCheck.CONTENT);
                 if (!contents.manifest().manifest().equals(manifest)) {
                     throw new GitStorageException("The imported snapshot changed after the preview");
                 }
                 instructions.add("create " + snapshot.refName() + " " + snapshot.commitId());
                 statuses.put(manifest.backupId(), GitImportInstallStatus.ADDED);
+                proven = Optional.of(contents);
             } catch (IOException | GitStorageException exception) {
+                proven = Optional.empty();
                 LOGGER.warn("Imported backup {} failed its check: {}", manifest.backupId(),
                         SafeText.from(exception, "", 512));
                 statuses.put(manifest.backupId(), GitImportInstallStatus.FAILED);
