@@ -102,8 +102,11 @@
 - The Storage screen counted the Git backups of a world as 0 bytes when the folder that holds them
   could not be opened. It now shows an error instead.
 - Converting old Git backups could report a failure after the backups were converted, when the
-  freed space could not be measured. The converted backups then still showed as synced, although
-  the remote held their old form.
+  old files could not be removed or the freed space could not be measured. The converted backups
+  then still showed as synced, although the remote held their old form. The same could happen to
+  one backup when you cancelled just after it was converted.
+- The result of a conversion could say "Freed 0 B" when the freed space was not known. It now
+  leaves that line out.
 - The message about a world exit backup showed only the first two lines of its text, so it could end
   in the middle of a sentence. It now grows with its text and stays longer when there is more to
   read. The progress bar no longer covers the text.
