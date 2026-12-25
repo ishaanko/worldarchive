@@ -55,6 +55,9 @@ final class GitRemote {
     private static final int LFS_PUSHES = 4;
     /** The Git LFS default for one push, shared by the pushes that run at once. */
     private static final int LFS_TRANSFERS = 8;
+    // A share of a slow line can need more than the default 30 seconds to drain the send buffer, and Git LFS then sends
+    // the object again. A much higher limit would hold the upload longer when a server stops answering.
+    private static final int LFS_ACTIVITY_SECONDS = 60;
     private static final Pattern LFS_COUNT = Pattern.compile("\\((\\d{1,9})/(\\d{1,9})\\)");
     /** A group holds the repository lock for all its new objects, so it stops growing before that takes long. */
     private static final long GROUP_BYTES = 64L * 1_024 * 1_024;
@@ -430,9 +433,10 @@ final class GitRemote {
         for (int start = 0; start < ids.size(); start += size) {
             shares.add(ids.subList(start, Math.min(start + size, ids.size())));
         }
-        // A single push keeps the player's own setting.
-        List<String> command = new ArrayList<>(pushes == 1
-                ? List.of() : List.of("-c", "lfs.concurrenttransfers=" + LFS_TRANSFERS / pushes));
+        // A single push keeps the player's own settings.
+        List<String> command = new ArrayList<>(pushes == 1 ? List.of()
+                : List.of("-c", "lfs.concurrenttransfers=" + LFS_TRANSFERS / pushes,
+                        "-c", "lfs.activitytimeout=" + LFS_ACTIVITY_SECONDS));
         command.addAll(List.of("lfs", "push", "--object-id", remoteName(), "--stdin"));
         AtomicBoolean complete = new AtomicBoolean(true);
         ParallelWork.<List<String>, GitStorageException>forEach(shares, pushes, share -> {

@@ -127,6 +127,27 @@ class ParallelLfsUploadTest {
         assertSyncCompletes();
     }
 
+    /** The repository's limit of 1 second stands for the default of 30, which a share of a slow line can exceed. */
+    @Test
+    void aTransferThatIsQuietForAWhileIsNotSentAgain() throws Exception {
+        WorldGitSnapshotStore local = new WorldGitSnapshotStore(
+                settings(), Map.of(), new SystemGitCommandRunner(), executor);
+        assertEquals(DestinationStatus.SUCCESS, local.createBackup(capture, ProgressListener.NO_OP).status());
+        Path repository = local.repositoryFor(worldId);
+        try (LfsTestServer server = new LfsTestServer()) {
+            git(repository, GitCommand.Input.NONE, "config", "lfs.url", server.url());
+            assertSyncReaches(server);
+            server.uploads.clear();
+            server.stored.stream().limit(4).toList().forEach(server.stored::remove);
+            git(repository, GitCommand.Input.NONE, "config", "lfs.activitytimeout", "1");
+            server.answerAfter(Duration.ofSeconds(3));
+
+            assertSyncReaches(server);
+
+            assertEquals(4, server.uploads.size(), "each object is sent once");
+        }
+    }
+
     /** An older Git LFS takes object IDs only as arguments. */
     @Test
     void anOlderGitLfsUploadsWithOnePush() throws Exception {
@@ -194,6 +215,13 @@ class ParallelLfsUploadTest {
                 .syncSnapshot(worldId, capture.manifest().backupId()).toCompletableFuture().get(60, TimeUnit.SECONDS);
         assertEquals(SyncStatus.SYNCED, synced.syncStatus());
         assertEquals(FILES, storedObjects());
+    }
+
+    private void assertSyncReaches(LfsTestServer server) throws Exception {
+        DestinationResult synced = store(new SystemGitCommandRunner())
+                .syncSnapshot(worldId, capture.manifest().backupId()).toCompletableFuture().get(60, TimeUnit.SECONDS);
+        assertEquals(SyncStatus.SYNCED, synced.syncStatus(), synced.message().orElse(""));
+        assertEquals(FILES, server.stored.size());
     }
 
     private interface Step {
