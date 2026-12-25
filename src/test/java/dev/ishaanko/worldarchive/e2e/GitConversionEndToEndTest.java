@@ -127,9 +127,11 @@ class GitConversionEndToEndTest {
     /** Cancel arrives when the conversion reaches the second backup, before that backup changes. */
     @Test
     void aCancelLeavesEveryBackupRestorableAndConvertingAgainFinishes() throws Exception {
-        engine = start(Engine.onlyDestination(DestinationType.GIT));
+        Path remote = bareRepository(root.resolve("remote.git"));
         TestWorld world = regionWorld("Cancelled");
+        engine = start(remoteConfig(world, remote, RemoteUpload.ONLY_WITH_SYNC));
         List<BackupId> backups = oldBackups(world, 2);
+        await(engine.recovery.syncBackups(world.id(), backups, ProgressListener.NO_OP));
         CountDownLatch started = new CountDownLatch(1);
         List<CompletableFuture<GitConversion>> running = new ArrayList<>(1);
         ProgressListener cancelAtSecond = update -> {
@@ -146,6 +148,8 @@ class GitConversionEndToEndTest {
         assertThrows(CancellationException.class, () -> await(running.getFirst()));
         assertEquals(2, storageFormat(world, backups.get(0)));
         assertEquals(1, storageFormat(world, backups.get(1)));
+        assertEquals(SyncStatus.NOT_SYNCED, listed(backups.get(0)).syncStatus(), "the remote holds the old form");
+        assertEquals(SyncStatus.SYNCED, listed(backups.get(1)).syncStatus());
         for (BackupId backupId : backups) {
             assertRestoresChunks(captured.get(backupId), restore(backupId));
         }

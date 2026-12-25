@@ -30,6 +30,7 @@ final class GitSnapshotConverter {
     private final GitWorldRepository world;
     private final GitRepository repository;
     private final GitSnapshotReader reader;
+    private final List<GitSnapshot> converted = new ArrayList<>();
 
     GitSnapshotConverter(GitWorldRepository world) {
         this.world = world;
@@ -43,7 +44,6 @@ final class GitSnapshotConverter {
                 .sorted(Comparator.comparing(GitSnapshot::committedAt).thenComparing(snapshot -> snapshot.refName()))
                 .toList();
         OperationId operationId = OperationId.create();
-        List<GitSnapshot> converted = new ArrayList<>();
         List<GitConversion.Failure> failures = new ArrayList<>();
         int unchanged = 0;
         boolean cancelled = false;
@@ -61,7 +61,6 @@ final class GitSnapshotConverter {
                         ? Optional.empty()
                         : convert(snapshot, wholeRegions.get(), previous);
                 if (regions.isPresent()) {
-                    converted.add(snapshot);
                     previous = byPath(regions.get());
                 } else {
                     unchanged++;
@@ -69,12 +68,12 @@ final class GitSnapshotConverter {
                         previous = reader.reusableRegions(snapshot);
                     }
                 }
-            } catch (IOException | InterruptedException | GitStorageException failure) {
-                cancelled = failure instanceof InterruptedException || failure instanceof ClosedByInterruptException
-                        || Thread.currentThread().isInterrupted();
-                if (hasMoved(snapshot)) {
-                    converted.add(snapshot);
-                } else if (!cancelled) {
+            } catch (InterruptedException | ClosedByInterruptException stopped) {
+                cancelled = true;
+            } catch (IOException | GitStorageException failure) {
+                if (Thread.currentThread().isInterrupted()) {
+                    cancelled = true;
+                } else {
                     String reason = SafeText.from(failure, "It could not be read", 512);
                     LOGGER.warn("Git could not convert backup {}: {}", snapshot.backupId(), reason);
                     failures.add(new GitConversion.Failure(snapshot.backupId(), snapshot.committedAt(), reason));
@@ -88,18 +87,6 @@ final class GitSnapshotConverter {
         }
         return new GitConversion(converted.stream().map(GitSnapshot::backupId).toList(), unchanged, failures,
                 bytesFreedSince(before), cancelled);
-    }
-
-    /** What stops or fails a conversion after its ref moved does not undo it, and the remote still holds the old form. */
-    private boolean hasMoved(GitSnapshot snapshot) {
-        try {
-            return GitRepository.uninterruptibly(() -> repository.resolve(snapshot.refName()))
-                    .filter(commit -> !commit.equals(snapshot.commitId())).isPresent();
-        } catch (IOException | GitStorageException unreadable) {
-            LOGGER.warn("Git could not tell whether backup {} was converted: {}",
-                    snapshot.backupId(), SafeText.from(unreadable, "", 512));
-            return false;
-        }
     }
 
     int oldFormatCount() throws IOException, InterruptedException, GitStorageException {
@@ -159,13 +146,36 @@ final class GitSnapshotConverter {
                 throw new GitStorageException("The converted backup does not hold the same files as the old one,"
                         + " so the old one was kept");
             }
-            repository.updateRefs(snapshot.refName(), fresh.commitId(),
-                    "update " + snapshot.refName() + " " + fresh.commitId() + " " + snapshot.commitId(),
-                    "delete " + privateRef + " " + fresh.commitId());
+            move(snapshot, fresh.commitId(), privateRef);
             return Optional.of(contents.regions());
-        } finally {
-            repository.deleteRef(privateRef);
+        } catch (IOException | InterruptedException | GitStorageException failure) {
+            try {
+                repository.deleteRef(privateRef);
+            } catch (IOException | GitStorageException leftForCompaction) {
+                failure.addSuppressed(leftForCompaction);
+            }
+            throw failure;
         }
+    }
+
+    // Counted at once: whatever stops the work after the move, the remote still holds the old form.
+    private void move(GitSnapshot snapshot, String commit, String privateRef)
+            throws IOException, InterruptedException, GitStorageException {
+        try {
+            repository.updateRefs(snapshot.refName(), commit,
+                    "update " + snapshot.refName() + " " + commit + " " + snapshot.commitId(),
+                    "delete " + privateRef + " " + commit);
+        } catch (IOException | InterruptedException | GitStorageException failure) {
+            // Closing the game interrupts twice, and the second one can stop the look at the ref inside updateRefs.
+            if (!GitRepository.uninterruptibly(() -> repository.resolve(snapshot.refName()))
+                    .equals(Optional.of(commit))) {
+                throw failure;
+            }
+            if (failure instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        converted.add(snapshot);
     }
 
     private Optional<Map<String, GitLfsPointer>> wholeFileRegions(GitSnapshot snapshot)
