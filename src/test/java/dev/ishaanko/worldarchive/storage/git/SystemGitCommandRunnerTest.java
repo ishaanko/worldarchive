@@ -128,7 +128,10 @@ class SystemGitCommandRunnerTest {
             assertTrue(runner.run(command).successful());
             assertTrue(Duration.ofNanos(System.nanoTime() - started).compareTo(Duration.ofSeconds(10)) < 0);
         } finally {
-            ProcessHandle.of(Long.parseLong(Files.readString(childPid))).ifPresent(ProcessHandle::destroyForcibly);
+            long orphan = Long.parseLong(Files.readString(childPid));
+            ProcessHandle.of(orphan).ifPresent(ProcessHandle::destroyForcibly);
+            // Windows cannot delete the temporary folder while the process still runs in it.
+            assertEventuallyDead(orphan);
         }
     }
 
