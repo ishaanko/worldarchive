@@ -18,6 +18,7 @@ import dev.ishaanko.worldarchive.storage.git.WorldGitSnapshotStore;
 import dev.ishaanko.worldarchive.storage.zip.ZipArchiveSize;
 import dev.ishaanko.worldarchive.support.AsyncTasks;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.EnumSet;
@@ -159,7 +160,7 @@ final class CleanupExecutor {
                 case REMOTE_AND_LOCAL_GIT -> problemOf(() -> completeRemoteCopy(manifest),
                         "The copy on the Git remote could not be confirmed as complete, so nothing of this backup was"
                                 + " deleted");
-                case REMOTE_ONLY -> problemOf(() -> proveByDownload(manifest),
+                case REMOTE_ONLY -> problemOf(() -> downloadAndCompleteRemoteCopy(manifest),
                         "The copy on the Git remote could not be downloaded and verified, so nothing of this backup was"
                                 + " deleted");
             };
@@ -193,8 +194,8 @@ final class CleanupExecutor {
         }
     }
 
-    // A remote can keep a branch and lose its Git LFS objects, which nothing but an upload asks for. The local copy is
-    // read in full first, so that a damaged object is never what repairs the remote.
+    // A remote can keep a branch and lose its Git LFS objects, which only an upload asks for. The local copy is read in
+    // full first, so that a damaged object is never what repairs the remote.
     private void completeRemoteCopy(BackupManifest manifest) throws Exception {
         AsyncTasks.await(git.verifyRestorableSnapshot(manifest.worldId(), manifest.backupId(), manifest));
         DestinationResult uploaded = AsyncTasks.await(git.syncSnapshot(manifest.worldId(), manifest.backupId()));
@@ -203,9 +204,9 @@ final class CleanupExecutor {
         }
     }
 
-    // Without a local snapshot, only a download shows what the remote still holds. What it brought goes again.
-    private void proveByDownload(BackupManifest manifest) throws Exception {
-        AsyncTasks.await(git.verifyRestorableSnapshot(manifest.worldId(), manifest.backupId(), manifest));
+    // Git LFS downloads only the objects that no other local backup has. The upload covers those, so both are needed.
+    private void downloadAndCompleteRemoteCopy(BackupManifest manifest) throws Exception {
+        completeRemoteCopy(manifest);
         AsyncTasks.await(git.deleteLocalSnapshot(manifest.worldId(), manifest.backupId()));
     }
 
@@ -226,7 +227,9 @@ final class CleanupExecutor {
         List<CleanupItem> relying = selected.stream()
                 .filter(item -> keepsRemoteCopy(snapshot, item.backupId()))
                 .toList();
-        if (relying.isEmpty()) {
+        // Without a local repository there is no commit to compare; the download that follows creates one.
+        boolean onlyDownloads = git.remoteConfigured(worldId) && !Files.isDirectory(git.repositoryFor(worldId));
+        if (relying.isEmpty() || onlyDownloads) {
             return selected;
         }
         Map<BackupId, String> commits;

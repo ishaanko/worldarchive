@@ -19,7 +19,6 @@ import dev.ishaanko.worldarchive.model.BackupTrigger;
 import dev.ishaanko.worldarchive.model.DestinationType;
 import dev.ishaanko.worldarchive.model.ProgressListener;
 import dev.ishaanko.worldarchive.model.VerificationStatus;
-import dev.ishaanko.worldarchive.storage.git.GitSnapshot;
 import dev.ishaanko.worldarchive.storage.management.CleanupItem;
 import dev.ishaanko.worldarchive.storage.management.CleanupPlan;
 import dev.ishaanko.worldarchive.storage.management.CleanupRequest;
@@ -394,22 +393,45 @@ class CleanupEndToEndTest {
         BackupId newest = verifiedBackup(world);
         GitCli.git(remote, "update-ref", "-d", GitCli.remoteBranch(remote, withoutBranch));
         Files.delete(GitCli.lfsObject(remote, files.get(2).get("level.dat")));
+        // Every backup shares this one, so the newest backup's local copy must not hide that the remote lost it.
+        Files.delete(GitCli.lfsObject(remote, files.get(0).get("region/r.0.0.mca")));
         List<BackupRecord> before = List.of(
                 engine.catalog.find(withoutBranch).orElseThrow(), engine.catalog.find(withoutObjects).orElseThrow());
 
-        CleanupResult result = cleanUp(world, Set.copyOf(zipOnly));
+        CleanupResult result = cleanUp(world, Set.of(complete, withoutBranch, withoutObjects, newest));
 
         assertEquals(Set.of(withoutBranch, withoutObjects), result.failures().keySet(), result.failures().toString());
         assertEquals(before, List.of(
                 engine.catalog.find(withoutBranch).orElseThrow(), engine.catalog.find(withoutObjects).orElseThrow()));
         assertEquals(3, zipArchives(world));
-        assertEquals(List.of(newest), await(engine.git.listSnapshots(Optional.of(world.id()))).stream()
-                .map(GitSnapshot::backupId).toList(), "what was downloaded for the check does not stay");
+        assertEquals(List.of(), await(engine.git.listSnapshots(Optional.of(world.id()))),
+                "what was downloaded for the check does not stay");
         for (int day = 0; day < 3; day++) {
             assertSameFiles(files.get(day), restored(zipOnly.get(day), "Evicted " + day));
         }
         assertEquals(List.of(DestinationType.GIT), engine.catalog.find(complete).orElseThrow()
                 .result().destinations().stream().map(destination -> destination.destination()).toList());
+    }
+
+    @Test
+    void theRemoteCopyIsCheckedEvenWhenTheLocalGitFolderWasRemoved() throws Exception {
+        Path remote = GitCli.bareRepository(root.resolve("remote.git"));
+        TestWorld world = TestWorld.create(root.resolve("saves"), "Folderless");
+        engine = start(Engine.defaultConfig(
+                Engine.world(world.id(), world.path(), Optional.of(remote.toString()), TIGHT)));
+        Map<String, byte[]> files = world.files();
+        BackupId zipOnly = verifiedBackup(world);
+        engine.clock.advance(Duration.ofDays(1));
+        world.write("level.dat", bytes(4_096, 101));
+        verifiedBackup(world);
+        FileSystemSafety.deleteContents(engine.git.repositoryFor(world.id()));
+        Files.delete(engine.git.repositoryFor(world.id()));
+
+        CleanupResult result = cleanUp(world, Set.of(zipOnly));
+
+        assertTrue(result.failures().isEmpty(), result.failures().toString());
+        assertEquals(1, zipArchives(world));
+        assertSameFiles(files, restored(zipOnly, "Folderless first"));
     }
 
     @Test
