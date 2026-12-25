@@ -18,6 +18,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
@@ -68,12 +69,12 @@ final class GitSnapshotConverter {
                         previous = reader.reusableRegions(snapshot);
                     }
                 }
-            } catch (InterruptedException | ClosedByInterruptException stopped) {
-                cancelled = true;
-            } catch (IOException | GitStorageException failure) {
-                if (Thread.currentThread().isInterrupted()) {
-                    cancelled = true;
-                } else {
+            } catch (IOException | InterruptedException | GitStorageException failure) {
+                cancelled = failure instanceof InterruptedException || failure instanceof ClosedByInterruptException
+                        || Thread.currentThread().isInterrupted();
+                if (hasMoved(snapshot)) {
+                    converted.add(snapshot);
+                } else if (!cancelled) {
                     String reason = SafeText.from(failure, "It could not be read", 512);
                     LOGGER.warn("Git could not convert backup {}: {}", snapshot.backupId(), reason);
                     failures.add(new GitConversion.Failure(snapshot.backupId(), snapshot.committedAt(), reason));
@@ -87,6 +88,18 @@ final class GitSnapshotConverter {
         }
         return new GitConversion(converted.stream().map(GitSnapshot::backupId).toList(), unchanged, failures,
                 bytesFreedSince(before), cancelled);
+    }
+
+    /** What stops or fails a conversion after its ref moved does not undo it, and the remote still holds the old form. */
+    private boolean hasMoved(GitSnapshot snapshot) {
+        try {
+            return GitRepository.uninterruptibly(() -> repository.resolve(snapshot.refName()))
+                    .filter(commit -> !commit.equals(snapshot.commitId())).isPresent();
+        } catch (IOException | GitStorageException unreadable) {
+            LOGGER.warn("Git could not tell whether backup {} was converted: {}",
+                    snapshot.backupId(), SafeText.from(unreadable, "", 512));
+            return false;
+        }
     }
 
     int oldFormatCount() throws IOException, InterruptedException, GitStorageException {
@@ -224,13 +237,14 @@ final class GitSnapshotConverter {
     }
 
     // The snapshots have moved by now, so failing here would hide from the backup list which ones.
-    private long bytesFreedSince(long before) {
+    private OptionalLong bytesFreedSince(long before) {
         try {
-            return Math.max(0, before - FileSystemSafety.treeBytes(repository.directory()));
+            long freed = before - FileSystemSafety.treeBytes(repository.directory());
+            return freed > 0 ? OptionalLong.of(freed) : OptionalLong.empty();
         } catch (IOException failure) {
             LOGGER.warn("The space that converting backups of world {} freed could not be measured: {}",
                     world.worldId(), SafeText.from(failure, "the Git folder cannot be read", 512));
-            return 0;
+            return OptionalLong.empty();
         }
     }
 }

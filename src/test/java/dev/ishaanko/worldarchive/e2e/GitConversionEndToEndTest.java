@@ -53,6 +53,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
@@ -67,6 +68,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Converting Git backups from the old format, one LFS object per region file, to region buckets:
@@ -117,7 +120,7 @@ class GitConversionEndToEndTest {
         Set<String> left = lfsObjects(world);
         assertTrue(wholeFiles.stream().noneMatch(left::contains), "the old whole region files are gone");
         assertTrue(repositoryBytes(world) < before);
-        assertEquals(before - repositoryBytes(world), conversion.bytesFreed());
+        assertEquals(OptionalLong.of(before - repositoryBytes(world)), conversion.bytesFreed());
         assertEquals(0, await(engine.git.oldFormatSnapshotCount(world.id())));
     }
 
@@ -289,9 +292,13 @@ class GitConversionEndToEndTest {
         assertEquals(oldOnRemote.get(synced), remoteBranches(remote).get(taken), "the other backup's branch was kept");
     }
 
-    /** The folder turns unreadable after the conversion measured the repository for the first time. */
-    @Test
-    void aFinishedConversionIsNotReportedAsFailedWhenTheFreedSpaceCannotBeMeasured() throws Exception {
+    /**
+     * The folder turns unreadable after the conversion measured the repository for the first time. The first stops only
+     * the second measurement, the other also the compaction.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"unreadable", "refs/unreadable"})
+    void aFinishedConversionIsNotReportedAsFailedWhenTheSpaceCannotBeFreedOrMeasured(String folder) throws Exception {
         Assumptions.assumeTrue(FileSystems.getDefault().supportedFileAttributeViews().contains("posix"));
         Path remote = bareRepository(root.resolve("remote.git"));
         TestWorld world = regionWorld("Unmeasured");
@@ -302,7 +309,7 @@ class GitConversionEndToEndTest {
         await(engine.recovery.syncBackups(world.id(), uploaded, ProgressListener.NO_OP));
         uploaded.forEach(backupId -> assertEquals(SyncStatus.SYNCED, listed(backupId).syncStatus()));
         flipMiddleByte(lfsObject(engine.git.repositoryFor(world.id()), captured.get(damaged).get(CHANGING)));
-        Path unreadable = Files.createDirectory(engine.git.repositoryFor(world.id()).resolve("unreadable"));
+        Path unreadable = Files.createDirectory(engine.git.repositoryFor(world.id()).resolve(folder));
 
         GitConversion conversion;
         try {
@@ -315,7 +322,7 @@ class GitConversionEndToEndTest {
 
         assertEquals(uploaded, conversion.converted());
         assertEquals(List.of(damaged), conversion.failures().stream().map(GitConversion.Failure::backupId).toList());
-        assertEquals(0, conversion.bytesFreed());
+        assertEquals(OptionalLong.empty(), conversion.bytesFreed());
         uploaded.forEach(backupId -> assertEquals(SyncStatus.NOT_SYNCED, listed(backupId).syncStatus()));
         for (BackupId backupId : uploaded) {
             assertRestoresChunks(captured.get(backupId), restore(backupId));

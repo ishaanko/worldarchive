@@ -35,6 +35,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
@@ -203,6 +204,50 @@ class GitRegionSnapshotsTest {
         Path staging = restore(older);
         assertEquals(older.inventory(), TestCaptures.inventoryOf(staging));
         assertArrayEquals(Files.readAllBytes(world.resolve(REGION)), Files.readAllBytes(staging.resolve(REGION)));
+    }
+
+    /** Without this the list would keep showing the backup as synced, although the remote holds its old form. */
+    @Test
+    void aCancelRightAfterABackupWasConvertedStillReportsItAsConverted() throws Exception {
+        Path world = world("Converted");
+        WorldId worldId = WorldId.create();
+        backup(world, worldId, START);
+        BackupCapture first = capture(world, worldId, START.minusSeconds(120));
+        BackupCapture second = capture(world, worldId, START.minusSeconds(60));
+        writeVersionOneSnapshot(first);
+        writeVersionOneSnapshot(second);
+        SystemGitCommandRunner system = new SystemGitCommandRunner();
+        AtomicBoolean moved = new AtomicBoolean();
+        AtomicBoolean interrupted = new AtomicBoolean();
+        WorldGitSnapshotStore cancelled = new WorldGitSnapshotStore(settings(), Map.of(), new GitCommandRunner() {
+            @Override
+            public GitCommandResult run(GitCommand command) throws IOException, InterruptedException {
+                interruptAfterTheMove();
+                GitCommandResult result = system.run(command);
+                moved.compareAndSet(false, command.arguments().containsAll(List.of("update-ref", "--stdin")));
+                return result;
+            }
+
+            @Override
+            public GitCommandResult stream(GitCommand command, OutputReader reader)
+                    throws IOException, InterruptedException, GitStorageException {
+                interruptAfterTheMove();
+                return system.stream(command, reader);
+            }
+
+            private void interruptAfterTheMove() {
+                if (moved.get() && interrupted.compareAndSet(false, true)) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        }, executor);
+
+        GitConversion conversion = await(cancelled.convertSnapshots(worldId, ProgressListener.NO_OP));
+
+        assertTrue(conversion.cancelled());
+        assertEquals(List.of(first.manifest().backupId()), conversion.converted());
+        assertEquals(List.of(), conversion.failures());
+        assertTrue(await(store.verifyCurrentSnapshot(worldId, first.manifest().backupId())).valid());
     }
 
     @Test
