@@ -65,7 +65,7 @@ final class SessionLockTest {
 
     @Test
     void aWorldThatAnotherWindowIsAboutToLockWhenTheCopyStartsIsRefused() throws Exception {
-        writeLockFileInAnotherWindow();
+        assertEquals("written", writeLockFileInAnotherWindow());
 
         assertOpenElsewhere(assertThrows(IOException.class, () -> capture(duringTheCopy(this::lockInAnotherWindow))));
     }
@@ -111,11 +111,11 @@ final class SessionLockTest {
     }
 
     private String openInAnotherWindow() throws IOException {
-        writeLockFileInAnotherWindow();
-        return lockInAnotherWindow();
+        String written = writeLockFileInAnotherWindow();
+        return written.equals("written") ? lockInAnotherWindow() : written;
     }
 
-    private void writeLockFileInAnotherWindow() throws IOException {
+    private String writeLockFileInAnotherWindow() throws IOException {
         otherWindow = new ProcessBuilder(
                 Path.of(System.getProperty("java.home"), "bin", "java").toString(),
                 "-cp",
@@ -125,7 +125,7 @@ final class SessionLockTest {
                 .redirectError(ProcessBuilder.Redirect.INHERIT)
                 .start();
         otherOutput = new BufferedReader(new InputStreamReader(otherWindow.getInputStream(), StandardCharsets.UTF_8));
-        assertEquals("written", otherOutput.readLine());
+        return otherOutput.readLine();
     }
 
     private String lockInAnotherWindow() throws IOException {

@@ -13,7 +13,14 @@ public final class WorldOpener {
 
     /** A child JVM that says "written", locks after a line of input, says how that went, and holds the world open. */
     public static void main(String[] arguments) throws Exception {
-        FileChannel channel = write(Path.of(arguments[0]));
+        FileChannel channel;
+        try {
+            channel = write(Path.of(arguments[0]));
+        } catch (IOException exception) {
+            // Windows refuses even the write while another process holds the lock.
+            System.out.println("refused");
+            return;
+        }
         System.out.println("written");
         System.in.read();
         System.out.println(channel.tryLock() == null ? "refused" : "opened");
