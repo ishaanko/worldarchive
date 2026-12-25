@@ -274,7 +274,8 @@ class ParallelLfsUploadTest {
                     afterPublish.run();
                     return published;
                 }
-                if (!command.arguments().containsAll(List.of("lfs", "push"))) {
+                assertEquals(command.arguments().containsAll(List.of("lfs", "push")), command.lfsUpload());
+                if (!command.lfsUpload()) {
                     return system.run(command);
                 }
                 if (!command.arguments().contains("--object-id")) {
@@ -297,7 +298,8 @@ class ParallelLfsUploadTest {
 
     private static GitCommand alias(GitCommand command, String script) {
         return new GitCommand(List.of("git", "-c", "alias.replaced=" + script, "replaced"), command.workingDirectory(),
-                command.environment(), GitCommand.Input.NONE, command.idleTimeout(), command.maximumOutputBytes());
+                command.environment(), GitCommand.Input.NONE, command.idleTimeout(), command.lfsUpload(),
+                command.maximumOutputBytes());
     }
 
     private WorldGitSnapshotStore store(GitCommandRunner runner) {
@@ -322,7 +324,7 @@ class ParallelLfsUploadTest {
     private String git(Path repository, GitCommand.Input input, String... arguments) throws Exception {
         GitCommandResult result = new SystemGitCommandRunner().run(new GitCommand(
                 Stream.concat(Stream.of("git", "--git-dir=" + repository), Stream.of(arguments)).toList(), root, Map.of(),
-                input, Optional.empty(), 1_024 * 1_024));
+                input, Optional.empty(), false, 1_024 * 1_024));
         assertTrue(result.successful(), result.standardError());
         return result.standardOutput();
     }

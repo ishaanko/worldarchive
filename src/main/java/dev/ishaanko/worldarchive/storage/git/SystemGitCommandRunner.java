@@ -21,6 +21,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -43,16 +44,25 @@ public final class SystemGitCommandRunner implements GitCommandRunner {
 
     @Override
     public GitCommandResult run(GitCommand command) throws IOException, InterruptedException {
+        if (!command.lfsUpload()) {
+            return run(command, Map.of(), written -> !written.isEmpty());
+        }
         TransferProgress progress = new TransferProgress(command.idleTimeout().orElse(Duration.ZERO));
-        try (OutputFile output = OutputFile.create(); OutputFile error = OutputFile.create();
-                OutputFile transfers = OutputFile.create()) {
+        try (OutputFile transfers = OutputFile.create()) {
+            // Only for uploads: Git LFS flushes this file to disk after every line, which makes a download much slower.
+            return run(command, Map.of("GIT_LFS_PROGRESS", transfers.path().toAbsolutePath().toString()),
+                    written -> progress.advanced(written, transfers.readNew(), System.nanoTime()));
+        }
+    }
+
+    private static GitCommandResult run(GitCommand command, Map<String, String> variables, Predicate<String> advanced)
+            throws IOException, InterruptedException {
+        try (OutputFile output = OutputFile.create(); OutputFile error = OutputFile.create()) {
             ProcessBuilder builder = builder(command)
                     .redirectOutput(output.path().toFile())
                     .redirectError(error.path().toFile());
-            builder.environment().put("GIT_LFS_PROGRESS", transfers.path().toAbsolutePath().toString());
-            BooleanSupplier advanced = () -> progress.advanced(
-                    output.readNew() + error.readNew(), transfers.readNew(), System.nanoTime());
-            int exitCode = execute(builder, command, advanced, _ -> {
+            builder.environment().putAll(variables);
+            int exitCode = execute(builder, command, () -> advanced.test(output.readNew() + error.readNew()), _ -> {
             });
             int limit = command.maximumOutputBytes();
             return new GitCommandResult(

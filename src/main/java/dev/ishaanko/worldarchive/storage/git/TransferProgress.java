@@ -14,7 +14,7 @@ import java.util.regex.Pattern;
 // object that moves for longer than the limit still counts.
 final class TransferProgress {
     private static final Pattern LFS_LINE =
-            Pattern.compile("(?:Up|Down)loading LFS objects: +\\d+% \\((\\d+)/(\\d+)\\).*");
+            Pattern.compile("Uploading LFS objects: +\\d+% \\((\\d+)/(\\d+)\\).*");
     // A line of GIT_LFS_PROGRESS: "upload 17/40 32768/262144 region/r.0.0.mca", with 0 bytes when it is taken back.
     // After most HTTP errors its last line comes twice instead. Versions of a file sent together share a number.
     private static final Pattern TRANSFER = Pattern.compile("[a-z]+ (\\d+)/\\d+ (\\d+)/(\\d+) .+");

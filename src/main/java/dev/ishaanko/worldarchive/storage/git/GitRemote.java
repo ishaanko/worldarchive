@@ -436,7 +436,7 @@ final class GitRemote {
         Set<GitLfsPointer> objects = completeLfsObjects(snapshot).orElse(Set.of());
         // Up to 0.3.1 a snapshot had the one before it as parent; only a push of the ref also sends that one's objects.
         if (objects.size() <= LFS_BATCH * LFS_PUSHES || hasParents(snapshot)) {
-            repository.network("lfs", "push", remoteName(), snapshot.refName());
+            repository.uploadLfs(GitCommand.Input.NONE, "lfs", "push", remoteName(), snapshot.refName());
             return;
         }
         try {
@@ -446,7 +446,7 @@ final class GitRemote {
             if (!exception.getMessage().contains("unknown flag: --stdin")) {
                 throw exception;
             }
-            repository.network("lfs", "push", remoteName(), snapshot.refName());
+            repository.uploadLfs(GitCommand.Input.NONE, "lfs", "push", remoteName(), snapshot.refName());
         }
     }
 
@@ -470,7 +470,7 @@ final class GitRemote {
         command.addAll(List.of("lfs", "push", "--object-id", remoteName(), "--stdin"));
         AtomicBoolean complete = new AtomicBoolean(true);
         ParallelWork.<List<String>, GitStorageException>forEach(shares, pushes, share -> {
-            String report = repository.network(GitCommand.Input.utf8(String.join("\n", share) + "\n"),
+            String report = repository.uploadLfs(GitCommand.Input.utf8(String.join("\n", share) + "\n"),
                     command.toArray(String[]::new));
             if (!tookAll(report, share.size())) {
                 complete.set(false);

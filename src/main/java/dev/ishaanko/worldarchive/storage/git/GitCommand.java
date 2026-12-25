@@ -15,6 +15,7 @@ public record GitCommand(
         Map<String, String> environment,
         Input standardInput,
         Optional<Duration> idleTimeout,
+        boolean lfsUpload,
         int maximumOutputBytes) {
     @FunctionalInterface
     public interface Input {
