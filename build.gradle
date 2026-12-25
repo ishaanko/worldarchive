@@ -68,7 +68,8 @@ tasks.withType(JavaCompile).configureEach {
 
 tasks.withType(Test).configureEach {
     useJUnitPlatform()
-    maxParallelForks = Math.max(1, Runtime.runtime.availableProcessors().intdiv(4))
+    maxParallelForks = providers.gradleProperty('testProcesses').map { it as int }
+            .getOrElse(Math.max(1, Runtime.runtime.availableProcessors().intdiv(4)))
     systemProperty 'java.io.tmpdir', file(System.getProperty('java.io.tmpdir')).canonicalPath
 }
 
