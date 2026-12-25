@@ -440,6 +440,33 @@ class WorldGitSnapshotStoreTest {
         }
         assertEquals(4, pointers.size(), "three level.dat files and one region file");
         assertEquals(4, Set.copyOf(pointers).size());
+        // The newest backup comes first, so a download that breaks off leaves whole backups.
+        String newestLevel = Digests.hex(Digests.sha256().digest(bytes(4_096, 302)));
+        assertTrue(pointers.subList(0, 2).stream().anyMatch(pointer -> pointer.contains(newestLevel)), pointers.toString());
+        assertTrue(pointers.get(2).contains(Digests.hex(Digests.sha256().digest(bytes(4_096, 301)))), pointers.toString());
+    }
+
+    @Test
+    void aGitLfsThatFetchesNothingForATreeStillImports() throws Exception {
+        Path remote = bareRepository("old-git-lfs.git");
+        WorldId worldId = WorldId.create();
+        WorldGitSnapshotStore source = store("source", GitDestinationConfig.DEFAULT_LFS_PATTERNS, Map.of(worldId, remote.toString()));
+        Path world = world("Old Git LFS");
+        backup(source, world, worldId, START);
+        write(world.resolve("level.dat"), bytes(4_096, 16));
+        backup(source, world, worldId, START.plusSeconds(60));
+        AtomicInteger ignored = new AtomicInteger();
+        WorldGitSnapshotStore target = new WorldGitSnapshotStore(
+                settings("target", GitDestinationConfig.DEFAULT_LFS_PATTERNS), Map.of(),
+                on(List.of("lfs", "fetch"), (command, system) -> {
+                    boolean first = ignored.getAndIncrement() == 0;
+                    return first ? new GitCommandResult(0, "", "", false, false) : system.run(command);
+                }), executor);
+
+        try (GitPreparedImport preview = await(target.prepareImport(remote.toString()))) {
+            assertEquals(Set.of(GitImportInstallStatus.ADDED),
+                    Set.copyOf(await(target.installImport(preview, preview.candidates())).values()));
+        }
     }
 
     /** A bucket rots after the newest backup passed; the next one finds that and sets it aside, and the oldest needs it. */
@@ -560,13 +587,17 @@ class WorldGitSnapshotStoreTest {
     }
 
     /** The system runner, except for what it does with a ref transaction. */
-    private static GitCommandRunner onRefUpdate(RefUpdate refUpdate) {
+    private static GitCommandRunner onRefUpdate(Replacement replacement) {
+        return on(List.of("update-ref", "--stdin"), replacement);
+    }
+
+    private static GitCommandRunner on(List<String> words, Replacement replacement) {
         SystemGitCommandRunner system = new SystemGitCommandRunner();
         return new GitCommandRunner() {
             @Override
             public GitCommandResult run(GitCommand command) throws IOException, InterruptedException {
-                return command.arguments().contains("update-ref") && command.arguments().contains("--stdin")
-                        ? refUpdate.run(command, system)
+                return command.arguments().containsAll(words)
+                        ? replacement.run(command, system)
                         : system.run(command);
             }
 
@@ -578,7 +609,7 @@ class WorldGitSnapshotStoreTest {
         };
     }
 
-    private interface RefUpdate {
+    private interface Replacement {
         GitCommandResult run(GitCommand command, GitCommandRunner system) throws IOException, InterruptedException;
     }
 

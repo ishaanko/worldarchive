@@ -31,6 +31,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.SortedMap;
 import java.util.TreeMap;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
@@ -232,9 +233,14 @@ final class GitSnapshotReader {
         if (!unlisted.isEmpty()) {
             throw unreadable(unlisted.iterator().next());
         }
-        Set<String> referenced = new HashSet<>();
+        return pointers(smallBlobs).stream().map(GitLfsPointer::sha256).collect(Collectors.toSet());
+    }
+
+    /** The pointers among these blobs, each smaller than {@link GitLfsPointer#MAXIMUM_BYTES}. */
+    Set<GitLfsPointer> pointers(List<String> smallBlobs) throws IOException, InterruptedException, GitStorageException {
+        Set<GitLfsPointer> pointers = new HashSet<>();
         if (smallBlobs.isEmpty()) {
-            return referenced;
+            return pointers;
         }
         repository.stream(GitCommand.Input.utf8(String.join("\n", smallBlobs) + "\n"), output -> {
             GitObjectStream objects = new GitObjectStream(output);
@@ -243,11 +249,10 @@ final class GitSnapshotReader {
                 if (header.missing()) {
                     throw unreadable(blob);
                 }
-                pointerOrEmpty(objects.bytes(header, GitLfsPointer.MAXIMUM_BYTES))
-                        .ifPresent(pointer -> referenced.add(pointer.sha256()));
+                pointerOrEmpty(objects.bytes(header, GitLfsPointer.MAXIMUM_BYTES)).ifPresent(pointers::add);
             }
         }, "cat-file", "--batch");
-        return referenced;
+        return pointers;
     }
 
     private static GitStorageException unreadable(String objectId) {
