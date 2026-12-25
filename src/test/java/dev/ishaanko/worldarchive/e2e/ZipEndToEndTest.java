@@ -157,7 +157,8 @@ class ZipEndToEndTest {
 
         assertEquals(DestinationStatus.FAILED, destination(refused).status(), refused.toString());
         String reason = destination(refused).message().orElseThrow();
-        assertTrue(reason.contains(defaultFolder + " does not exist"), reason);
+        assertTrue(reason.startsWith("The ZIP folder does not exist"), reason);
+        assertTrue(reason.contains(defaultFolder.toString()), reason);
         assertFalse(Files.exists(defaultFolder), "nothing was created in place of the missing folder");
         assertEquals(1, engine.records(world.id()).size());
 

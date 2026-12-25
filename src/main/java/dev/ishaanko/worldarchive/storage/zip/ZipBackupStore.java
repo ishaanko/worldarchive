@@ -214,9 +214,9 @@ public final class ZipBackupStore {
                 return false;
             }
             if (rootOrigin == FolderOrigin.DEFAULT && Files.notExists(root, LinkOption.NOFOLLOW_LINKS)) {
-                throw new ZipBackupException("The ZIP folder " + root + " does not exist, so nothing was deleted."
-                        + " If your ZIP backups are in another folder, move that folder to this path. Only if you"
-                        + " deleted the backups yourself, make an empty folder there and delete again.");
+                // The delete screen shows 160 characters, so what to do comes before the path.
+                throw new ZipBackupException("The ZIP folder does not exist. Move your old one there, or make an"
+                        + " empty one if you deleted the backups: " + root);
             }
             throw new ZipBackupException("The ZIP folder " + archive.folder() + " cannot be reached, so nothing"
                     + " was deleted. Check that its drive is connected and try again.");
