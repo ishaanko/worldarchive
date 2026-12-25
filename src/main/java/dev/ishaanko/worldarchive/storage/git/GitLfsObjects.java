@@ -3,6 +3,7 @@ package dev.ishaanko.worldarchive.storage.git;
 import dev.ishaanko.worldarchive.support.AtomicFiles;
 import dev.ishaanko.worldarchive.support.Digests;
 import dev.ishaanko.worldarchive.support.ParallelWork;
+import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -22,7 +23,6 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
-import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -164,7 +164,7 @@ final class GitLfsObjects {
 
     /**
      * Never shows a partial object: the bytes are flushed to disk before the object gets its name. The name itself is
-     * only safe after {@link #flushPlaced}, once for all objects because each flush of a folder waits for the disk.
+     * only safe after {@link #placing}, once for all objects because each flush of a folder waits for the disk.
      */
     void place(GitLfsPointer pointer, Content content) throws IOException, InterruptedException, GitStorageException {
         Files.createDirectories(temporary);
@@ -188,46 +188,59 @@ final class GitLfsObjects {
         }
     }
 
-    /** @return the objects whose names are safe now, also those that a backup placed before it failed */
-    Set<Path> flushPlaced() throws IOException, InterruptedException {
-        Set<Path> flushed = Set.copyOf(placed);
-        flushFolders(flushed);
-        placed.clear();
-        return flushed;
+    /** Runs work that places objects and flushes their names, however the work ends: the next backup reuses them. */
+    <T> T placing(GitInterruptibleOperation<T> work) throws IOException, InterruptedException, GitStorageException {
+        return thenFlush(work, this::flushPlaced);
     }
 
-    /** Runs a download and flushes what it added, also when it failed part way, because Git LFS does not. */
+    /** Runs a download and flushes what it added, however it ends, because Git LFS does not. */
     <T> T downloading(GitInterruptibleOperation<T> download)
             throws IOException, InterruptedException, GitStorageException {
         Map<Path, Long> before = sizes();
+        return thenFlush(download, () -> flushAddedSince(before));
+    }
+
+    /** A cancel comes out as a cancel, also one that arrives while a failed work's objects are flushed. */
+    private static <T> T thenFlush(GitInterruptibleOperation<T> work, Closeable flush)
+            throws IOException, InterruptedException, GitStorageException {
+        InterruptedException cancelled = new InterruptedException("Storing Git LFS objects was cancelled");
         T result;
-        try {
-            result = download.run();
+        try (flush) {
+            result = work.run();
         } catch (IOException | GitStorageException failure) {
-            try {
-                flushAddedSince(before);
-            } catch (IOException flushFailure) {
-                failure.addSuppressed(flushFailure);
+            if (Thread.interrupted()) {
+                cancelled.addSuppressed(failure);
+                throw cancelled;
             }
             throw failure;
         }
-        flushAddedSince(before);
+        if (Thread.interrupted()) {
+            throw cancelled;
+        }
         return result;
     }
 
-    Set<Path> flushAddedSince(Map<Path, Long> before) throws IOException, InterruptedException {
+    /** @return the objects whose names are safe now */
+    Set<Path> flushPlaced() throws IOException {
+        Set<Path> flushed = Set.copyOf(placed);
+        forEachUninterrupted(foldersOf(flushed), AtomicFiles::flushDirectory);
+        placed.removeAll(flushed);
+        return flushed;
+    }
+
+    Set<Path> flushAddedSince(Map<Path, Long> before) throws IOException {
         Set<Path> added = new HashSet<>();
         sizes().forEach((object, size) -> {
             if (!size.equals(before.get(object))) {
                 added.add(object);
             }
         });
-        ParallelWork.<Path, RuntimeException>forEach(added, FLUSHES, GitLfsObjects::force);
-        flushFolders(added);
+        forEachUninterrupted(added, GitLfsObjects::force);
+        forEachUninterrupted(foldersOf(added), AtomicFiles::flushDirectory);
         return added;
     }
 
-    private void flushFolders(Collection<Path> added) throws IOException, InterruptedException {
+    private Set<Path> foldersOf(Set<Path> added) {
         Set<Path> folders = new HashSet<>();
         Path repository = objects.getParent().getParent();
         for (Path object : added) {
@@ -235,7 +248,27 @@ final class GitLfsObjects {
                 folders.add(folder);
             }
         }
-        ParallelWork.<Path, RuntimeException>forEach(folders, FLUSHES, AtomicFiles::flushDirectory);
+        return folders;
+    }
+
+    /** An interrupt closes the files being flushed, so the flush starts again; the interrupt is set again at the end. */
+    private static void forEachUninterrupted(Set<Path> paths, ParallelWork.Task<Path, RuntimeException> flush)
+            throws IOException {
+        boolean interrupted = Thread.interrupted();
+        try {
+            while (true) {
+                try {
+                    ParallelWork.forEach(paths, FLUSHES, flush);
+                    return;
+                } catch (InterruptedException cancelled) {
+                    interrupted = true;
+                }
+            }
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
     }
 
     Map<Path, Long> sizes() throws IOException {
