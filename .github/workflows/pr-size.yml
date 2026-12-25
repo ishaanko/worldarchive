@@ -1,7 +1,7 @@
 name: PR Size
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
 
 permissions:
@@ -10,6 +10,8 @@ permissions:
 jobs:
   label:
     name: Label PR size
+    # The token of a pull request from a fork is read-only, so it cannot set a label.
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -20,10 +22,9 @@ jobs:
       group: pr-size-${{ github.event.pull_request.number }}
       cancel-in-progress: true
     steps:
-      # This pull_request_target job may fetch untrusted PR commits only as
-      # passive git data. Do not add dependency installs, build/test scripts,
-      # or cache actions here.
-      - name: Checkout base repository
+      # The token can write labels, so do not run build or test scripts of the
+      # pull request here.
+      - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
