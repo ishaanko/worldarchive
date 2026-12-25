@@ -182,6 +182,11 @@ public final class FileSystemBackupCaptureFactory {
         }
 
         private WorldInventory attempt() throws IOException, InterruptedException {
+            SessionLock sessionLock = new SessionLock(world);
+            Optional<FileState> lockBefore = sessionLock.state();
+            if (kind == CaptureKind.CLOSED_WORLD) {
+                sessionLock.requireNotHeldByAnotherProcess();
+            }
             WorldTree before = WorldTree.scan(world);
             matchFolders(before);
             ByteProgress progress = new ByteProgress(listener, before.byteCount());
@@ -189,6 +194,9 @@ public final class FileSystemBackupCaptureFactory {
             before.requireUnchanged(WorldTree.scan(world));
             FileTime newestWindow = recentSince(before.newestModified());
             ParallelWork.forEach(before.files(), WORKERS, file -> verify(file, newestWindow));
+            if (kind == CaptureKind.CLOSED_WORLD && !sessionLock.state().equals(lockBefore)) {
+                throw WorldTree.changed("a game opened the world");
+            }
             return WorldInventory.create(before.files().stream()
                     .map(file -> copies.get(file.portablePath()).entry(file.portablePath()))
                     .toList());
