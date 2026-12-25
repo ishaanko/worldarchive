@@ -1,7 +1,7 @@
 package dev.ishaanko.worldarchive.runtime;
 
 import dev.ishaanko.worldarchive.core.CreateBackupRequest;
-import dev.ishaanko.worldarchive.core.WorldOperationGate;
+import dev.ishaanko.worldarchive.core.FileSystemBackupCaptureFactory.CopyMark;
 import dev.ishaanko.worldarchive.core.WorldSaver;
 import dev.ishaanko.worldarchive.core.WorldTree;
 import dev.ishaanko.worldarchive.model.BackupResult;
@@ -32,7 +32,7 @@ public final class LiveWorldBackups {
     private static final long FIRST_RETRY_NANOS = Duration.ofMillis(250).toNanos();
     private static final long LAST_RETRY_NANOS = Duration.ofSeconds(30).toNanos();
     private static final int NAME_LIMIT = 120;
-    // A world that opens waits this long for a backup that still copies it; after that the backup fails.
+    // A world that opens waits this long for a backup that still copies it. Then a copy of the closed world fails.
     private static final Duration START_WAIT = Duration.ofMinutes(2);
     private static final int NO_TICK = -1;
     private static final String CLOSED_UNSAVED = "The world closed before the backup could save it";
@@ -73,7 +73,7 @@ public final class LiveWorldBackups {
         stale.run();
         try {
             if (!graph.captures().awaitNotCopying(world, START_WAIT)) {
-                LOGGER.warn("The world opens while a backup still copies it; that backup fails");
+                LOGGER.warn("The world opens while a backup still copies it; that backup will likely fail");
             }
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
@@ -283,8 +283,9 @@ public final class LiveWorldBackups {
         }
         backup.saveNow(backup.firstSave);
         server.setAutoSave(false);
+        CopyMark copying = graph.captures().markCopying(current.realWorld);
         backup.follow(backup.state.coordinator().createBackup(
-                backup.request, backup::awaitSave, () -> resumeSaving(current), backup.listener));
+                backup.request, backup::awaitSave, copying, () -> resumeSaving(current), backup.listener));
     }
 
     /** After the final save nothing writes the world, so the backup can go on and copy it as a closed one. */
@@ -369,7 +370,7 @@ public final class LiveWorldBackups {
         }
         exitBackups.incrementAndGet();
         // Marked from here on, so a server that opens the world again waits even before the copy starts.
-        WorldOperationGate.Permit copying = graph.captures().markCopying(ended.selection.worldDirectory());
+        CopyMark copying = graph.captures().markCopying(ended.selection.worldDirectory());
         try {
             graph.executor().execute(() -> {
                 boolean started = false;
@@ -394,7 +395,7 @@ public final class LiveWorldBackups {
         }
     }
 
-    private boolean runExitBackup(Session ended, ConfigurationGate.Permit permit, WorldOperationGate.Permit copying)
+    private boolean runExitBackup(Session ended, ConfigurationGate.Permit permit, CopyMark copying)
             throws IOException {
         BackupWorldContext world = ended.world;
         if (world == null) {
@@ -420,7 +421,7 @@ public final class LiveWorldBackups {
                 CompletableFuture<Void> cancel = new CompletableFuture<>();
                 BackgroundReports.ExitReport report = reports.exitStarted(() -> cancel.complete(null));
                 CompletableFuture<BackupResult> backup = state.coordinator()
-                        .createBackup(proceed.request(), WorldSaver.CLOSED_WORLD, copying::close, report);
+                        .createBackup(proceed.request(), WorldSaver.CLOSED_WORLD, copying, () -> { }, report);
                 // Chained, so the outcome is reported before the permit that quitting waits for is released.
                 backup.whenComplete((result, failure) -> {
                     exitBackups.decrementAndGet();

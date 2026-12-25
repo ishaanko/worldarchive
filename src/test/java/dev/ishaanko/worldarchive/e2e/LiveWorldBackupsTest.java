@@ -290,6 +290,44 @@ class LiveWorldBackupsTest {
         assertTrue(engine.records(server.world.id()).isEmpty());
     }
 
+    /** The new server gives up its wait before the worker of the exit backup even started its copy. */
+    @Test
+    void anExitBackupThatStartsItsCopyAfterTheWorldWasOpenedAgainFails() throws Exception {
+        start(Engine.defaultConfig(), SourceCaptureObserver.NONE);
+        reports.whenExitStarts = () -> release.await();
+        FakeServer server = new FakeServer(TestWorld.create(engine, "Slow worker"));
+        open(server);
+        stop(server, true);
+
+        openAgainWithoutWaiting(server);
+        release.countDown();
+
+        assertEquals("screen.worldarchive.notice.exit_not_made",
+                reports.exitOutcome.get(30, TimeUnit.SECONDS).key());
+        assertTrue(engine.records(server.world.id()).isEmpty());
+    }
+
+    /** The copy of the first session is spoiled, but the second one ended with its own final save. */
+    @Test
+    void theNextExitBackupSucceedsWhileTheSpoiledCopyOfTheSessionBeforeStillRuns() throws Exception {
+        start(Engine.defaultConfig(), holdThePlayerFile());
+        FakeServer first = new FakeServer(TestWorld.create(engine, "Two sessions"));
+        open(first);
+        stop(first, true);
+        assertTrue(copying.await(30, TimeUnit.SECONDS));
+        openAgainWithoutWaiting(first);
+
+        FakeServer second = new FakeServer(first.world);
+        open(second);
+        second.writePlayer(1_000);
+        stop(second, true);
+        release.countDown();
+        awaitIdle();
+
+        BackupRecord exit = onlyRecord(second.world.id());
+        TestWorld.assertSameFiles(second.world.files(), restore(exit.manifest().backupId()));
+    }
+
     /** The game fires no stopped event when its final save throws; the wait for that server must not go on. */
     @Test
     void openingAWorldEndsTheWaitForAServerThatNeverReportedItsStop() throws Exception {
@@ -772,10 +810,16 @@ class LiveWorldBackupsTest {
         private final CompletableFuture<Notice> exitOutcome = new CompletableFuture<>();
         private final CompletableFuture<Notice> notMade = new CompletableFuture<>();
         private final List<Notice> warnings = new CopyOnWriteArrayList<>();
+        private volatile Action whenExitStarts = () -> { };
 
         @Override
         public ExitReport exitStarted(Runnable cancel) {
             started.add(cancel);
+            try {
+                whenExitStarts.run();
+            } catch (IOException | InterruptedException exception) {
+                throw new IllegalStateException(exception);
+            }
             return new ExitReport() {
                 @Override
                 public void onProgress(OperationProgress progress) {

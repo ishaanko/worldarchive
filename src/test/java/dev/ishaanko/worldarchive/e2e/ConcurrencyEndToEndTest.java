@@ -67,7 +67,8 @@ class ConcurrencyEndToEndTest {
         CompletableFuture<BackupResult> exit = engine.coordinator.createBackup(
                 new CreateBackupRequest(
                         world.id(), world.path(), world.name(), Optional.empty(), BackupTrigger.WORLD_EXIT),
-                WorldSaver.CLOSED_WORLD, exitCaptured::countDown, progress -> exitStarted.countDown());
+                WorldSaver.CLOSED_WORLD, engine.graph.captures().markCopying(world.path()), exitCaptured::countDown,
+                progress -> exitStarted.countDown());
         assertTrue(exitStarted.await(Engine.TIMEOUT.toSeconds(), TimeUnit.SECONDS));
 
         assertFalse(exitCaptured.await(100, TimeUnit.MILLISECONDS));

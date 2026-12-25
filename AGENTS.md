@@ -65,7 +65,7 @@ Finish what you were asked to do. A failing build, a flaky test, a tool error, a
 
 ## How a backup happens
 
-A trigger in the runtime asks `SerializedBackupCoordinator` for a backup. For the open world, `LiveWorldBackups` has the server save, pauses autosave, and calls `createBackup`, which copies the world on a worker and then queues the destination work. When the copy is complete, autosave goes back to how the player set it. A world exit backup captures after the server's final save, and a server that opens the same world again waits at start until that copy is done, for up to 2 minutes; after that the backup fails. A world that is not open goes through `createBackup`, which captures and then queues in the same way.
+A trigger in the runtime asks `SerializedBackupCoordinator` for a backup. For the open world, `LiveWorldBackups` has the server save, pauses autosave, and calls `createBackup`, which copies the world on a worker and then queues the destination work. When the copy is complete, autosave goes back to how the player set it. A world exit backup captures after the server's final save, and a server that opens the same world again waits at start until that copy is done, for up to 2 minutes; a copy of the closed world that takes longer fails. A world that is not open goes through `createBackup`, which captures and then queues in the same way.
 
 The coordinator lets one capture copy a world at a time and writes the backups of one world in order, while different worlds run in parallel. It never merges triggers: each trigger makes its own backup.
 
