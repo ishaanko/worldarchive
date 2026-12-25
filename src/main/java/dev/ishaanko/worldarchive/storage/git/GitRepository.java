@@ -131,11 +131,21 @@ final class GitRepository {
     }
 
     String network(String... arguments) throws IOException, InterruptedException, GitStorageException {
-        return checked(networkResult(arguments));
+        return network(GitCommand.Input.NONE, arguments);
+    }
+
+    String network(GitCommand.Input input, String... arguments)
+            throws IOException, InterruptedException, GitStorageException {
+        return checked(networkResult(input, arguments));
     }
 
     GitCommandResult networkResult(String... arguments) throws IOException, InterruptedException {
-        return run(directory, Map.of("GIT_LFS_FORCE_PROGRESS", "1"), GitCommand.Input.NONE,
+        return networkResult(GitCommand.Input.NONE, arguments);
+    }
+
+    private GitCommandResult networkResult(GitCommand.Input input, String... arguments)
+            throws IOException, InterruptedException {
+        return run(directory, Map.of("GIT_LFS_FORCE_PROGRESS", "1"), input,
                 Optional.of(settings.commandTimeout()), inRepository(arguments));
     }
 
