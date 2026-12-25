@@ -258,7 +258,7 @@ final class BackupOperationScreen<T> extends ColumnScreen {
         if (!presentation.details().isEmpty()) {
             addRenderableWidget(centeredText(CommonComponents.joinLines(presentation.details()),
                     ScreenGeometry.anchorMiddle(58, height, -36))
-                    .setMaxRows(7));
+                    .setMaxRows(11));
         }
         addButtons();
     }

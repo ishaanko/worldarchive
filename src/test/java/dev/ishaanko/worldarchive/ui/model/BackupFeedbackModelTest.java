@@ -102,7 +102,7 @@ class BackupFeedbackModelTest {
     }
 
     @Test
-    void aSyncBatchShowsItsProgressAndTheEndOfALongReasonWhereTheCauseIs() {
+    void aSyncBatchShowsItsProgress() {
         BackupRow row = row(BACKUP_ID, "Base");
         BackupRow other = row(BackupId.create(), "Farm");
         SyncBatch batch = SyncBatch.of(List.of(row, other));
@@ -113,13 +113,30 @@ class BackupFeedbackModelTest {
         OperationProgress shown = batch.inBatch(progress, position -> position + " of 2").orElseThrow();
         assertEquals("2 of 2", shown.message());
         assertEquals(0.75, shown.fraction().orElseThrow());
+    }
 
-        String reason = "Git command failed: fatal: unable to access 'https://example.com/world.git/': "
-                + "Could not resolve host: example.com";
-        String cut = batch.summarize(List.of(result(BACKUP_ID, DestinationResult
-                        .pendingSync(DestinationType.GIT, "git", reason).withSync(SyncStatus.FAILED))))
-                .failures().getFirst().reason().orElseThrow();
-        assertTrue(cut.startsWith("...") && cut.endsWith("Could not resolve host: example.com"), cut);
+    @Test
+    void aSyncBatchSaysTheCauseAndTheNextStepOnceForAllBackupsThatShareThem() {
+        String signIn = "Git on this computer is not signed in to github.com. Run \"echo url=https://github.com| git"
+                + " credential fill| git credential approve\" in a terminal and sign in, then choose Sync.";
+        String damaged = "The upload failed, and this backup is damaged on this computer: one of its large files is"
+                + " missing or no longer holds what was backed up. Make a new backup to keep the world as it is now.";
+        List<String> reasons = List.of(
+                signIn + " This computer's Git copy is safe. Git command failed: fatal: could not read Username for"
+                        + " 'https://github.com': terminal prompts disabled",
+                damaged + " Verify shows which other backups are damaged.");
+        List<BackupId> ids = IntStream.range(0, 5).mapToObj(_ -> BackupId.create()).toList();
+        SyncBatch batch = SyncBatch.of(IntStream.range(0, 5).mapToObj(index -> row(ids.get(index), "B" + index)).toList());
+
+        SyncBatch.Summary summary = batch.summarize(IntStream.range(0, 5).mapToObj(index -> result(ids.get(index),
+                DestinationResult.pendingSync(DestinationType.GIT, "git", reasons.get(index == 1 ? 1 : 0)))).toList());
+
+        assertEquals(2, summary.shown().size(), summary.toString());
+        SyncBatch.Failure shared = summary.shown().getFirst();
+        assertTrue(shared.name().contains("B0") && shared.name().contains("B2"), shared.name());
+        assertTrue(shared.reason().orElseThrow().startsWith(signIn), shared.toString());
+        assertTrue(summary.shown().getLast().reason().orElseThrow().startsWith(damaged), summary.toString());
+        assertEquals(2, summary.more());
     }
 
     @Test

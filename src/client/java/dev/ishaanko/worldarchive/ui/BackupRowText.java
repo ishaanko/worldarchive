@@ -27,6 +27,7 @@ final class BackupRowText {
     static Component tooltip(BackupRow row) {
         StringBuilder tooltip = new StringBuilder(title(row)).append('\n').append(storedIn(row));
         remote(row).ifPresent(remote -> tooltip.append('\n').append(remote));
+        row.uploadProblem().ifPresent(problem -> tooltip.append('\n').append(problem));
         tooltip.append('\n').append(text("screen.worldarchive.row.size", BackupText.bytes(row.logicalSizeBytes())));
         tooltip.append('\n').append(text("screen.worldarchive.row.backup_id", row.backupId().toString()));
         return Component.literal(tooltip.toString());

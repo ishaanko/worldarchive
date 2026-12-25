@@ -5,8 +5,10 @@ import dev.ishaanko.worldarchive.model.BackupManifest;
 import dev.ishaanko.worldarchive.model.BackupRecord;
 import dev.ishaanko.worldarchive.model.BackupTrigger;
 import dev.ishaanko.worldarchive.model.DestinationResult;
+import dev.ishaanko.worldarchive.model.DestinationStatus;
 import dev.ishaanko.worldarchive.model.DestinationType;
 import dev.ishaanko.worldarchive.model.GameVersionStamp;
+import dev.ishaanko.worldarchive.model.SafeText;
 import dev.ishaanko.worldarchive.model.SyncStatus;
 import java.time.Instant;
 import java.util.Comparator;
@@ -47,6 +49,15 @@ public record BackupRow(
                 .map(DestinationResult::syncStatus)
                 .findFirst()
                 .orElse(SyncStatus.NOT_CONFIGURED);
+    }
+
+    /** Why the last upload failed. */
+    public Optional<String> uploadProblem() {
+        return copies.stream()
+                .filter(copy -> copy.destination() == DestinationType.GIT && copy.status() == DestinationStatus.PENDING_SYNC)
+                .flatMap(copy -> copy.message().stream())
+                .map(message -> SafeText.clean(message, BackupText.MAXIMUM_REASON_LENGTH))
+                .findFirst();
     }
 
     public boolean onRemote() {

@@ -11,6 +11,7 @@ import dev.ishaanko.worldarchive.model.SafeText;
 import dev.ishaanko.worldarchive.model.SyncStatus;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -21,7 +22,6 @@ import java.util.stream.Collectors;
 /** The backups one Sync uploads, oldest first, so the remote's main ends at the newest of them. */
 public record SyncBatch(List<BackupRow> rows) {
     private static final int MAXIMUM_MESSAGE_LENGTH = 512;
-    private static final int MAXIMUM_REASON_LENGTH = 60;
 
     public static SyncBatch of(List<BackupRow> selected) {
         return new SyncBatch(selected.stream()
@@ -71,22 +71,10 @@ public record SyncBatch(List<BackupRow> rows) {
             failures.add(new Failure(
                     row == null ? result.backupId().toString() : BackupText.name(row),
                     git.flatMap(DestinationResult::message)
-                            .map(reason -> ending(SafeText.clean(reason, MAXIMUM_MESSAGE_LENGTH)))
+                            .map(reason -> SafeText.clean(reason, BackupText.MAXIMUM_REASON_LENGTH))
                             .filter(reason -> !reason.isEmpty())));
         }
         return new Summary(uploaded, notSent, results.size(), failures);
-    }
-
-    // An upload error opens with the same words every time and names its cause last.
-    private static String ending(String reason) {
-        if (reason.length() <= MAXIMUM_REASON_LENGTH) {
-            return reason;
-        }
-        int start = reason.length() - MAXIMUM_REASON_LENGTH;
-        if (Character.isLowSurrogate(reason.charAt(start))) {
-            start++;
-        }
-        return "..." + reason.substring(start).stripLeading();
     }
 
     private static boolean onRemote(DestinationResult git) {
@@ -107,12 +95,16 @@ public record SyncBatch(List<BackupRow> rows) {
             return failures.isEmpty() ? BackupStatus.SKIPPED : BackupStatus.FAILED;
         }
 
+        /** The first failures; those with the same reason are one, under all of their names. */
         public List<Failure> shown() {
-            return failures.subList(0, Math.min(failures.size(), MAXIMUM_SHOWN));
+            Map<Optional<String>, String> names = new LinkedHashMap<>();
+            failures.stream().limit(MAXIMUM_SHOWN).forEach(failure ->
+                    names.merge(failure.reason(), failure.name(), (first, next) -> first + ", " + next));
+            return names.entrySet().stream().map(shared -> new Failure(shared.getValue(), shared.getKey())).toList();
         }
 
         public int more() {
-            return failures.size() - shown().size();
+            return Math.max(0, failures.size() - MAXIMUM_SHOWN);
         }
     }
 
