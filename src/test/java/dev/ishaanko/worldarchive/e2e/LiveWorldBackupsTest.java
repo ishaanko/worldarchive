@@ -32,6 +32,7 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -140,15 +141,7 @@ class LiveWorldBackupsTest {
      */
     @Test
     void aPlayerFileWrittenAfterTheSaveIsNeverBackedUpWithOlderChunks() throws Exception {
-        AtomicReference<FakeServer> game = new AtomicReference<>();
-        AtomicBoolean paused = new AtomicBoolean();
-        start(Engine.defaultConfig(), beforeCopyOf(PLAYER, () -> {
-            if (paused.compareAndSet(false, true)) {
-                game.get().writePlayer(999);
-            }
-        }));
-        FakeServer server = new FakeServer(TestWorld.create(engine, "Paused"));
-        game.set(server);
+        FakeServer server = aServerThatPausesOnce("Paused");
 
         CompletableFuture<BackupResult> backup = backUp(open(server));
         BackupResult result = server.runTasksUntilDone(backup);
@@ -161,6 +154,20 @@ class LiveWorldBackupsTest {
         assertArrayEquals(bytes(CHUNKS_BYTES, 100 + server.saves), restored.get(CHUNKS));
         assertEquals(2, server.saves);
         assertEquals(List.of(false, true), server.autoSaveChanges);
+    }
+
+    /** FAT32 keeps times in steps of 2 seconds, so a write right after the save could look like the save's own. */
+    @Test
+    void aWriteRightAfterTheSaveIsNoticedOnADiskWithCoarseTimes() throws Exception {
+        FakeServer server = aServerThatPausesOnce("Coarse times");
+        server.coarseTimes = true;
+
+        BackupResult result = server.runTasksUntilDone(backUp(open(server)));
+
+        assertEquals(2, server.saves);
+        Map<String, byte[]> restored = TestWorld.filesOf(restore(result.backupId()));
+        assertArrayEquals(bytes(PLAYER_BYTES, 102), restored.get(PLAYER));
+        assertArrayEquals(bytes(CHUNKS_BYTES, 102), restored.get(CHUNKS));
     }
 
     /** The pause that most backups see: the player file is already copied, so the save still stands. */
@@ -225,6 +232,42 @@ class LiveWorldBackupsTest {
         assertTrue(failure.getCause().getMessage().contains("The world closed"), failure.toString());
         awaitIdle();
         assertTrue(engine.records(server.world.id()).isEmpty());
+    }
+
+    /** The first copy outlasts the wait of the server that opens the world again, so that server writes the world. */
+    @Test
+    void aWorldThatWasOpenedAgainIsNotCopiedAsAClosedOne() throws Exception {
+        start(Engine.defaultConfig(), beforeCopyOf(PLAYER, () -> {
+            copying.countDown();
+            release.await();
+        }));
+        FakeServer server = new FakeServer(TestWorld.create(engine, "Opened again"));
+        CompletableFuture<BackupResult> manual = backUp(open(server));
+        server.runTasks();
+        assertTrue(copying.await(30, TimeUnit.SECONDS));
+        live.stopping(server);
+        live.saved(server, true, false);
+        live.stopped(server);
+
+        Thread gaveUp = Thread.ofVirtual().unstarted(() -> live.starting(new FakeServer(server.world)));
+        gaveUp.start();
+        gaveUp.interrupt();
+        gaveUp.join();
+        server.writePlayer(999);
+        release.countDown();
+
+        ExecutionException failure = assertThrows(ExecutionException.class, () -> await(manual));
+        assertTrue(failure.getCause().getMessage().contains("The world closed"), failure.toString());
+    }
+
+    /** The game fires no stopped event when its final save throws; the wait for that server must not go on. */
+    @Test
+    void openingAWorldEndsTheWaitForAServerThatNeverReportedItsStop() throws Exception {
+        FakeServer server = waitingForANewSave("Vanished in retry");
+
+        live.starting(new FakeServer(server.world));
+
+        assertThrows(ExecutionException.class, () -> await(waiting));
     }
 
     @Test
@@ -522,15 +565,7 @@ class LiveWorldBackupsTest {
 
     /** The backup in {@code waiting} saw a write after its save, and the server did not make the next save yet. */
     private FakeServer waitingForANewSave(String name) throws Exception {
-        AtomicReference<FakeServer> game = new AtomicReference<>();
-        AtomicBoolean paused = new AtomicBoolean();
-        start(Engine.defaultConfig(), beforeCopyOf(PLAYER, () -> {
-            if (paused.compareAndSet(false, true)) {
-                game.get().writePlayer(999);
-            }
-        }));
-        FakeServer server = new FakeServer(TestWorld.create(engine, name));
-        game.set(server);
+        FakeServer server = aServerThatPausesOnce(name);
         waiting = backUp(open(server));
         server.runTasks();
         long deadline = System.nanoTime() + Engine.TIMEOUT.toNanos();
@@ -539,6 +574,19 @@ class LiveWorldBackupsTest {
             Thread.sleep(1);
         }
         return server;
+    }
+
+    /** The game writes the player file after the first save of a backup, right before that file is copied. */
+    private FakeServer aServerThatPausesOnce(String name) throws IOException {
+        AtomicReference<FakeServer> game = new AtomicReference<>();
+        AtomicBoolean paused = new AtomicBoolean();
+        start(Engine.defaultConfig(), beforeCopyOf(PLAYER, () -> {
+            if (paused.compareAndSet(false, true)) {
+                game.get().writePlayer(999);
+            }
+        }));
+        game.set(new FakeServer(TestWorld.create(engine, name)));
+        return game.get();
     }
 
     private static SourceCaptureObserver beforeCopyOf(String file, Action action) {
@@ -576,6 +624,7 @@ class LiveWorldBackupsTest {
         private volatile int ticks;
         private volatile Runnable beforeNextWorkerTask;
         private Callable<Void> duringSave = () -> null;
+        private boolean coarseTimes;
         private int saves;
 
         private FakeServer(TestWorld world) {
@@ -599,7 +648,16 @@ class LiveWorldBackupsTest {
 
         /** The player's items live partly here and partly in chests, which the region file holds. */
         private void writePlayer(int seed) throws IOException {
-            world.write(PLAYER, bytes(PLAYER_BYTES, seed));
+            write(PLAYER, bytes(PLAYER_BYTES, seed));
+        }
+
+        private void write(String file, byte[] contents) throws IOException {
+            world.write(file, contents);
+            if (coarseTimes) {
+                long step = 2_000;
+                Files.setLastModifiedTime(world.path().resolve(file),
+                        FileTime.fromMillis(System.currentTimeMillis() / step * step));
+            }
         }
 
         @Override
@@ -632,8 +690,8 @@ class LiveWorldBackupsTest {
             saves++;
             try {
                 duringSave.call();
-                world.write("level.dat", bytes(4_096, 100 + saves));
-                world.write(CHUNKS, bytes(CHUNKS_BYTES, 100 + saves));
+                write("level.dat", bytes(4_096, 100 + saves));
+                write(CHUNKS, bytes(CHUNKS_BYTES, 100 + saves));
                 writePlayer(100 + saves);
             } catch (Exception exception) {
                 throw new IllegalStateException(exception);

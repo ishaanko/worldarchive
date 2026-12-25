@@ -200,8 +200,10 @@ final class FileSystemBackupCaptureFactoryTest {
         Path a = Files.writeString(world.resolve("a.dat"), "before", StandardCharsets.UTF_8);
         Files.setLastModifiedTime(a, FileTime.from(Instant.now().minus(Duration.ofHours(1))));
         Files.writeString(world.resolve("b.dat"), "stable", StandardCharsets.UTF_8);
+        Files.writeString(world.resolve("level.dat"), "level", StandardCharsets.UTF_8);
+        WorldSaver saver = () -> Optional.of(WorldTree.afterSave(world));
 
-        try (CapturedBackup captured = capture(factory(sameTickWrite(a)), () -> Optional.of(WorldTree.afterSave(world)), world)) {
+        try (CapturedBackup captured = capture(factory(sameTickWrite(a)), saver, world)) {
             assertEquals("after!", Files.readString(captured.capture().worldDirectory().resolve("a.dat")));
         }
     }

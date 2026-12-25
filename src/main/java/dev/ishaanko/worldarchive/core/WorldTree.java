@@ -22,13 +22,16 @@ import java.util.stream.IntStream;
 
 /** One walk of a world folder. It refuses whatever another operating system could not restore, naming the path. */
 public record WorldTree(List<Folder> folders, List<SourceFile> files, long byteCount, FileTime newestModified) {
-    /** File times advance in steps of up to 16 ms on Windows; a write after this pause has a later time. */
+    /** File times advance in steps of up to 16 ms on Windows, and of up to 2 seconds on FAT32 and other old disks. */
     private static final long CLOCK_STEP_MILLIS = 20;
+    private static final long COARSE_CLOCK_STEP_MILLIS = 2_000;
     private static final int STATE_READERS = 8;
 
     /** Call it on the server thread right after a full save, so the game cannot write before every file is read. */
     public static WorldTree afterSave(Path world) throws IOException, InterruptedException {
-        Thread.sleep(CLOCK_STEP_MILLIS);
+        // A write after this pause has a later time than the save's own writes. The save always writes level.dat.
+        boolean wholeSeconds = Files.getLastModifiedTime(world.resolve("level.dat")).toInstant().getNano() == 0;
+        Thread.sleep(wholeSeconds ? COARSE_CLOCK_STEP_MILLIS : CLOCK_STEP_MILLIS);
         WorldTree listed = scan(world);
         SourceFile[] files = listed.files.toArray(SourceFile[]::new);
         ParallelWork.forEach(IntStream.range(0, files.length).boxed().toList(), STATE_READERS, index ->

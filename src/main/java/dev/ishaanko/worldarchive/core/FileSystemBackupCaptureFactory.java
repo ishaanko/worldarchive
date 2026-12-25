@@ -184,14 +184,15 @@ public final class FileSystemBackupCaptureFactory {
 
         /**
          * The copy holds the world as of the save. A write after a file's copy does no harm, so the files that the
-         * game still writes while autosave is paused go first: all but the region files, and the small ones first.
+         * game still writes while autosave is paused go first: all but the region files, and those that the save has
+         * just written before the others, because the game writes the same ones again.
          */
         private WorldInventory copySaved(WorldTree saved) throws IOException, InterruptedException {
             matchFolders(saved);
             ByteProgress progress = new ByteProgress(listener, saved.byteCount());
             List<SourceFile> gameWritesFirst = saved.files().stream()
                     .sorted(Comparator.comparing(Copy::isInRegionFolder)
-                            .thenComparingLong(file -> file.state().size()))
+                            .thenComparing(file -> file.state().modified(), Comparator.reverseOrder()))
                     .toList();
             ParallelWork.forEach(gameWritesFirst, WORKERS, file -> copyAsSaved(file, progress));
             return inventory(saved);

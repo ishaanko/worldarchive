@@ -45,6 +45,8 @@ public final class LiveWorldBackups {
     private final Map<WorldId, Notice> warnings = new ConcurrentHashMap<>();
     private final AtomicInteger exitBackups = new AtomicInteger();
     private Session session;
+    // The last world that closed after its final save, as long as it was not opened again.
+    private Session lastClosed;
     private boolean closed;
 
     public LiveWorldBackups(
@@ -66,7 +68,9 @@ public final class LiveWorldBackups {
         Path world = server.worldDirectory();
         Runnable stale;
         synchronized (lock) {
+            // A server that failed while it stopped never reported it, and must not be asked for another save.
             stale = stopWaiting("The previous world closed before its backup could start");
+            session = null;
         }
         stale.run();
         try {
@@ -75,6 +79,12 @@ public final class LiveWorldBackups {
             }
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
+        }
+        Path opened = realPath(world);
+        synchronized (lock) {
+            if (lastClosed != null && lastClosed.realWorld.equals(opened)) {
+                lastClosed = null;
+            }
         }
     }
 
@@ -132,14 +142,14 @@ public final class LiveWorldBackups {
             }
             ended = session;
             exitWanted = ended.exitWanted;
-            ended.closedAfterSave = ended.finalSaveDone;
+            lastClosed = ended.finalSaveDone ? ended : null;
             nextSave = ended.nextSave;
             session = null;
         }
         if (nextSave != null) {
-            answerWithoutServer(ended, nextSave);
+            answerWithoutServer(ended.finalSaveDone, nextSave);
         }
-        if (exitWanted && ended.closedAfterSave) {
+        if (exitWanted && ended.finalSaveDone) {
             startExitBackup(ended);
         } else if (exitWanted) {
             reports.exitNotMade(BackgroundNotices.saveMissing());
@@ -286,8 +296,8 @@ public final class LiveWorldBackups {
     }
 
     /** After the final save nothing writes the world, so the backup can go on and copy it as a closed one. */
-    private static void answerWithoutServer(Session ended, CompletableFuture<Optional<WorldTree>> save) {
-        if (ended.closedAfterSave) {
+    private static void answerWithoutServer(boolean closedAfterSave, CompletableFuture<Optional<WorldTree>> save) {
+        if (closedAfterSave) {
             save.complete(Optional.empty());
         } else {
             save.completeExceptionally(new IllegalStateException(CLOSED_UNSAVED));
@@ -590,7 +600,6 @@ public final class LiveWorldBackups {
         private CompletableFuture<Optional<WorldTree>> nextSave;
         private boolean exitWanted;
         private boolean finalSaveDone;
-        private boolean closedAfterSave;
         private Boolean autoSaveBefore;
 
         private Session(LiveServer server, BackupWorldSelection selection, Path realWorld, long now) {
@@ -696,12 +705,14 @@ public final class LiveWorldBackups {
         private CompletableFuture<Optional<WorldTree>> requestSave() {
             CompletableFuture<Optional<WorldTree>> save = new CompletableFuture<>();
             boolean open;
+            boolean closedAfterSave;
             synchronized (lock) {
                 open = LiveWorldBackups.this.session == session && !closed;
+                closedAfterSave = lastClosed == session;
                 session.nextSave = open ? save : null;
             }
             if (!open) {
-                answerWithoutServer(session, save);
+                answerWithoutServer(closedAfterSave, save);
                 return save;
             }
             try {
