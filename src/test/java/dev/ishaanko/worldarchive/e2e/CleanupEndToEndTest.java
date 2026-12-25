@@ -55,6 +55,7 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 class CleanupEndToEndTest {
@@ -392,13 +393,18 @@ class CleanupEndToEndTest {
         engine = start(withLimit(world, StoragePolicy.MAXIMUM_BUDGET_BYTES));
         engine.backupNow(world, BackupTrigger.MANUAL);
         long bytes = await(engine.cleanup.overview(world.id())).gitBytes();
-        Path objects = engine.git.repositoryFor(world.id()).resolve("lfs/objects");
+        Path repository = engine.git.repositoryFor(world.id());
+        Path objects = repository.resolve("lfs/objects");
+        // Windows opens what is inside a folder that it may not list.
+        List<Path> folders = OS.WINDOWS.isCurrentOs() ? List.of(objects) : List.of(objects, repository.getParent());
 
-        try (AutoCloseable _ = unreadable(objects)) {
-            Assumptions.assumeFalse(Files.isReadable(objects), "this user can read every folder");
-            ExecutionException failure = assertThrows(ExecutionException.class,
-                    () -> await(engine.cleanup.overview(world.id())));
-            assertInstanceOf(AccessDeniedException.class, failure.getCause());
+        for (Path folder : folders) {
+            try (AutoCloseable _ = unreadable(folder)) {
+                Assumptions.assumeFalse(Files.isReadable(folder), "this user can read every folder");
+                ExecutionException failure = assertThrows(ExecutionException.class,
+                        () -> await(engine.cleanup.overview(world.id())));
+                assertInstanceOf(AccessDeniedException.class, failure.getCause());
+            }
         }
 
         assertEquals(bytes, await(engine.cleanup.overview(world.id())).gitBytes());
