@@ -35,6 +35,7 @@ public final class LfsTestServer implements AutoCloseable {
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
     private final HttpServer server;
     private volatile int answers = Integer.MAX_VALUE;
+    private volatile boolean silent;
     private final AtomicInteger room = new AtomicInteger(Integer.MAX_VALUE);
     private volatile Duration delay = Duration.ZERO;
 
@@ -64,6 +65,12 @@ public final class LfsTestServer implements AutoCloseable {
         answers = uploads.size() + uploadsFromNow;
     }
 
+    /** After these uploads, nothing gets an answer, not even a question about objects that are here. */
+    public void silentAfter(int uploadsFromNow) {
+        hangAfter(uploadsFromNow);
+        silent = true;
+    }
+
     /** An upload waits this long for its answer, and its object is not stored before that. */
     void answerAfter(Duration time) {
         delay = time;
@@ -74,6 +81,14 @@ public final class LfsTestServer implements AutoCloseable {
     }
 
     private void batch(HttpExchange exchange) throws IOException {
+        if (silent && uploads.size() >= answers) {
+            try {
+                closed.await();
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+            }
+            return;
+        }
         JsonObject request = JsonParser.parseReader(
                 new InputStreamReader(exchange.getRequestBody(), StandardCharsets.UTF_8)).getAsJsonObject();
         JsonArray objects = new JsonArray();

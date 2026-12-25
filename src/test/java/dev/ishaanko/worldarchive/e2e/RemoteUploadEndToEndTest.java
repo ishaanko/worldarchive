@@ -260,9 +260,22 @@ class RemoteUploadEndToEndTest {
     /** The branches fit in one push only without main, which one backup alone would have moved. */
     @Test
     void aRemoteThatLimitsTheBranchesOfOnePushStillMovesItsMain() throws Exception {
+        assertMainMovesUnder("true", "Limited");
+    }
+
+    /** No answer about main is not a refusal of it. */
+    @Test
+    void mainStillMovesWhenTheConnectionDropsDuringItsOwnPush() throws Exception {
+        Path once = root.resolve("once");
+        assertMainMovesUnder("grep -q refs/heads/backups/ $refs || [ -e '" + once + "' ] || { touch '" + once
+                + "'; kill -9 $PPID; }", "Dropped");
+    }
+
+    private void assertMainMovesUnder(String script, String name) throws Exception {
         Path remote = bareRepository(root.resolve("limited.git"));
-        hook(remote, "pre-receive", "[ $(wc -l) -le 3 ]");
-        TestWorld world = TestWorld.create(root.resolve("saves"), "Limited");
+        hook(remote, "pre-receive", "refs='" + root.resolve("refs") + "'; cat > $refs\n"
+                + "[ $(wc -l < $refs) -le 3 ] || exit 1\n" + script + "\nexit 0");
+        TestWorld world = TestWorld.create(root.resolve("saves"), name);
         engine = start(remoteConfig(world, remote, RemoteUpload.ONLY_WITH_SYNC));
         List<BackupId> made = backups(world, 3);
 
@@ -398,6 +411,29 @@ class RemoteUploadEndToEndTest {
             assertEquals(SyncStatus.PENDING, listed(result.backupId()).syncStatus());
         }
         assertEquals(3, Files.readAllLines(waits).size(), "the group and two backups on their own");
+    }
+
+    /** Only the large file server is silent, so the backups it took before that still get their branches. */
+    @Test
+    void aHangPartWayThroughAGroupKeepsTheBackupsBeforeIt() throws Exception {
+        Path remote = bareRepository(root.resolve("partway.git"));
+        TestWorld world = TestWorld.create(root.resolve("saves"), "Partway");
+        engine = start(remoteConfig(world, remote, RemoteUpload.ONLY_WITH_SYNC));
+        List<BackupId> made = backups(world, 2);
+        int objects = storedHere(world).size();
+        made.addAll(backups(world, 5).subList(2, 5));
+        try (LfsTestServer server = new LfsTestServer()) {
+            git(engine.git.repositoryFor(world.id()), "config", "lfs.url", server.url());
+            server.silentAfter(objects);
+
+            impatientSync(world, remote, made);
+        }
+
+        assertEquals(made.subList(0, 2), List.copyOf(remoteBranches(remote).keySet()));
+        for (BackupId backupId : made) {
+            assertEquals(made.indexOf(backupId) < 2 ? SyncStatus.SYNCED : SyncStatus.PENDING,
+                    listed(backupId).syncStatus());
+        }
     }
 
     /** The remote is silent once; two damaged backups after that must not pass for a silent remote. */

@@ -247,7 +247,7 @@ final class GitRemote {
                 if (!backup.getValue().isEmpty() && !pushLfsObjects(backup.getValue())) {
                     throw new GitStorageException("Git LFS did not report every large file as uploaded");
                 }
-            } catch (GitStorageException exception) {
+            } catch (GitStorageException | GitCommandTimeoutException exception) {
                 LOGGER.warn("Sync: from backup {} on, the {} backups of world {} go alone: {}",
                         backup.getKey().backupId(), group.size(), worldId, SafeText.from(exception, "", 512));
                 break;
@@ -412,7 +412,10 @@ final class GitRemote {
                 outcome = refOutcomes(result.standardOutput());
                 // A host that limits the branches of one push may take main now, as it would after a single backup.
                 if (publications.size() > 1 && tookBranches(outcome, publications)) {
-                    tryPush(leases, List.of(newest.refName() + ":" + MAIN));
+                    GitCommandResult main = tryPush(leases, List.of(newest.refName() + ":" + MAIN));
+                    if (!refOutcomes(main.standardOutput()).containsKey(MAIN)) {
+                        throw new GitStorageException(GitRepository.failureMessage(main));
+                    }
                 }
             }
         }
