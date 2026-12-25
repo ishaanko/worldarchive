@@ -33,7 +33,9 @@ final class CaptureWorkspace {
     /** Never open the lock file of one of these again: closing any channel on it releases this process's POSIX lock. */
     private static final Set<String> LOCAL_OWNERS = ConcurrentHashMap.newKeySet();
     private final Path root;
-    private final String owner = UUID.randomUUID().toString();
+
+    /** Set once {@link #ownerLock} is held. Guarded by this. */
+    private String owner;
 
     /** Guarded by this, and never closed: the lock must last as long as the process. */
     private FileChannel ownerLock;
@@ -112,17 +114,24 @@ final class CaptureWorkspace {
     private synchronized Path ownFolder() throws IOException {
         if (ownerLock == null) {
             Files.createDirectories(root);
-            FileChannel channel = FileChannel.open(
-                    root.resolve(owner + LOCK_SUFFIX),
-                    StandardOpenOption.CREATE_NEW,
-                    StandardOpenOption.WRITE);
+            // A new name for each try, so what a failed try leaves behind cannot block the next one.
+            String candidate = UUID.randomUUID().toString();
+            Path lockFile = root.resolve(candidate + LOCK_SUFFIX);
+            // Before the file exists, so a cleanup in this process never opens it.
+            LOCAL_OWNERS.add(candidate);
+            FileChannel channel = FileChannel.open(lockFile, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
             try {
+                // Cancelling a backup interrupts this thread, which closes the channel and fails the lock.
                 channel.lock();
             } catch (IOException | RuntimeException exception) {
-                channel.close();
+                try (channel) {
+                    Files.deleteIfExists(lockFile);
+                } catch (IOException cleanupFailure) {
+                    exception.addSuppressed(cleanupFailure);
+                }
                 throw exception;
             }
-            LOCAL_OWNERS.add(owner);
+            owner = candidate;
             ownerLock = channel;
         }
         // Created again if someone deleted it while the game ran.

@@ -27,6 +27,7 @@ import dev.ishaanko.worldarchive.model.ProgressListener;
 import dev.ishaanko.worldarchive.model.SyncStatus;
 import dev.ishaanko.worldarchive.ui.model.BackupRow;
 import dev.ishaanko.worldarchive.ui.model.BackupText;
+import dev.ishaanko.worldarchive.ui.model.DeleteBatchSummary;
 import dev.ishaanko.worldarchive.ui.model.SyncBatch;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -299,6 +300,41 @@ class RemoteUploadEndToEndTest {
                 .map(record -> record.manifest().backupId())
                 .toList());
         assertEquals(remoteRefs, git(remote, "for-each-ref"));
+    }
+
+    /** The former remote still holds the backups, so the delete must not read as if every copy were gone. */
+    @Test
+    void deletingAfterTheRemoteAddressChangedSaysTheFormerRemoteMayKeepItsCopy() throws Exception {
+        Path former = bareRepository(root.resolve("former.git"));
+        Path current = bareRepository(root.resolve("current.git"));
+        TestWorld world = TestWorld.create(root.resolve("saves"), "Moved");
+        engine = start(remoteConfig(world, former, RemoteUpload.EVERY_BACKUP));
+        BackupId storedHere = backup(world, 1).backupId();
+        engine.clock.advance(Duration.ofHours(1));
+        BackupId failedToMove = backup(world, 2).backupId();
+        engine.clock.advance(Duration.ofHours(1));
+        BackupId remoteOnly = backup(world, 3).backupId();
+        assertTrue(await(engine.git.deleteLocalSnapshot(world.id(), remoteOnly)));
+        engine.close();
+        engine = start(remoteConfig(world, current, RemoteUpload.EVERY_BACKUP));
+        engine.clock.advance(Duration.ofHours(3));
+        BackupId onCurrent = backup(world, 4).backupId();
+        Path away = Files.move(current, root.resolve("current-away.git"));
+        await(engine.recovery.syncBackup(failedToMove, ProgressListener.NO_OP));
+        Files.move(away, current);
+        assertEquals(SyncStatus.PENDING, listed(failedToMove).syncStatus());
+
+        for (BackupId backupId : List.of(storedHere, failedToMove, remoteOnly)) {
+            BackupRow row = BackupRow.from(engine.catalog.find(backupId).orElseThrow());
+            BackupResult deleted = engine.delete(backupId, ProgressListener.NO_OP);
+            String shown = DeleteBatchSummary.from(List.of(deleted), List.of(row)).shown().getLast().reason();
+            assertTrue(shown.endsWith("that copy is still there."), shown);
+        }
+        BackupResult everywhere = engine.delete(onCurrent, ProgressListener.NO_OP);
+
+        assertEquals(Optional.empty(), gitCopy(everywhere).message());
+        assertEquals(List.of(storedHere, failedToMove, remoteOnly), List.copyOf(remoteBranches(former).keySet()));
+        assertEquals(List.of(), List.copyOf(remoteBranches(current).keySet()));
     }
 
     private BackupResult backup(TestWorld world, int seed) throws Exception {
