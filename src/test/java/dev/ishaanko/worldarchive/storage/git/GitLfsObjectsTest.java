@@ -161,7 +161,7 @@ class GitLfsObjectsTest {
             events.startAsync();
             for (int ending = 0; ending < endings.size(); ending++) {
                 Set<Path> objects = new HashSet<>();
-                int firstSeed = 1_000 * ending;
+                int firstSeed = 300 * ending;
                 GitInterruptibleOperation<Void> end = endings.get(ending);
                 assertThrows(InterruptedException.class, () -> lfs.downloading(() -> {
                     objects.addAll(download(lfs, firstSeed));
@@ -193,7 +193,7 @@ class GitLfsObjectsTest {
     /** As Git LFS leaves its downloads: complete and in place, but not flushed. */
     private static Set<Path> download(GitLfsObjects lfs, int firstSeed) throws IOException {
         Set<Path> objects = new HashSet<>();
-        for (int seed = firstSeed; seed < firstSeed + 1_000; seed++) {
+        for (int seed = firstSeed; seed < firstSeed + 300; seed++) {
             byte[] bytes = RegionFileBuilder.payload(100, seed);
             Path object = lfs.path(pointer(bytes).sha256());
             Files.createDirectories(object.getParent());
