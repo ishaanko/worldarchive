@@ -8,6 +8,9 @@
   of 11.1 on a computer with 16 logical processors. With fewer processors the gain is smaller.
 - Uploading the next Git backup of a large world to a distant remote usually takes less time,
   because WorldArchive asks the remote about its files in four parts at once.
+- Sync of many waiting backups is several times faster, because WorldArchive uploads up to ten of
+  them together and asks the remote about the files they share only once. When the remote stops
+  answering, Sync gives up after a few waits instead of waiting for every backup.
 - With Git backups of many worlds, the backup list is brought up to date sooner after the game
   starts, because several worlds are read at once.
 - The world list marks worlds that are near or over their storage limit without starting Git or
@@ -56,6 +59,8 @@
 - An upload to a Git remote that stopped answering could block verify, restore and the next
   backup of that world for a long time. It now stops after about 5 to 7 minutes without progress.
   The backup then shows "Remote sync pending", and **Sync** tries the upload again.
+- On a very slow connection, uploading a large world now rarely has to send a large file again
+  from the start.
 - "Find Backups in Repository" on the Import screen stayed grey after an address was entered,
   until the window was resized.
 
