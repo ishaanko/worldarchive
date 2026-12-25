@@ -10,6 +10,47 @@
   reading the backup list again for each world. With many worlds that have a limit, the marks
   appear much sooner. A world near or over its limit is now also marked when Git cannot read its
   backups.
+- ZIP backups pack region files with much less processor time. Archives of a typical world are
+  about 0.7% larger.
+- The Storage screen finds backups in the old Git format with far fewer Git processes: 2 instead
+  of 102 for a world with 101 backups that are all in the new format.
+- Closing the game soon after it started no longer waits for the backup scan or for the removal
+  of world copies that a crash left behind. The next start does both again.
+- The ZIP folder can be changed to a folder that already holds all the listed ZIP backups, for
+  example after the settings were reset or a drive got a new letter. If only some of them are
+  there, WorldArchive says how many and changes nothing.
+
+### Fixed
+
+- A world that was open in another game window could be backed up from the world list in the
+  middle of a save. WorldArchive now asks you to close it there first.
+- The first upload to a repository that already had other content replaced its `main` branch.
+  Backups now go to their own branches, and `main` moves only when WorldArchive wrote it.
+- Cleanup deleted the local Git copy of a protected backup even when its ZIP archive was
+  damaged. The backup now keeps both copies, and the result says why.
+- Freeing space after a delete or cleanup could remove files that other Git backups still use
+  when Git could not read part of the repository. A finished delete is also no longer reported
+  as failed when its space cannot be freed.
+- Cancelling the first backup after starting the game could make every later backup fail until
+  the game was restarted.
+- Deleting a converted backup reported success while a protected `main` on the remote still
+  showed the backup.
+- Deleting a ZIP backup reported success when WorldArchive's default ZIP folder did not exist,
+  for example right after the settings were reset, although the archive was still in the folder
+  used before. The delete now fails and the backup stays in the list.
+- Deleting a backup when only one of its two copies could be deleted said "No backups were
+  deleted". It now says which copy was deleted, which is left, and what to do.
+- Deleting a backup after the world's Git remote address changed now says that a copy at the
+  earlier address may still be there.
+- Sync counted backups as uploaded that it never sent. It now says how many were uploaded or
+  already on the remote, and how many were not sent because they are imported or have no copy on
+  this computer.
+- Making a new world with the same folder name as a deleted one dropped the deleted world's ZIP
+  folder and remote address, and could block saving settings.
+- Git backups, syncs, and deletes of a world failed on Windows after Git was stopped while it
+  wrote a pack file.
+- "Find Backups in Repository" on the Import screen stayed grey after an address was entered,
+  until the window was resized.
 
 ## 0.6.0 (2026-12-21)
 
