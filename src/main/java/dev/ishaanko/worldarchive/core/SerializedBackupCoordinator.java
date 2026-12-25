@@ -8,6 +8,7 @@ import dev.ishaanko.worldarchive.model.BackupOperation;
 import dev.ishaanko.worldarchive.model.BackupRecord;
 import dev.ishaanko.worldarchive.model.BackupResult;
 import dev.ishaanko.worldarchive.model.DestinationResult;
+import dev.ishaanko.worldarchive.model.DestinationStatus;
 import dev.ishaanko.worldarchive.model.DestinationType;
 import dev.ishaanko.worldarchive.model.OperationId;
 import dev.ishaanko.worldarchive.model.OperationPhase;
@@ -91,7 +92,7 @@ public final class SerializedBackupCoordinator {
             return CompletableFuture.completedFuture(
                     new BackupResult(BackupId.create(), request.worldId(), List.of(), clock.instant()));
         }
-        Operation operation = new Operation(request, backends, listener);
+        Operation operation = new Operation(request, BackupId.create(), backends, listener);
         operation.lane.add();
         operation.attach(AsyncTasks.supplyInterruptible(executor, () -> capture(operation, saver, mark)))
                 .whenComplete((capture, failure) -> {
@@ -103,6 +104,33 @@ public final class SerializedBackupCoordinator {
                         finish(operation, null, failure);
                     }
                 });
+        return operation.result;
+    }
+
+    /**
+     * Finishes an exit backup of an earlier game from its private copy, never from the world. A try that makes no copy
+     * leaves it for the next start while the record allows one.
+     *
+     * @param listed whether the backup list named the backup before. If it no longer does, the player deleted it.
+     */
+    public CompletableFuture<BackupResult> finishExitBackup(
+            CreateBackupRequest request, ExitRecord exit, BackupCapture copy, boolean listed, ProgressListener listener) {
+        Operation operation = new Operation(request, exit.backupId(), destinationSelector.select(request), listener);
+        operation.capture = new CapturedBackup(copy, new CaptureWorkspace.Lease(copy.worldDirectory(), Optional.of(exit)));
+        operation.finishing = true;
+        operation.listed = listed;
+        operation.lane.add();
+        operation.attach(AsyncTasks.supplyInterruptible(executor, () -> {
+            captureFactory.requireIntact(copy, (completed, total) ->
+                    operation.report(OperationPhase.VERIFYING, completed, total, "Checking the copy of the world"));
+            return operation.capture;
+        })).whenComplete((capture, failure) -> {
+            if (failure == null) {
+                enqueue(operation, capture);
+            } else {
+                finish(operation, null, failure);
+            }
+        });
         return operation.result;
     }
 
@@ -181,7 +209,7 @@ public final class SerializedBackupCoordinator {
                 operation.permit = permit;
                 capture = operation.cancelRequested ? null : operation.capture.capture();
             }
-            if (capture == null) {
+            if (capture == null || operation.listed && catalog.find(operation.backupId).isEmpty()) {
                 finish(operation, null, cancellation());
                 return;
             }
@@ -252,11 +280,34 @@ public final class SerializedBackupCoordinator {
             throw new BackupNotListedException(exception);
         }
         try {
+            if (operation.finishing && hasNewerBackup(capture.manifest())) {
+                return;
+            }
             inventoryStore.save(operation.request.worldId(), capture.inventory());
         } catch (IOException exception) {
             operation.report(OperationPhase.PUBLISHING, bytes, bytes,
                     "The file list for the next backup could not be saved.");
         }
+    }
+
+    private boolean hasNewerBackup(BackupManifest manifest) throws IOException {
+        return catalog.list(manifest.worldId()).stream()
+                .anyMatch(other -> other.manifest().createdAt().isAfter(manifest.createdAt()));
+    }
+
+    /** Only a game that closes shuts the executor down, and then it cuts off what still runs. */
+    private boolean leavesForNextStart(
+            Operation operation, CapturedBackup capture, BackupResult result, Throwable failure) {
+        Optional<ExitRecord> exit = capture.lease().exit().filter(ExitRecord::isComplete);
+        if (exit.isEmpty() || operation.cancelRequested
+                || failure instanceof CancellationException || failure instanceof DamagedCopyException) {
+            return false;
+        }
+        if (executor.isShutdown()) {
+            return result == null || result.destinations().stream()
+                    .anyMatch(destination -> destination.status() == DestinationStatus.FAILED);
+        }
+        return operation.finishing && (result == null || !result.hasCopy()) && exit.get().mayTryAgain();
     }
 
     private void finish(Operation operation, BackupResult result, Throwable failure) {
@@ -281,7 +332,7 @@ public final class SerializedBackupCoordinator {
                 lane.writer = next;
             }
         }
-        if (capture != null) {
+        if (capture != null && !leavesForNextStart(operation, capture, result, failure)) {
             try {
                 capture.close();
             } catch (IOException exception) {
@@ -363,7 +414,7 @@ public final class SerializedBackupCoordinator {
 
     private final class Operation {
         private final OperationId operationId = OperationId.create();
-        private final BackupId backupId = BackupId.create();
+        private final BackupId backupId;
         private final CreateBackupRequest request;
         private final List<BackupBackend> backends;
         private final ProgressListener listener;
@@ -373,11 +424,17 @@ public final class SerializedBackupCoordinator {
             // failure.
             @Override
             public boolean cancel(boolean mayInterruptIfRunning) {
+                CapturedBackup cancelledCapture;
                 synchronized (lane) {
                     if (stage != Stage.RUNNING) {
                         return false;
                     }
                     cancelRequested = true;
+                    cancelledCapture = capture;
+                }
+                // At once, so a game that is killed right after the click does not finish the backup at its next start.
+                if (cancelledCapture != null) {
+                    cancelledCapture.lease().forget();
                 }
                 boolean cancelled = super.cancel(mayInterruptIfRunning);
                 stopWork();
@@ -389,9 +446,16 @@ public final class SerializedBackupCoordinator {
         private volatile boolean cancelRequested;
         private CapturedBackup capture;
         private WorldOperationGate.Permit permit;
+        private boolean finishing;
+        private boolean listed;
 
-        private Operation(CreateBackupRequest request, List<BackupBackend> backends, ProgressListener listener) {
+        private Operation(
+                CreateBackupRequest request,
+                BackupId backupId,
+                List<BackupBackend> backends,
+                ProgressListener listener) {
             this.request = request;
+            this.backupId = backupId;
             this.backends = backends;
             this.listener = listener;
             this.lane = lane(request.worldId());

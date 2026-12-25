@@ -5,6 +5,7 @@ import dev.ishaanko.worldarchive.core.WorldTree.Folder;
 import dev.ishaanko.worldarchive.core.WorldTree.SourceFile;
 import dev.ishaanko.worldarchive.model.BackupId;
 import dev.ishaanko.worldarchive.model.BackupManifest;
+import dev.ishaanko.worldarchive.model.BackupTrigger;
 import dev.ishaanko.worldarchive.model.CaptureProgressListener;
 import dev.ishaanko.worldarchive.model.GameVersionStamp;
 import dev.ishaanko.worldarchive.support.Digests;
@@ -71,9 +72,10 @@ public final class FileSystemBackupCaptureFactory {
             CaptureProgressListener progressListener)
             throws IOException, InterruptedException {
         Path world = realWorld(request.worldDirectory());
-        CaptureWorkspace.Lease lease = workspace.open(world);
+        CaptureWorkspace.Lease lease = workspace.open(world, backupId, request.trigger() == BackupTrigger.WORLD_EXIT);
         try {
-            WorldInventory inventory = new Copy(world, saver, mark, lease.path(), progressListener).untilStable();
+            Copy copy = new Copy(world, saver, mark, lease.path(), progressListener);
+            WorldInventory inventory = copy.untilStable();
             BackupManifest manifest = BackupManifest.create(
                     backupId,
                     request.worldId(),
@@ -87,6 +89,7 @@ public final class FileSystemBackupCaptureFactory {
                     inventory.contentSha256(),
                     inventory.inventorySha256(),
                     gameVersion);
+            lease.exit().ifPresent(exit -> exit.complete(manifest, copy.stagedFolders, inventory));
             return new CapturedBackup(new BackupCapture(lease.path(), manifest, inventory), lease);
         } catch (IOException | InterruptedException | RuntimeException | Error failure) {
             lease.closeAfterFailure(failure);
@@ -164,8 +167,25 @@ public final class FileSystemBackupCaptureFactory {
         }
     }
 
-    public void removeAbandonedCaptures() throws IOException {
-        workspace.removeAbandoned();
+    /** Returns the exit backups that ended games did not finish. No other game instance finishes them now. */
+    public List<ExitRecord> removeAbandonedCaptures() throws IOException {
+        return workspace.removeAbandoned();
+    }
+
+    /** Reads every file again: after a power loss, a file can miss what was written to it last. */
+    void requireIntact(BackupCapture copy, CaptureProgressListener listener) throws IOException, InterruptedException {
+        ByteProgress progress = new ByteProgress(listener, copy.inventory().byteCount());
+        ParallelWork.forEach(copy.inventory().files(), WORKERS, file -> {
+            Path path = PortablePath.resolveInside(copy.worldDirectory(), file.path());
+            try (InputStream input = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS)) {
+                if (!copyAndHash(input, OutputStream.nullOutputStream()).equals(new Digest(file.size(), file.sha256()))) {
+                    throw new DamagedCopyException(file.path());
+                }
+            } catch (NoSuchFileException missing) {
+                throw new DamagedCopyException(file.path());
+            }
+            progress.add(file.size());
+        });
     }
 
     private static Path realWorld(Path world) throws IOException {

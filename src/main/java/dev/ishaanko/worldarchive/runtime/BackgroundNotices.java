@@ -18,6 +18,19 @@ public final class BackgroundNotices {
         return notice(Notice.Severity.WARNING, "screen.worldarchive.notice.exit_started");
     }
 
+    public static Notice finishStarted(String worldName) {
+        return new Notice(Notice.Severity.WARNING, "screen.worldarchive.notice.finish_started", List.of(worldName));
+    }
+
+    public static Notice finishDone(String worldName) {
+        return new Notice(Notice.Severity.SUCCESS, "screen.worldarchive.notice.finish_done", List.of(worldName));
+    }
+
+    /** From an outcome without a copy, whose private copy waits for the next start. */
+    public static Notice finishLater(Notice notMade) {
+        return new Notice(Notice.Severity.WARNING, "screen.worldarchive.notice.finish_later", notMade.arguments());
+    }
+
     public static Notice exitOutcome(BackupResult result, Throwable failure) {
         if (AsyncTasks.isCancellation(failure)) {
             return notice(Notice.Severity.WARNING, "screen.worldarchive.notice.exit_cancelled");

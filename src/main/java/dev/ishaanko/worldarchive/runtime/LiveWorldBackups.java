@@ -1,23 +1,33 @@
 package dev.ishaanko.worldarchive.runtime;
 
+import dev.ishaanko.worldarchive.config.WorldConfig;
+import dev.ishaanko.worldarchive.core.BackupCapture;
 import dev.ishaanko.worldarchive.core.CreateBackupRequest;
+import dev.ishaanko.worldarchive.core.DamagedCopyException;
+import dev.ishaanko.worldarchive.core.ExitRecord;
 import dev.ishaanko.worldarchive.core.FileSystemBackupCaptureFactory.CopyMark;
 import dev.ishaanko.worldarchive.core.WorldSaver;
 import dev.ishaanko.worldarchive.core.WorldTree;
+import dev.ishaanko.worldarchive.model.BackupManifest;
+import dev.ishaanko.worldarchive.model.BackupRecord;
 import dev.ishaanko.worldarchive.model.BackupResult;
 import dev.ishaanko.worldarchive.model.BackupTrigger;
 import dev.ishaanko.worldarchive.model.ProgressListener;
 import dev.ishaanko.worldarchive.model.SafeText;
 import dev.ishaanko.worldarchive.model.WorldId;
+import dev.ishaanko.worldarchive.support.AsyncTasks;
 import dev.ishaanko.worldarchive.ui.model.BackupWorldContext;
 import dev.ishaanko.worldarchive.ui.model.BackupWorldSelection;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Queue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -44,6 +54,7 @@ public final class LiveWorldBackups {
     private final Object lock = new Object();
     private final Map<WorldId, Notice> warnings = new ConcurrentHashMap<>();
     private final AtomicInteger exitBackups = new AtomicInteger();
+    private final Queue<Unfinished> unfinished = new ConcurrentLinkedQueue<>();
     private Session session;
     private boolean closed;
 
@@ -219,8 +230,116 @@ public final class LiveWorldBackups {
         return Optional.ofNullable(warnings.get(worldId));
     }
 
-    public boolean exitBackupsRunning() {
-        return exitBackups.get() > 0;
+    public int exitBackupsRunning() {
+        return exitBackups.get();
+    }
+
+    /** The exit backups that earlier games did not finish. Call it before the player can delete a backup. */
+    public void addUnfinished(List<ExitRecord> exits) {
+        for (ExitRecord exit : exits) {
+            unfinished.add(new Unfinished(exit, listed(exit).isPresent()));
+        }
+    }
+
+    /** Call it when the backup list is up to date and Git is checked; what settings hold up now waits for a next call. */
+    public void finishUnfinished() {
+        for (Unfinished next = unfinished.poll(); next != null; next = unfinished.poll()) {
+            Unfinished backup = next;
+            ConfigurationGate.Permit permit;
+            try {
+                permit = graph.gate().enterWork();
+            } catch (IllegalStateException settingsBeingSaved) {
+                unfinished.add(backup);
+                return;
+            }
+            AsyncTasks.supplyChecked(graph.executor(), () -> finish(backup, permit)).whenComplete((started, failure) -> {
+                if (failure != null) {
+                    LOGGER.warn("An exit backup of an earlier game could not be finished now: {}",
+                            SafeText.from(failure, "no reason was given", 300));
+                }
+                if (failure != null || !started) {
+                    permit.close();
+                }
+            });
+        }
+    }
+
+    private boolean finish(Unfinished backup, ConfigurationGate.Permit permit) throws IOException {
+        ExitRecord exit = backup.exit;
+        Optional<RuntimeState> current = graph.current();
+        if (current.isEmpty()) {
+            return false;
+        }
+        Optional<BackupCapture> copy = Optional.empty();
+        if (exit.mayTryAgain()) {
+            exit.countTry();
+            copy = exit.read();
+        }
+        if (copy.isEmpty()) {
+            exit.discard();
+            reports.exitNotMade(lost(exit));
+            return false;
+        }
+        RuntimeState state = current.get();
+        BackupManifest manifest = copy.get().manifest();
+        WorldId worldId = manifest.worldId();
+        // The world itself is never read here, so it may be gone. The settings only check its folder when they list it.
+        Path world = state.config().world(worldId).map(WorldConfig::path).orElse(copy.get().worldDirectory());
+        CreateBackupRequest request = new CreateBackupRequest(
+                worldId, world, manifest.worldName(), manifest.label(), manifest.trigger());
+        if (TriggerCheck.evaluate(state, resolver.storageIssue(), request)
+                instanceof TriggerCheck.Decision.Refused refused) {
+            if (!exit.mayTryAgain()) {
+                exit.discard();
+            }
+            reports.exitNotMade(finishOutcome(exit, manifest, null, new IllegalStateException(refused.message())));
+            return false;
+        }
+        CompletableFuture<Void> cancel = new CompletableFuture<>();
+        BackgroundReports.ExitReport report = reports.exitStarted(
+                BackgroundNotices.finishStarted(manifest.worldName()), () -> cancel.complete(null));
+        CompletableFuture<BackupResult> finished = state.coordinator().finishExitBackup(
+                request, exit, copy.get(), backup.listed || listed(exit).isPresent(), report);
+        finished.whenComplete((result, failure) ->
+                        ended(worldId, report, finishOutcome(exit, manifest, result, failure)))
+                .whenComplete((result, failure) -> state.releaseWhenIdle(permit, worldId));
+        cancel.thenRun(() -> finished.cancel(true));
+        return true;
+    }
+
+    private Notice finishOutcome(ExitRecord exit, BackupManifest manifest, BackupResult result, Throwable failure) {
+        if (failure instanceof DamagedCopyException) {
+            return lost(exit);
+        }
+        Notice outcome = BackgroundNotices.exitOutcome(result, failure);
+        return switch (outcome.severity()) {
+            case SUCCESS -> BackgroundNotices.finishDone(manifest.worldName());
+            case WARNING -> outcome;
+            case ERROR -> exit.mayTryAgain() ? BackgroundNotices.finishLater(outcome) : outcome;
+        };
+    }
+
+    /** Without its private copy, only what a destination finished before the game ended is left of the backup. */
+    private Notice lost(ExitRecord exit) {
+        return listed(exit).map(record -> BackgroundNotices.exitOutcome(record.result(), null))
+                .orElseGet(BackgroundNotices::exitInterrupted);
+    }
+
+    private Optional<BackupRecord> listed(ExitRecord exit) {
+        try {
+            return graph.catalog().find(exit.backupId());
+        } catch (IOException unreadable) {
+            return Optional.empty();
+        }
+    }
+
+    private void ended(WorldId worldId, BackgroundReports.ExitReport report, Notice outcome) {
+        report.finished(outcome);
+        if (outcome.severity() == Notice.Severity.SUCCESS) {
+            warnings.remove(worldId);
+        } else {
+            warnings.put(worldId, outcome);
+        }
     }
 
     public CompletableFuture<BackupResult> backUpOpenWorld(
@@ -419,19 +538,14 @@ public final class LiveWorldBackups {
             case TriggerCheck.Decision.Proceed proceed -> {
                 WorldId worldId = world.worldId();
                 CompletableFuture<Void> cancel = new CompletableFuture<>();
-                BackgroundReports.ExitReport report = reports.exitStarted(() -> cancel.complete(null));
+                BackgroundReports.ExitReport report = reports.exitStarted(
+                        BackgroundNotices.exitStarted(), () -> cancel.complete(null));
                 CompletableFuture<BackupResult> backup = state.coordinator()
                         .createBackup(proceed.request(), WorldSaver.CLOSED_WORLD, copying, () -> { }, report);
                 // Chained, so the outcome is reported before the permit that quitting waits for is released.
                 backup.whenComplete((result, failure) -> {
                     exitBackups.decrementAndGet();
-                    Notice outcome = BackgroundNotices.exitOutcome(result, failure);
-                    report.finished(outcome);
-                    if (outcome.severity() == Notice.Severity.SUCCESS) {
-                        warnings.remove(worldId);
-                    } else {
-                        warnings.put(worldId, outcome);
-                    }
+                    ended(worldId, report, BackgroundNotices.exitOutcome(result, failure));
                 }).whenComplete((result, failure) -> state.releaseWhenIdle(permit, worldId));
                 cancel.thenRun(() -> backup.cancel(true));
                 return true;
@@ -571,6 +685,10 @@ public final class LiveWorldBackups {
         } catch (IOException missing) {
             return world;
         }
+    }
+
+    /** @param listed whether the backup list named the backup when the game started */
+    private record Unfinished(ExitRecord exit, boolean listed) {
     }
 
     private static final class Session {

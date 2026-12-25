@@ -1,5 +1,6 @@
 package dev.ishaanko.worldarchive.core;
 
+import dev.ishaanko.worldarchive.model.BackupId;
 import dev.ishaanko.worldarchive.support.FileSystemSafety;
 import java.io.IOException;
 import java.nio.channels.FileChannel;
@@ -9,18 +10,25 @@ import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
+import java.util.Queue;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * The private folders that hold captures. Each process locks {@code <owner>.lock} beside its folder for as long as it
  * runs, so another game instance can tell a capture in use from one that a crash left behind.
  */
 final class CaptureWorkspace {
+    private static final Logger LOGGER = LoggerFactory.getLogger("WorldArchive");
     private static final String LOCK_SUFFIX = ".lock";
 
     private static final Pattern OWNER_ID = Pattern.compile(
@@ -32,6 +40,9 @@ final class CaptureWorkspace {
 
     /** Never open the lock file of one of these again: closing any channel on it releases this process's POSIX lock. */
     private static final Set<String> LOCAL_OWNERS = ConcurrentHashMap.newKeySet();
+
+    /** The locks of ended games whose exit backups this process finishes. Never closed, so no other instance does. */
+    private static final Queue<FileChannel> ADOPTED = new ConcurrentLinkedQueue<>();
     private final Path root;
 
     /** Set once {@link #ownerLock} is held. Guarded by this. */
@@ -44,62 +55,71 @@ final class CaptureWorkspace {
         this.root = root.toAbsolutePath().normalize();
     }
 
-    Lease open(Path world) throws IOException {
+    /** @param finishLater whether a later start may finish the backup when this game stops too early */
+    Lease open(Path world, BackupId backupId, boolean finishLater) throws IOException {
         requireOutside(world);
-        Path capture = ownFolder().resolve(UUID.randomUUID().toString());
+        Path capture = ownFolder().resolve(backupId.toString());
         Files.createDirectory(capture);
-        return new Lease(capture);
+        return new Lease(capture, finishLater ? Optional.of(ExitRecord.begin(capture, backupId)) : Optional.empty());
     }
 
-    void removeAbandoned() throws IOException {
+    /** Removes what ended games left behind, but for the exit backups that they did not finish. */
+    List<ExitRecord> removeAbandoned() throws IOException {
+        List<ExitRecord> unfinished = new ArrayList<>();
         List<Path> entries;
         try (Stream<Path> listed = Files.list(root)) {
             entries = listed.toList();
         } catch (NoSuchFileException exception) {
-            return;
+            return unfinished;
         }
-        IOException failure = null;
         for (Path entry : entries) {
             try {
-                removeIfAbandoned(entry);
+                unfinished.addAll(removeIfAbandoned(entry));
             } catch (IOException exception) {
-                if (failure == null) {
-                    failure = exception;
-                } else {
-                    failure.addSuppressed(exception);
-                }
+                LOGGER.warn("An old world copy could not be removed: {}", exception.toString());
             }
         }
-        if (failure != null) {
-            throw failure;
-        }
+        return unfinished;
     }
 
-    private void removeIfAbandoned(Path entry) throws IOException {
+    private List<ExitRecord> removeIfAbandoned(Path entry) throws IOException {
         String name = entry.getFileName().toString();
         if (LEGACY_CAPTURE.matcher(name).matches()) {
             FileSystemSafety.deleteTree(entry);
-            return;
+            return List.of();
         }
         String entryOwner = name.endsWith(LOCK_SUFFIX)
                 ? name.substring(0, name.length() - LOCK_SUFFIX.length())
                 : "";
         if (!OWNER_ID.matcher(entryOwner).matches() || LOCAL_OWNERS.contains(entryOwner)) {
-            return;
+            return List.of();
         }
         FileChannel channel;
         try {
             channel = FileChannel.open(entry, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
         } catch (IOException exception) {
-            return;
+            return List.of();
         }
-        try (channel) {
+        List<ExitRecord> unfinished = List.of();
+        try {
             if (!tryLock(channel)) {
-                return;
+                return unfinished;
             }
-            FileSystemSafety.deleteTree(root.resolve(entryOwner));
-            // Delete the lock file while holding it, so no instance sees a half-removed owner.
-            Files.deleteIfExists(entry);
+            Path folder = root.resolve(entryOwner);
+            unfinished = ExitRecord.in(folder);
+            if (unfinished.isEmpty()) {
+                FileSystemSafety.deleteTree(folder);
+                // Delete the lock file while holding it, so no instance sees a half-removed owner.
+                Files.deleteIfExists(entry);
+            }
+            return unfinished;
+        } finally {
+            if (unfinished.isEmpty()) {
+                channel.close();
+            } else {
+                LOCAL_OWNERS.add(entryOwner);
+                ADOPTED.add(channel);
+            }
         }
     }
 
@@ -156,10 +176,24 @@ final class CaptureWorkspace {
                 + "cannot be copied safely. Keep the WorldArchive folder outside the saves folder.");
     }
 
-    record Lease(Path path) implements AutoCloseable {
+    record Lease(Path path, Optional<ExitRecord> exit) implements AutoCloseable {
         @Override
         public void close() throws IOException {
-            FileSystemSafety.deleteTree(path);
+            if (exit.isPresent()) {
+                exit.get().discard();
+            } else {
+                FileSystemSafety.deleteTree(path);
+            }
+        }
+
+        void forget() {
+            try {
+                if (exit.isPresent()) {
+                    exit.get().delete();
+                }
+            } catch (IOException inUse) {
+                LOGGER.debug("The record of a cancelled exit backup goes with its copy: {}", inUse.toString());
+            }
         }
 
         void closeAfterFailure(Throwable failure) {

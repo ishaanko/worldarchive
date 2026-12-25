@@ -15,6 +15,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -47,6 +48,7 @@ public final class WorldArchiveRuntime {
     private final RuntimeBackgroundBackupMonitor monitor;
     private final LiveWorldBackups live;
     private final RuntimeClientFacade facade;
+    private CompletionStage<Void> unfinishedBackupsKnown;
 
     private WorldArchiveRuntime(Minecraft minecraft) {
         this.minecraft = minecraft;
@@ -93,7 +95,10 @@ public final class WorldArchiveRuntime {
     private void start() {
         new FabricLifecycle(live, this::shutdown).register();
         monitor.register();
-        graph.removeAbandonedCaptures();
+        unfinishedBackupsKnown = graph.removeAbandonedCaptures().thenApply(exits -> {
+            live.addUnfinished(exits);
+            return exits.stream().anyMatch(exit -> !exit.tried());
+        }).thenAcceptBoth(monitor.firstScreen(), (finishesLastExit, shown) -> monitor.showKeptNotice(finishesLastExit));
         SettingsService settings = ClientSettingsAccess.service();
         settings.addConfigurationGuard(graph::admitSettingsChange);
         settings.addConfigurationListener(this::reload);
@@ -116,7 +121,8 @@ public final class WorldArchiveRuntime {
         installed.ifPresent(state -> {
             resolver.configure(state.config());
             live.reconcile();
-            graph.prime(previous, state);
+            unfinishedBackupsKnown.thenCombine(graph.prime(previous, state), (known, primed) -> primed)
+                    .thenRun(live::finishUnfinished);
         });
         graph.current().ifPresent(state -> state.config().worlds().forEach(
                 world -> unsavedWorlds.remove(world.worldId(), world.path())));
@@ -140,7 +146,7 @@ public final class WorldArchiveRuntime {
                     : graph.gate().awaitIdle(QUIT_WAIT);
             if (!finished) {
                 LOGGER.warn("WorldArchive work did not finish before the game closed; it was stopped");
-                monitor.keep(live.exitBackupsRunning()
+                monitor.keep(live.exitBackupsRunning() == 1
                         ? BackgroundNotices.exitInterrupted()
                         : BackgroundNotices.workInterrupted());
             }

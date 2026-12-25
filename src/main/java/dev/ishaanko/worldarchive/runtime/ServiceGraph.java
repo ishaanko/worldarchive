@@ -7,6 +7,7 @@ import dev.ishaanko.worldarchive.config.FolderOrigin;
 import dev.ishaanko.worldarchive.config.WorldArchiveConfig;
 import dev.ishaanko.worldarchive.config.WorldConfig;
 import dev.ishaanko.worldarchive.config.WorldIdentityStore;
+import dev.ishaanko.worldarchive.core.ExitRecord;
 import dev.ishaanko.worldarchive.core.FileSystemBackupCaptureFactory;
 import dev.ishaanko.worldarchive.core.FileWorldInventoryStore;
 import dev.ishaanko.worldarchive.core.LockingWorldOperationGate;
@@ -143,12 +144,13 @@ public final class ServiceGraph {
     }
 
     /** Removes the world copies that a crash left behind; what a quit cuts off, the next start removes. */
-    public CompletionStage<Void> removeAbandonedCaptures() {
-        return AsyncTasks.run(startWork, () -> {
+    public CompletionStage<List<ExitRecord>> removeAbandonedCaptures() {
+        return AsyncTasks.supply(startWork, () -> {
             try {
-                captures.removeAbandonedCaptures();
+                return captures.removeAbandonedCaptures();
             } catch (IOException failure) {
                 LOGGER.warn("Old world copies could not be removed: {}", SafeText.from(failure, "no reason", 300));
+                return List.of();
             }
         });
     }

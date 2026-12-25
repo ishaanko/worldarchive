@@ -104,7 +104,14 @@ final class GitWorldRepository {
                 Instant committedAt = manifest.createdAt().truncatedTo(ChronoUnit.SECONDS);
                 // Decided before the publish, so after it only the upload can stop, and a cancel leaves it pending.
                 boolean moveMain = earlier.stream().noneMatch(other -> other.committedAt().isAfter(committedAt));
-                GitSnapshot snapshot = writeAndPublish(capture, earlier, progress);
+                // Only a game that ended before it recorded the backup leaves its snapshot behind.
+                Optional<GitSnapshot> published = find(earlier, manifest.backupId());
+                if (published.isPresent()) {
+                    requireExpected(reader.verify(published.get(), GitSnapshotReader.LfsCheck.CONTENT), manifest);
+                }
+                GitSnapshot snapshot = published.isPresent()
+                        ? published.get()
+                        : writeAndPublish(capture, earlier, progress);
                 packIfNeeded();
                 if (!uploads) {
                     progress.report(OperationPhase.COMPLETE, "Git snapshot complete");
@@ -112,7 +119,9 @@ final class GitWorldRepository {
                     return remote.isPresent() ? local.withSync(SyncStatus.NOT_SYNCED) : local;
                 }
                 progress.report(OperationPhase.PUBLISHING, "Uploading the Git snapshot");
-                return remote.orElseThrow().upload(snapshot, moveMain, day);
+                return published.isPresent()
+                        ? remote.orElseThrow().sync(snapshot, earlier, day)
+                        : remote.orElseThrow().upload(snapshot, moveMain, day);
             });
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();

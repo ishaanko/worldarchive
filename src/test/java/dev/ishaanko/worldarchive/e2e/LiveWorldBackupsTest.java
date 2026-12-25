@@ -834,7 +834,7 @@ class LiveWorldBackupsTest {
         private volatile Action whenExitStarts = () -> { };
 
         @Override
-        public ExitReport exitStarted(Runnable cancel) {
+        public ExitReport exitStarted(Notice notice, Runnable cancel) {
             started.add(cancel);
             try {
                 whenExitStarts.run();

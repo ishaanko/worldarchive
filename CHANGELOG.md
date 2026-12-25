@@ -32,6 +32,10 @@
   there, WorldArchive says how many and changes nothing.
 - Importing many Git backups of one world is faster: files that the backups share are looked up
   and checked once instead of once per backup.
+- When Minecraft closes, crashes or is stopped after a world exit backup has copied the world, the
+  next start finishes that backup from the copy and says so. It keeps the time of the exit, and you
+  can cancel it. WorldArchive tries at most three starts. If the copy was not complete, no backup is
+  made and WorldArchive says so.
 
 ### Fixed
 

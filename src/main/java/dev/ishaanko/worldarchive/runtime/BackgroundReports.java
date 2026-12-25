@@ -3,7 +3,7 @@ package dev.ishaanko.worldarchive.runtime;
 import dev.ishaanko.worldarchive.model.ProgressListener;
 
 public interface BackgroundReports {
-    ExitReport exitStarted(Runnable cancel);
+    ExitReport exitStarted(Notice notice, Runnable cancel);
 
     void exitNotMade(Notice notice);
 
