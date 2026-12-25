@@ -40,6 +40,16 @@ class SystemGitCommandRunnerTest {
     }
 
     @Test
+    void anLfsObjectThatKeepsMovingOutlastsTheIdleLimitAndOneThatOnlyStartsAgainDoesNot() throws Exception {
+        Duration idle = Duration.ofSeconds(1);
+        GitCommand moving = command(List.of("lfs-moving", "15", "200"), Optional.of(idle), GitCommand.Input.NONE);
+        GitCommand retrying = command(List.of("lfs-retrying", "15", "200"), Optional.of(idle), GitCommand.Input.NONE);
+
+        assertTrue(runner.run(moving).successful(), "three seconds of one slow object outlast a 1 second idle limit");
+        assertThrows(GitCommandTimeoutException.class, () -> runner.run(retrying));
+    }
+
+    @Test
     void interruptionStopsTheCommandAndTheProcessesItStarted() throws Exception {
         Path childPid = temporaryDirectory.resolve("child.pid");
         GitCommand command = command(
