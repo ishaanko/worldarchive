@@ -12,6 +12,7 @@ import dev.ishaanko.worldarchive.support.Digests;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
+import java.nio.channels.ClosedByInterruptException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
@@ -20,6 +21,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -27,6 +29,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
+import jdk.jfr.consumer.RecordingStream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -111,24 +114,67 @@ class GitLfsObjectsTest {
         assertEquals(Set.of(first, store(lfs, 3)), lfs.flushPlaced());
     }
 
-    /** The cancel can also come too late to stop the flush, which then covers everything itself. */
     @Test
-    void aCancelledFlushForgetsNothing() throws Exception {
+    void aCancelNeitherStopsTheFlushOfPlacedObjectsNorIsLost() throws Exception {
         GitLfsObjects lfs = new GitLfsObjects(repository());
         Set<Path> stored = new HashSet<>();
         for (int seed = 0; seed < 20; seed++) {
             stored.add(store(lfs, seed));
         }
-        Set<Path> flushed;
         Thread.currentThread().interrupt();
-        try {
-            flushed = lfs.flushPlaced();
-        } catch (InterruptedException cancelled) {
-            flushed = lfs.flushPlaced();
+        Set<Path> flushed = lfs.flushPlaced();
+
+        assertTrue(Thread.interrupted());
+        assertEquals(stored, flushed);
+    }
+
+    /**
+     * The objects stay after a cancel and the next backup or download finds them there, so they must be on disk. The
+     * interrupt that cancelled the download is still set in the second case, and it would also stop a flush.
+     */
+    @Test
+    void aCancelledDownloadIsFlushedAndStaysCancelled() throws Exception {
+        GitLfsObjects lfs = new GitLfsObjects(repository());
+        Set<Path> added = ConcurrentHashMap.newKeySet();
+        Set<Path> flushed = ConcurrentHashMap.newKeySet();
+        try (RecordingStream events = new RecordingStream()) {
+            events.enable("jdk.FileForce").withThreshold(Duration.ZERO);
+            events.onEvent("jdk.FileForce", event -> flushed.add(Path.of(event.getString("path"))));
+            events.startAsync();
+            assertThrows(InterruptedException.class, () -> lfs.downloading(() -> {
+                added.addAll(download(lfs, 0));
+                throw new InterruptedException();
+            }));
+            assertFalse(Thread.interrupted());
+            assertThrows(ClosedByInterruptException.class, () -> lfs.downloading(() -> {
+                added.addAll(download(lfs, 200));
+                Thread.currentThread().interrupt();
+                throw new ClosedByInterruptException();
+            }));
+            assertTrue(Thread.interrupted());
+            assertThrows(InterruptedException.class, () -> lfs.downloading(() -> {
+                added.addAll(download(lfs, 400));
+                Thread.currentThread().interrupt();
+                return null;
+            }));
+            events.stop();
         } finally {
             Thread.interrupted();
         }
-        assertEquals(stored, flushed);
+        added.removeAll(flushed);
+        assertEquals(Set.of(), added);
+    }
+
+    /** As Git LFS leaves its downloads: complete and in place, but not flushed. */
+    private static Set<Path> download(GitLfsObjects lfs, int firstSeed) throws IOException {
+        Set<Path> objects = new HashSet<>();
+        for (int seed = firstSeed; seed < firstSeed + 200; seed++) {
+            byte[] bytes = RegionFileBuilder.payload(100, seed);
+            Path object = lfs.path(pointer(bytes).sha256());
+            Files.createDirectories(object.getParent());
+            objects.add(Files.write(object, bytes));
+        }
+        return objects;
     }
 
     private GitRepository repository() {
