@@ -190,6 +190,45 @@ class CleanupRemoteProofEndToEndTest {
         assertEquals(2, await(engine.git.listSnapshots(Optional.of(world.id()))).size());
     }
 
+    /** The other computer deletes the newest backup while this one still downloads an older one. */
+    @Test
+    void aBackupThatLeavesTheRemoteDuringTheCheckKeepsItsCopies() throws Exception {
+        backups(RemoteUpload.EVERY_BACKUP);
+        BackupId alsoHere = made.getLast();
+        world.write(OWN_FILE, bytes(3_000, 400));
+        made.add(verifiedBackup());
+        String branch = GitCli.remoteBranch(remote, alsoHere);
+        Path command = Files.writeString(root.resolve("upload-pack"), """
+                #!/bin/sh
+                git-upload-pack "$@"
+                git --git-dir='%s' update-ref -d %s
+                """.formatted(remote.toString().replace('\\', '/'), branch));
+        assertTrue(command.toFile().setExecutable(true));
+        git(engine.git.repositoryFor(world.id()), "config", "remote.origin.uploadpack",
+                command.toString().replace('\\', '/'));
+
+        CleanupResult result = cleanUp(Set.of(made.getFirst(), alsoHere));
+
+        assertEquals(Set.of(alsoHere), result.failures().keySet(), result.failures().toString());
+        assertEquals(4, zips().size());
+        assertEquals(2, await(engine.git.listSnapshots(Optional.of(world.id()))).size());
+        assertSameFiles(files.getLast(), restored(alsoHere));
+    }
+
+    @Test
+    void aDownloadThatGitCannotClearIsReported() throws Exception {
+        backups(RemoteUpload.EVERY_BACKUP);
+        Path repository = engine.git.repositoryFor(world.id());
+        String lost = git(repository, "rev-parse",
+                "refs/heads/worldarchive/" + world.id() + "/" + made.getLast() + ":level.dat").strip();
+        Files.delete(repository.resolve("objects").resolve(lost.substring(0, 2)).resolve(lost.substring(2)));
+
+        CleanupResult result = cleanUp(Set.of(made.getFirst()));
+
+        assertEquals(Map.of(), result.failures());
+        assertTrue(result.warning().orElseThrow().contains("could not free"), result.toString());
+    }
+
     @Test
     void aCleanupLeavesTheDaysUploadToTheNextBackup() throws Exception {
         backups(RemoteUpload.ONCE_A_DAY);

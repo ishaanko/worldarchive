@@ -16,6 +16,7 @@ import dev.ishaanko.worldarchive.storage.git.GitSnapshot;
 import dev.ishaanko.worldarchive.storage.git.GitVerification;
 import dev.ishaanko.worldarchive.storage.git.WorldGitSnapshotStore;
 import dev.ishaanko.worldarchive.storage.zip.ZipArchiveSize;
+import dev.ishaanko.worldarchive.storage.zip.ZipVerification;
 import dev.ishaanko.worldarchive.support.AsyncTasks;
 import java.io.IOException;
 import java.util.ArrayList;
@@ -79,7 +80,9 @@ final class CleanupExecutor {
             relist(before, kept, warnings);
             boolean gitDeleted = items.stream().anyMatch(item -> item.removeGit()
                     && !kept.getOrDefault(item.backupId(), Set.of()).contains(DestinationType.GIT));
-            if (gitDeleted) {
+            boolean mayHaveDownloaded = listed.stream()
+                    .anyMatch(item -> RemainingCopy.of(before, item) == RemainingCopy.REMOTE);
+            if (gitDeleted || mayHaveDownloaded) {
                 compact(worldId, warnings);
             }
             long after = measureAfter(before, items, kept, warnings);
@@ -142,25 +145,27 @@ final class CleanupExecutor {
             List<CleanupItem> items,
             Optional<BackupId> provenZip,
             Map<BackupId, String> failures) throws InterruptedException {
-        Map<BackupId, String> remoteProblems = remoteProblems(worldId, items.stream()
-                .filter(item -> RemainingCopy.of(snapshot, item) == RemainingCopy.REMOTE)
-                .map(item -> snapshot.record(item.backupId()).orElseThrow().manifest())
-                .toList());
-        List<CleanupItem> proven = new ArrayList<>();
+        List<BackupManifest> onlyOnRemote = new ArrayList<>();
+        Map<BackupId, String> problems = new LinkedHashMap<>();
         for (CleanupItem item : items) {
             BackupId backupId = item.backupId();
-            Optional<String> problem = switch (RemainingCopy.of(snapshot, item)) {
-                case NONE -> Optional.empty();
-                case ZIP -> provenZip.filter(backupId::equals).isPresent() || zipIsIntact(snapshot, backupId)
-                        ? Optional.empty()
-                        : Optional.of("The ZIP copy of this backup is damaged or cannot be read, so its local Git copy"
-                                + " was not deleted. Verify this backup, then review cleanup again.");
-                case LOCAL_GIT -> localGitProblem(snapshot.record(backupId).orElseThrow().manifest());
-                case REMOTE -> Optional.ofNullable(remoteProblems.get(backupId));
-            };
-            problem.ifPresentOrElse(reason -> failures.put(backupId, reason), () -> proven.add(item));
+            BackupManifest manifest = snapshot.record(backupId).orElseThrow().manifest();
+            switch (RemainingCopy.of(snapshot, item)) {
+                case NONE -> { }
+                case ZIP -> {
+                    if (provenZip.filter(backupId::equals).isEmpty() && !zipIsIntact(snapshot, backupId)) {
+                        problems.put(backupId, "The ZIP copy of this backup is damaged, was renamed or cannot be read, so"
+                                + " its local Git copy was not deleted. Verify this backup, then review cleanup again.");
+                    }
+                }
+                case LOCAL_GIT -> localGitProblem(manifest).ifPresent(reason -> problems.put(backupId, reason));
+                case REMOTE -> onlyOnRemote.add(manifest);
+            }
         }
-        return proven;
+        // Last, because only the remote can change while the other copies are read.
+        problems.putAll(remoteProblems(worldId, onlyOnRemote));
+        failures.putAll(problems);
+        return items.stream().filter(item -> !problems.containsKey(item.backupId())).toList();
     }
 
     private Map<BackupId, String> remoteProblems(WorldId worldId, List<BackupManifest> backups)
@@ -205,9 +210,17 @@ final class CleanupExecutor {
         return Optional.of("The local Git copy of this backup could not be verified, so its ZIP was not deleted. " + reason);
     }
 
+    // A restore opens the archive by the name in the backup list and refuses one with another manifest.
     private static boolean zipIsIntact(Snapshot snapshot, BackupId backupId) {
+        BackupRecord record = snapshot.record(backupId).orElseThrow();
+        Optional<String> listedName =
+                record.result().destination(DestinationType.ZIP).flatMap(DestinationResult::artifactId);
+        if (!snapshot.zipArtifactId(backupId).equals(listedName)) {
+            return false;
+        }
         try {
-            return snapshot.zipStore().verify(snapshot.zipArchives().get(backupId).archivePath()).valid();
+            ZipVerification zip = snapshot.zipStore().verify(snapshot.zipArchives().get(backupId).archivePath());
+            return zip.valid() && zip.manifest().equals(Optional.of(record.manifest()));
         } catch (IOException unreadable) {
             return false;
         }
@@ -377,7 +390,7 @@ final class CleanupExecutor {
         try {
             join(git.compactCurrentStorage(worldId));
         } catch (Exception failure) {
-            warnings.add("The backups were deleted, but Git could not free their space yet ("
+            warnings.add("Git could not free all unused space yet ("
                     + SafeText.from(failure, "Git failed", 300) + "); the next cleanup or delete tries again.");
         }
     }

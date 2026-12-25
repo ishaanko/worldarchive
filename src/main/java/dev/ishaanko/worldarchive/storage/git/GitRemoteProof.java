@@ -18,10 +18,12 @@ import java.util.Set;
  * that it holds a large file whose good copy is on this computer; every other file has to come back from it.
  */
 final class GitRemoteProof {
+    private static final String GONE = "The Git remote no longer has this backup.";
     private final GitWorldRepository world;
     private final GitRemote remote;
     private final Set<GitLfsPointer> confirmed = new HashSet<>();
     private Optional<GitSnapshotReader.Contents> proven = Optional.empty();
+    private final Map<BackupManifest, GitRemote.Branch> provenBranches = new HashMap<>();
     private boolean downloaded;
 
     GitRemoteProof(GitWorldRepository world, GitRemote remote) {
@@ -38,7 +40,6 @@ final class GitRemoteProof {
             for (BackupManifest backup : backups) {
                 try {
                     prove(backup, branches, local);
-                    results.put(backup.backupId(), GitVerification.verified(backup));
                 } catch (GitCommandTimeoutException silence) {
                     // The time limit is minutes long, so the remaining backups do not wait for this remote as well.
                     backups.forEach(waiting -> results.putIfAbsent(waiting.backupId(), failed(silence)));
@@ -51,6 +52,14 @@ final class GitRemoteProof {
                     proven = Optional.empty();
                     results.put(backup.backupId(), failed(failure));
                 }
+            }
+            if (!provenBranches.isEmpty()) {
+                // A download can take hours, and another computer can delete a backup in that time.
+                GitRemote.Branches now = branches();
+                provenBranches.forEach((backup, branch) -> results.put(backup.backupId(),
+                        restorable(now, backup).filter(branch::equals).isPresent()
+                                ? GitVerification.verified(backup)
+                                : GitVerification.failed(GONE)));
             }
         } finally {
             if (downloaded) {
@@ -74,19 +83,25 @@ final class GitRemoteProof {
         }
     }
 
+    /** The branch that a restore takes. */
+    private static Optional<GitRemote.Branch> restorable(GitRemote.Branches branches, BackupManifest backup) {
+        return branches.of(backup.backupId()).stream().findFirst();
+    }
+
     private void prove(BackupManifest backup, GitRemote.Branches branches, List<GitSnapshot> local)
             throws IOException, InterruptedException, GitStorageException {
-        // A restore takes this branch too.
-        GitRemote.Branch branch = branches.of(backup.backupId()).stream().findFirst()
-                .orElseThrow(() -> new GitStorageException("The Git remote no longer has this backup."));
+        GitRemote.Branch branch = restorable(branches, backup).orElseThrow(() -> new GitStorageException(GONE));
         if (local.stream().anyMatch(snapshot -> snapshot.commitId().equals(branch.commitId()))) {
             proveCommit(backup, branch.commitId());
+            provenBranches.put(backup, branch);
             return;
         }
         String privateRef = GitRemote.temporaryRef();
         downloaded = true;
         try {
-            proveCommit(backup, remote.fetch(branch, privateRef));
+            String commit = remote.fetch(branch, privateRef);
+            proveCommit(backup, commit);
+            provenBranches.put(backup, new GitRemote.Branch(branch.refName(), commit, branch.backupId()));
         } finally {
             world.repository().deleteRef(privateRef);
         }

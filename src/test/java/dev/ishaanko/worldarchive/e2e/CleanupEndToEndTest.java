@@ -128,6 +128,24 @@ class CleanupEndToEndTest {
                 ProgressListener.NO_OP)).restoredWorldDirectory());
     }
 
+    /** A restore opens the name in the backup list, so an archive under another name is no copy to rely on. */
+    @Test
+    void aRenamedZipDoesNotReplaceTheLocalGitCopy() throws Exception {
+        TestWorld world = TestWorld.create(root.resolve("saves"), "Renamed");
+        engine = start(Engine.defaultConfig(Engine.world(world.id(), world.path(), Optional.empty(), TIGHT)));
+        Map<String, byte[]> labeledFiles = world.files();
+        BackupId labeled = backupOnFourDays(world, Optional.of("Base")).getFirst();
+        Path zip = archiveOf(world, labeled);
+        Files.move(zip, zip.resolveSibling(zip.getFileName().toString().replace("Base", "Before the Nether")));
+
+        CleanupPlan plan = await(engine.cleanup.prepareCleanup(world.id()));
+        CleanupResult result = await(engine.cleanup.applyCleanup(new CleanupRequest(plan.confirmationToken(),
+                Set.copyOf(plan.items().stream().map(CleanupItem::backupId).toList()))));
+
+        assertEquals(Set.of(labeled), result.failures().keySet(), result.failures().toString());
+        assertSameFiles(labeledFiles, restored(labeled, "Renamed base"));
+    }
+
     @Test
     void cleanupLeavesTheRemoteCopyAndKeepsTheBackupListed() throws Exception {
         Path remote = root.resolve("remote.git");
