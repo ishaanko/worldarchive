@@ -10,7 +10,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
 final class DestinationProgressAggregator {
-    static final String WRITING_MESSAGE = "Writing backup destinations";
+    static final String WRITING_MESSAGE = "Writing the backup";
     private static final long FALLBACK_TOTAL_UNITS = 1_000L;
     private final Set<DestinationType> destinations;
     private final long totalUnits;

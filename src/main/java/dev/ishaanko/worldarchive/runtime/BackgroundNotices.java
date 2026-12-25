@@ -7,7 +7,7 @@ import java.util.List;
 import java.util.Optional;
 
 public final class BackgroundNotices {
-    private static final int REASON_LIMIT = 200;
+    private static final int REASON_LIMIT = 300;
 
     private BackgroundNotices() {
     }

@@ -134,8 +134,8 @@ public final class WorldIdentityResolver {
             checked.validateDestinations(worlds);
             issue = Optional.empty();
         } catch (IOException failure) {
-            issue = Optional.of("Backups are paused: " + SafeText.from(failure, "a backup folder is inside a world",
-                    MESSAGE_LIMIT) + ". Choose another backup folder in WorldArchive settings.");
+            issue = Optional.of("Backups are paused. Choose another backup folder in WorldArchive settings: "
+                    + SafeText.from(failure, "a backup folder is inside a world", MESSAGE_LIMIT));
         }
         synchronized (this) {
             if (version == checkedAt) {

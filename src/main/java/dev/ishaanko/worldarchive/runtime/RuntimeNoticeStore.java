@@ -10,7 +10,7 @@ import java.util.Optional;
 import java.util.function.Consumer;
 
 public final class RuntimeNoticeStore {
-    private static final int MAXIMUM_BYTES = 1_024;
+    private static final int MAXIMUM_BYTES = 2_048;
     private final Path file;
 
     public RuntimeNoticeStore(Path file) {

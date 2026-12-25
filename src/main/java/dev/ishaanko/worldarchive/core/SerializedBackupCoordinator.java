@@ -122,18 +122,18 @@ public final class SerializedBackupCoordinator {
     private CapturedBackup capture(Operation operation, WorldSaver saver, CopyMark mark)
             throws IOException, InterruptedException {
         CreateBackupRequest request = operation.request;
-        operation.report(OperationPhase.PREPARING, 0, 0, "Preparing private world capture");
+        operation.report(OperationPhase.PREPARING, 0, 0, "Preparing to copy the world");
         try (WorldOperationGate.Permit turn = captureMutex.enter(request.worldId())) {
             Optional<WorldInventory> previous = Optional.empty();
             try {
                 previous = inventoryStore.load(request.worldId());
             } catch (IOException exception) {
                 operation.report(OperationPhase.PREPARING, 0, 0,
-                        "Change inventory is unavailable; capturing a full baseline");
+                        "The file list of the last backup is unreadable. Every file counts as changed.");
             }
             return captureFactory.capture(request, saver, mark, operation.backupId, clock.instant(), previous,
                     (completed, total) ->
-                            operation.report(OperationPhase.READING, completed, total, "Capturing world files"));
+                            operation.report(OperationPhase.READING, completed, total, "Copying world files"));
         }
     }
 
@@ -245,18 +245,18 @@ public final class SerializedBackupCoordinator {
 
     private void record(Operation operation, BackupCapture capture, BackupResult result) throws IOException {
         long bytes = capture.manifest().sourceByteCount();
-        operation.report(OperationPhase.PUBLISHING, bytes, bytes, "Recording backup metadata");
+        operation.report(OperationPhase.PUBLISHING, bytes, bytes, "Adding the backup to the list");
         try {
             catalog.add(new BackupRecord(capture.manifest(), result));
         } catch (IOException exception) {
-            throw new IOException("The backup was saved, but WorldArchive could not add it to its backup list ("
-                    + exception.getMessage() + "). It appears in the list after the game restarts.", exception);
+            throw new IOException("The backup was saved, but WorldArchive could not add it to its backup list."
+                    + " It appears there after the game restarts. Reason: " + exception.getMessage(), exception);
         }
         try {
             inventoryStore.save(operation.request.worldId(), capture.inventory());
         } catch (IOException exception) {
             operation.report(OperationPhase.PUBLISHING, bytes, bytes,
-                    "Backup complete; change inventory could not be updated");
+                    "The file list for the next backup could not be saved.");
         }
     }
 
