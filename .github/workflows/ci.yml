@@ -72,7 +72,11 @@ jobs:
         uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
 
       - name: Build and check
-        run: .\gradlew.bat build --continue
+        run: .\gradlew.bat build --continue -PtestProcesses=4
+        # The tests write many small files, which is much slower on drive C:, where the default folder is.
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
 
       - name: Upload test reports
         if: failure()
