@@ -115,7 +115,7 @@ public final class SerializedBackupCoordinator {
     private CapturedBackup capture(Operation operation, WorldSaver saver) throws IOException, InterruptedException {
         CreateBackupRequest request = operation.request;
         operation.report(OperationPhase.PREPARING, 0, 0, "Preparing private world capture");
-        try (WorldOperationGate.Permit copying = captureFactory.markCopying(request.worldDirectory());
+        try (FileSystemBackupCaptureFactory.CopyMark mark = captureFactory.markCopying(request.worldDirectory());
                 WorldOperationGate.Permit turn = captureMutex.enter(request.worldId())) {
             Optional<WorldInventory> previous = Optional.empty();
             try {
@@ -124,7 +124,7 @@ public final class SerializedBackupCoordinator {
                 operation.report(OperationPhase.PREPARING, 0, 0,
                         "Change inventory is unavailable; capturing a full baseline");
             }
-            return captureFactory.capture(request, saver, operation.backupId, clock.instant(), previous,
+            return captureFactory.capture(request, saver, mark, operation.backupId, clock.instant(), previous,
                     (completed, total) ->
                             operation.report(OperationPhase.READING, completed, total, "Capturing world files"));
         }

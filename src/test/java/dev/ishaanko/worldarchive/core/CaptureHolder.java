@@ -4,6 +4,7 @@ import dev.ishaanko.worldarchive.model.BackupId;
 import dev.ishaanko.worldarchive.model.BackupTrigger;
 import dev.ishaanko.worldarchive.model.CaptureProgressListener;
 import dev.ishaanko.worldarchive.model.WorldId;
+import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.Optional;
@@ -22,14 +23,18 @@ public final class CaptureHolder {
                 Path.of(arguments[0]), Optional.empty(), SourceCaptureObserver.NONE);
         CreateBackupRequest request = new CreateBackupRequest(
                 WorldId.create(), Path.of(arguments[1]), "Held", Optional.empty(), BackupTrigger.MANUAL);
-        CapturedBackup held = factory.capture(request, WorldSaver.CLOSED_WORLD, BackupId.create(), Instant.now(),
-                Optional.empty(), CaptureProgressListener.NO_OP);
+        CapturedBackup held = capture(factory, request);
         // The instance's own housekeeping and a second capture run while the first one is open.
         factory.removeAbandonedCaptures();
-        factory.capture(request, WorldSaver.CLOSED_WORLD, BackupId.create(), Instant.now(), Optional.empty(),
-                CaptureProgressListener.NO_OP).close();
+        capture(factory, request).close();
         System.out.println(held.capture().worldDirectory());
         System.out.flush();
         Thread.sleep(Long.MAX_VALUE);
+    }
+
+    private static CapturedBackup capture(FileSystemBackupCaptureFactory factory, CreateBackupRequest request)
+            throws IOException, InterruptedException {
+        return factory.capture(request, WorldSaver.CLOSED_WORLD, factory.markCopying(request.worldDirectory()),
+                BackupId.create(), Instant.now(), Optional.empty(), CaptureProgressListener.NO_OP);
     }
 }

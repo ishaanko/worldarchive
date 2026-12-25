@@ -29,10 +29,12 @@ public record WorldTree(List<Folder> folders, List<SourceFile> files, long byteC
 
     /** Call it on the server thread right after a full save, so the game cannot write before every file is read. */
     public static WorldTree afterSave(Path world) throws IOException, InterruptedException {
-        // A write after this pause has a later time than the save's own writes. The save always writes level.dat.
-        boolean wholeSeconds = Files.getLastModifiedTime(world.resolve("level.dat")).toInstant().getNano() == 0;
-        Thread.sleep(wholeSeconds ? COARSE_CLOCK_STEP_MILLIS : CLOCK_STEP_MILLIS);
+        // A write after the pause has a later time than the save's own writes.
+        Thread.sleep(CLOCK_STEP_MILLIS);
         WorldTree listed = scan(world);
+        if (listed.files.stream().allMatch(file -> file.state().modified().toInstant().getNano() == 0)) {
+            Thread.sleep(COARSE_CLOCK_STEP_MILLIS);
+        }
         SourceFile[] files = listed.files.toArray(SourceFile[]::new);
         ParallelWork.forEach(IntStream.range(0, files.length).boxed().toList(), STATE_READERS, index ->
                 files[index] = new SourceFile(

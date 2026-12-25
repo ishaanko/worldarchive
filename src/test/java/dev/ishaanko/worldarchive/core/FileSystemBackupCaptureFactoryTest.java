@@ -23,6 +23,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
@@ -52,7 +54,8 @@ final class FileSystemBackupCaptureFactoryTest {
                 entry("deleted.dat", "gone"),
                 entry("level.dat", "old-level")));
 
-        CapturedBackup captured = factory(SourceCaptureObserver.NONE).capture(request(world), WorldSaver.CLOSED_WORLD,
+        FileSystemBackupCaptureFactory factory = factory(SourceCaptureObserver.NONE);
+        CapturedBackup captured = factory.capture(request(world), WorldSaver.CLOSED_WORLD, factory.markCopying(world),
                 BackupId.create(), CREATED_AT, Optional.of(previous), CaptureProgressListener.NO_OP);
         Path copy = captured.capture().worldDirectory();
         try {
@@ -200,12 +203,44 @@ final class FileSystemBackupCaptureFactoryTest {
         Path a = Files.writeString(world.resolve("a.dat"), "before", StandardCharsets.UTF_8);
         Files.setLastModifiedTime(a, FileTime.from(Instant.now().minus(Duration.ofHours(1))));
         Files.writeString(world.resolve("b.dat"), "stable", StandardCharsets.UTF_8);
-        Files.writeString(world.resolve("level.dat"), "level", StandardCharsets.UTF_8);
         WorldSaver saver = () -> Optional.of(WorldTree.afterSave(world));
 
         try (CapturedBackup captured = capture(factory(sameTickWrite(a)), saver, world)) {
             assertEquals("after!", Files.readString(captured.capture().worldDirectory().resolve("a.dat")));
         }
+    }
+
+    /**
+     * The game writes the files that the save has just written again soon. The copies of the older files wait here
+     * until the newest one is copied, so they would wait in vain if they took all workers first.
+     */
+    @Test
+    void theFilesThatTheSaveHasJustWrittenAreCopiedBeforeTheOlderOnes() throws Exception {
+        Path world = Files.createDirectory(temporaryDirectory.resolve("world"));
+        FileTime old = FileTime.from(Instant.now().minus(Duration.ofHours(1)));
+        for (int file = 0; file < 8; file++) {
+            Files.setLastModifiedTime(Files.writeString(world.resolve("old" + file + ".dat"), "old"), old);
+        }
+        Path entities = Files.createDirectory(world.resolve("entities")).resolve("r.0.0.mca");
+        Files.write(entities, new byte[64 * 1_024]);
+        CountDownLatch entitiesCopied = new CountDownLatch(1);
+        SourceCaptureObserver oldFilesWait = new SourceCaptureObserver() {
+            @Override
+            public void beforeFileCopy(Path relativePath) throws IOException, InterruptedException {
+                if (relativePath.toString().startsWith("old") && !entitiesCopied.await(20, TimeUnit.SECONDS)) {
+                    throw new IOException("the older files were copied first");
+                }
+            }
+
+            @Override
+            public void afterFileCopy(Path relativePath) {
+                if (relativePath.endsWith("r.0.0.mca")) {
+                    entitiesCopied.countDown();
+                }
+            }
+        };
+
+        capture(factory(oldFilesWait), () -> Optional.of(WorldTree.afterSave(world)), world).close();
     }
 
     @Test
@@ -272,8 +307,8 @@ final class FileSystemBackupCaptureFactoryTest {
 
     private static CapturedBackup capture(FileSystemBackupCaptureFactory factory, WorldSaver saver, Path world)
             throws IOException, InterruptedException {
-        return factory.capture(request(world), saver, BackupId.create(), CREATED_AT, Optional.empty(),
-                CaptureProgressListener.NO_OP);
+        return factory.capture(request(world), saver, factory.markCopying(world), BackupId.create(), CREATED_AT,
+                Optional.empty(), CaptureProgressListener.NO_OP);
     }
 
     private static CreateBackupRequest request(Path world) {

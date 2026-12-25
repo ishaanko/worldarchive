@@ -32,7 +32,7 @@ public final class LiveWorldBackups {
     private static final long FIRST_RETRY_NANOS = Duration.ofMillis(250).toNanos();
     private static final long LAST_RETRY_NANOS = Duration.ofSeconds(30).toNanos();
     private static final int NAME_LIMIT = 120;
-    // A world that opens waits this long for a backup that still copies it; after that the copy sees writes and fails.
+    // A world that opens waits this long for a backup that still copies it; after that the backup fails.
     private static final Duration START_WAIT = Duration.ofMinutes(2);
     private static final int NO_TICK = -1;
     private static final String CLOSED_UNSAVED = "The world closed before the backup could save it";
@@ -45,8 +45,6 @@ public final class LiveWorldBackups {
     private final Map<WorldId, Notice> warnings = new ConcurrentHashMap<>();
     private final AtomicInteger exitBackups = new AtomicInteger();
     private Session session;
-    // The last world that closed after its final save, as long as it was not opened again.
-    private Session lastClosed;
     private boolean closed;
 
     public LiveWorldBackups(
@@ -75,16 +73,10 @@ public final class LiveWorldBackups {
         stale.run();
         try {
             if (!graph.captures().awaitNotCopying(world, START_WAIT)) {
-                LOGGER.warn("The world opens while a backup still copies it; that backup will likely fail");
+                LOGGER.warn("The world opens while a backup still copies it; that backup fails");
             }
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
-        }
-        Path opened = realPath(world);
-        synchronized (lock) {
-            if (lastClosed != null && lastClosed.realWorld.equals(opened)) {
-                lastClosed = null;
-            }
         }
     }
 
@@ -142,14 +134,14 @@ public final class LiveWorldBackups {
             }
             ended = session;
             exitWanted = ended.exitWanted;
-            lastClosed = ended.finalSaveDone ? ended : null;
+            ended.closedAfterSave = ended.finalSaveDone;
             nextSave = ended.nextSave;
             session = null;
         }
         if (nextSave != null) {
-            answerWithoutServer(ended.finalSaveDone, nextSave);
+            answerWithoutServer(ended, nextSave);
         }
-        if (exitWanted && ended.finalSaveDone) {
+        if (exitWanted && ended.closedAfterSave) {
             startExitBackup(ended);
         } else if (exitWanted) {
             reports.exitNotMade(BackgroundNotices.saveMissing());
@@ -296,8 +288,8 @@ public final class LiveWorldBackups {
     }
 
     /** After the final save nothing writes the world, so the backup can go on and copy it as a closed one. */
-    private static void answerWithoutServer(boolean closedAfterSave, CompletableFuture<Optional<WorldTree>> save) {
-        if (closedAfterSave) {
+    private static void answerWithoutServer(Session ended, CompletableFuture<Optional<WorldTree>> save) {
+        if (ended.closedAfterSave) {
             save.complete(Optional.empty());
         } else {
             save.completeExceptionally(new IllegalStateException(CLOSED_UNSAVED));
@@ -600,6 +592,7 @@ public final class LiveWorldBackups {
         private CompletableFuture<Optional<WorldTree>> nextSave;
         private boolean exitWanted;
         private boolean finalSaveDone;
+        private boolean closedAfterSave;
         private Boolean autoSaveBefore;
 
         private Session(LiveServer server, BackupWorldSelection selection, Path realWorld, long now) {
@@ -705,14 +698,12 @@ public final class LiveWorldBackups {
         private CompletableFuture<Optional<WorldTree>> requestSave() {
             CompletableFuture<Optional<WorldTree>> save = new CompletableFuture<>();
             boolean open;
-            boolean closedAfterSave;
             synchronized (lock) {
                 open = LiveWorldBackups.this.session == session && !closed;
-                closedAfterSave = lastClosed == session;
                 session.nextSave = open ? save : null;
             }
             if (!open) {
-                answerWithoutServer(closedAfterSave, save);
+                answerWithoutServer(session, save);
                 return save;
             }
             try {

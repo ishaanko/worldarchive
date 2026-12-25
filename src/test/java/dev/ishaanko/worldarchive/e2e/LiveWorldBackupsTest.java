@@ -30,6 +30,7 @@ import dev.ishaanko.worldarchive.runtime.WorldIdentityResolver;
 import dev.ishaanko.worldarchive.ui.model.BackupWorldContext;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
@@ -156,6 +157,27 @@ class LiveWorldBackupsTest {
         assertEquals(List.of(false, true), server.autoSaveChanges);
     }
 
+    @Test
+    void aSaveThatFailsMakesNoBackupAndGivesAutosaveBack() throws Exception {
+        start(Engine.defaultConfig(), SourceCaptureObserver.NONE);
+        FakeServer server = new FakeServer(TestWorld.create(engine, "Full disk"));
+        server.duringSave = () -> {
+            throw new IOException("the disk is full");
+        };
+        CompletableFuture<BackupResult> backup = backUp(open(server));
+
+        ExecutionException failure = assertThrows(ExecutionException.class, () -> server.runTasksUntilDone(backup));
+        awaitIdle();
+        server.runTasks();
+
+        String message = failure.getCause().getMessage();
+        assertTrue(message.startsWith("The world could not be saved, so no backup was made."), message);
+        assertTrue(message.contains("the disk is full"), message);
+        assertTrue(server.autoSave);
+        assertEquals(1, server.saves);
+        assertTrue(engine.records(server.world.id()).isEmpty());
+    }
+
     /** FAT32 keeps times in steps of 2 seconds, so a write right after the save could look like the save's own. */
     @Test
     void aWriteRightAfterTheSaveIsNoticedOnADiskWithCoarseTimes() throws Exception {
@@ -234,30 +256,38 @@ class LiveWorldBackupsTest {
         assertTrue(engine.records(server.world.id()).isEmpty());
     }
 
-    /** The first copy outlasts the wait of the server that opens the world again, so that server writes the world. */
+    /** The copy outlasts the wait of the server that opens the world again, so that server writes the world. */
     @Test
-    void aWorldThatWasOpenedAgainIsNotCopiedAsAClosedOne() throws Exception {
-        start(Engine.defaultConfig(), beforeCopyOf(PLAYER, () -> {
-            copying.countDown();
-            release.await();
-        }));
+    void aManualBackupStillCopyingWhenTheWorldIsOpenedAgainFails() throws Exception {
+        start(Engine.defaultConfig(), holdThePlayerFile());
         FakeServer server = new FakeServer(TestWorld.create(engine, "Opened again"));
         CompletableFuture<BackupResult> manual = backUp(open(server));
         server.runTasks();
         assertTrue(copying.await(30, TimeUnit.SECONDS));
-        live.stopping(server);
-        live.saved(server, true, false);
-        live.stopped(server);
 
-        Thread gaveUp = Thread.ofVirtual().unstarted(() -> live.starting(new FakeServer(server.world)));
-        gaveUp.start();
-        gaveUp.interrupt();
-        gaveUp.join();
-        server.writePlayer(999);
+        stop(server, true);
+        openAgainWithoutWaiting(server);
         release.countDown();
 
         ExecutionException failure = assertThrows(ExecutionException.class, () -> await(manual));
-        assertTrue(failure.getCause().getMessage().contains("The world closed"), failure.toString());
+        assertTrue(failure.getCause().getMessage().contains("opened again"), failure.toString());
+    }
+
+    @Test
+    void anExitBackupStillCopyingWhenTheWorldIsOpenedAgainFailsAndSaysWhy() throws Exception {
+        start(Engine.defaultConfig(), holdThePlayerFile());
+        FakeServer server = new FakeServer(TestWorld.create(engine, "Opened after exit"));
+        open(server);
+        stop(server, true);
+        assertTrue(copying.await(30, TimeUnit.SECONDS));
+
+        openAgainWithoutWaiting(server);
+        release.countDown();
+
+        Notice outcome = reports.exitOutcome.get(30, TimeUnit.SECONDS);
+        assertEquals("screen.worldarchive.notice.exit_not_made", outcome.key());
+        assertTrue(outcome.arguments().getFirst().contains("opened again"), outcome.arguments().toString());
+        assertTrue(engine.records(server.world.id()).isEmpty());
     }
 
     /** The game fires no stopped event when its final save throws; the wait for that server must not go on. */
@@ -550,6 +580,25 @@ class LiveWorldBackupsTest {
                 .restoredWorldDirectory();
     }
 
+    /** The game locks the world, then the new server gives up its wait at once and writes the player. */
+    private void openAgainWithoutWaiting(FakeServer closed) throws Exception {
+        closed.world.write("session.lock", "locked by the next server".getBytes(StandardCharsets.UTF_8));
+        Thread opening = Thread.ofVirtual().unstarted(() -> {
+            Thread.currentThread().interrupt();
+            live.starting(new FakeServer(closed.world));
+        });
+        opening.start();
+        opening.join();
+        closed.writePlayer(999);
+    }
+
+    private SourceCaptureObserver holdThePlayerFile() {
+        return beforeCopyOf(PLAYER, () -> {
+            copying.countDown();
+            release.await();
+        });
+    }
+
     private SourceCaptureObserver holdFirstCapture() {
         AtomicBoolean first = new AtomicBoolean(true);
         return new SourceCaptureObserver() {
@@ -567,7 +616,8 @@ class LiveWorldBackupsTest {
     private FakeServer waitingForANewSave(String name) throws Exception {
         FakeServer server = aServerThatPausesOnce(name);
         waiting = backUp(open(server));
-        server.runTasks();
+        // Only the first save: the copy may ask for the next one while this task still runs.
+        server.tasks.remove().run();
         long deadline = System.nanoTime() + Engine.TIMEOUT.toNanos();
         while (server.tasks.isEmpty()) {
             assertTrue(System.nanoTime() < deadline, "the copy never asked for a new save");
@@ -654,9 +704,11 @@ class LiveWorldBackupsTest {
         private void write(String file, byte[] contents) throws IOException {
             world.write(file, contents);
             if (coarseTimes) {
-                long step = 2_000;
-                Files.setLastModifiedTime(world.path().resolve(file),
-                        FileTime.fromMillis(System.currentTimeMillis() / step * step));
+                for (String written : world.files().keySet()) {
+                    Path path = world.path().resolve(written);
+                    Files.setLastModifiedTime(path,
+                            FileTime.fromMillis(Files.getLastModifiedTime(path).toMillis() / 2_000 * 2_000));
+                }
             }
         }
 

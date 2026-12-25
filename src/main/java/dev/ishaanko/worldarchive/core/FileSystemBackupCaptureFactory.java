@@ -35,7 +35,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Collectors;
 
 /**
  * Copies a world into a private folder and proves the copy matches the world. A capture that sees a change tries again
@@ -49,8 +49,8 @@ public final class FileSystemBackupCaptureFactory {
     private final Optional<GameVersionStamp> gameVersion;
     private final SourceCaptureObserver observer;
 
-    /** The real folders of the worlds being copied, and how many captures copy each. Guarded by itself. */
-    private final Map<Path, Integer> copying = new HashMap<>();
+    /** The captures that copy each world, by its real folder. Guarded by itself. */
+    private final Map<Path, Set<CopyMark>> copying = new HashMap<>();
 
     public FileSystemBackupCaptureFactory(
             Path captureDirectory,
@@ -64,6 +64,7 @@ public final class FileSystemBackupCaptureFactory {
     public CapturedBackup capture(
             CreateBackupRequest request,
             WorldSaver saver,
+            CopyMark mark,
             BackupId backupId,
             Instant createdAt,
             Optional<WorldInventory> previousInventory,
@@ -72,7 +73,7 @@ public final class FileSystemBackupCaptureFactory {
         Path world = realWorld(request.worldDirectory());
         CaptureWorkspace.Lease lease = workspace.open(world);
         try {
-            WorldInventory inventory = new Copy(world, saver, lease.path(), progressListener).untilStable();
+            WorldInventory inventory = new Copy(world, saver, mark, lease.path(), progressListener).untilStable();
             BackupManifest manifest = BackupManifest.create(
                     backupId,
                     request.worldId(),
@@ -95,7 +96,7 @@ public final class FileSystemBackupCaptureFactory {
 
     /**
      * The game calls this before a server loads a world: the server saves the world as it starts, and a capture that
-     * still copies it would see those writes.
+     * still copies it would see those writes. A capture that is not done by then fails, unless it copies a save.
      *
      * @return false when the limit passed first
      */
@@ -103,34 +104,55 @@ public final class FileSystemBackupCaptureFactory {
         Path real = copyKey(world);
         long deadline = System.nanoTime() + limit.toNanos();
         synchronized (copying) {
-            while (copying.containsKey(real)) {
-                long left = deadline - System.nanoTime();
-                if (left <= 0) {
-                    return false;
+            try {
+                while (copying.containsKey(real)) {
+                    long left = deadline - System.nanoTime();
+                    if (left <= 0) {
+                        return false;
+                    }
+                    TimeUnit.NANOSECONDS.timedWait(copying, left);
                 }
-                TimeUnit.NANOSECONDS.timedWait(copying, left);
+                return true;
+            } finally {
+                copying.getOrDefault(real, Set.of()).forEach(mark -> mark.worldOpenedAgain = true);
             }
-            return true;
         }
     }
 
-    /** Counts the world as being copied until the permit is closed, also while a capture waits for its turn. */
-    public WorldOperationGate.Permit markCopying(Path worldDirectory) {
-        Path world = copyKey(worldDirectory);
+    /** Counts the world as being copied until the mark is closed, also while a capture waits for its turn. */
+    public CopyMark markCopying(Path worldDirectory) {
+        CopyMark mark = new CopyMark(copyKey(worldDirectory));
         synchronized (copying) {
-            copying.merge(world, 1, Integer::sum);
+            copying.computeIfAbsent(mark.world, ignored -> new HashSet<>()).add(mark);
         }
-        AtomicBoolean closed = new AtomicBoolean();
-        return () -> {
-            if (closed.compareAndSet(false, true)) {
-                synchronized (copying) {
-                    if (copying.merge(world, -1, Integer::sum) == 0) {
-                        copying.remove(world);
-                        copying.notifyAll();
-                    }
+        return mark;
+    }
+
+    public final class CopyMark implements WorldOperationGate.Permit {
+        private final Path world;
+        private volatile boolean worldOpenedAgain;
+
+        private CopyMark(Path world) {
+            this.world = world;
+        }
+
+        private void requireWorldStillClosed() throws IOException {
+            if (worldOpenedAgain) {
+                throw new IOException("The world was opened again while WorldArchive still copied it, so no backup was"
+                        + " made. Try the backup again.");
+            }
+        }
+
+        @Override
+        public void close() {
+            synchronized (copying) {
+                Set<CopyMark> marks = copying.get(world);
+                if (marks != null && marks.remove(this) && marks.isEmpty()) {
+                    copying.remove(world);
+                    copying.notifyAll();
                 }
             }
-        };
+        }
     }
 
     /** The real folder, so a link or another letter case on Windows names the same world. */
@@ -157,14 +179,17 @@ public final class FileSystemBackupCaptureFactory {
     private final class Copy {
         private final Path world;
         private final WorldSaver saver;
+        private final CopyMark mark;
         private final Path staging;
         private final CaptureProgressListener listener;
         private final Map<String, CopiedFile> copies = new ConcurrentHashMap<>();
         private final Set<String> stagedFolders = new HashSet<>();
 
-        private Copy(Path world, WorldSaver saver, Path staging, CaptureProgressListener listener) {
+        private Copy(
+                Path world, WorldSaver saver, CopyMark mark, Path staging, CaptureProgressListener listener) {
             this.world = world;
             this.saver = saver;
+            this.mark = mark;
             this.staging = staging;
             this.listener = listener;
         }
@@ -190,16 +215,12 @@ public final class FileSystemBackupCaptureFactory {
         private WorldInventory copySaved(WorldTree saved) throws IOException, InterruptedException {
             matchFolders(saved);
             ByteProgress progress = new ByteProgress(listener, saved.byteCount());
-            List<SourceFile> gameWritesFirst = saved.files().stream()
-                    .sorted(Comparator.comparing(Copy::isInRegionFolder)
-                            .thenComparing(file -> file.state().modified(), Comparator.reverseOrder()))
-                    .toList();
-            ParallelWork.forEach(gameWritesFirst, WORKERS, file -> copyAsSaved(file, progress));
+            Map<Boolean, List<SourceFile>> inRegionFolder = saved.files().stream()
+                    .sorted(Comparator.comparing((SourceFile file) -> file.state().modified()).reversed())
+                    .collect(Collectors.partitioningBy(file -> file.path().getParent().endsWith("region")));
+            ParallelWork.forEach(inRegionFolder.get(false), WORKERS, file -> copyAsSaved(file, progress));
+            ParallelWork.forEach(inRegionFolder.get(true), WORKERS, file -> copyAsSaved(file, progress));
             return inventory(saved);
-        }
-
-        private static boolean isInRegionFolder(SourceFile file) {
-            return file.path().getParent().endsWith("region");
         }
 
         /** Read twice, because a file that the game keeps open can show a write late in its time. */
@@ -220,6 +241,7 @@ public final class FileSystemBackupCaptureFactory {
         }
 
         private WorldInventory copyClosed() throws IOException, InterruptedException {
+            mark.requireWorldStillClosed();
             SessionLock sessionLock = new SessionLock(world);
             Optional<FileState> lockBefore = sessionLock.state();
             sessionLock.requireNotHeldByAnotherProcess();
@@ -234,6 +256,7 @@ public final class FileSystemBackupCaptureFactory {
                 throw WorldTree.changed("a game opened the world");
             }
             sessionLock.requireNotHeldByAnotherProcess();
+            mark.requireWorldStillClosed();
             return inventory(before);
         }
 
@@ -372,7 +395,7 @@ public final class FileSystemBackupCaptureFactory {
         }
     }
 
-    /** @param statedAt the clock just before the state of the source was read */
+    /** @param statedAt the clock just before the file was copied or read again */
     private record CopiedFile(FileState source, Instant statedAt, long size, String sha256) {
         /** The clock covers a file dated in the future, which moves the newest time ahead. */
         boolean recent(FileTime newestWindow) {

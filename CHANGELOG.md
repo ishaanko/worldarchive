@@ -48,6 +48,8 @@
   paused or autosaved during the copy, so items moved into a chest could be missing or doubled
   after a restore. A backup now holds the world as of one save. If the game changes a file before
   it is copied, WorldArchive saves the world again, at most twice.
+- A backup that still copied a world when it was opened again could mix the old session with the
+  new one. That backup now fails and says why.
 - Cancelling the first backup after starting the game could make every later backup fail until
   the game was restarted.
 - Deleting a converted backup reported success while a protected `main` on the remote still
