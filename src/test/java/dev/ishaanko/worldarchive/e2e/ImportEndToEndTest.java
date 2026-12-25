@@ -1,10 +1,12 @@
 package dev.ishaanko.worldarchive.e2e;
 
 import static dev.ishaanko.worldarchive.e2e.Engine.await;
+import static dev.ishaanko.worldarchive.e2e.GitCli.lfsObject;
 import static dev.ishaanko.worldarchive.e2e.TestWorld.assertSameFiles;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import dev.ishaanko.worldarchive.config.RemoteUpload;
 import dev.ishaanko.worldarchive.config.StoragePolicy;
 import dev.ishaanko.worldarchive.config.WorldArchiveConfig;
 import dev.ishaanko.worldarchive.core.RestoreBackupRequest;
@@ -17,17 +19,27 @@ import dev.ishaanko.worldarchive.model.BackupResult;
 import dev.ishaanko.worldarchive.model.BackupStatus;
 import dev.ishaanko.worldarchive.model.BackupTrigger;
 import dev.ishaanko.worldarchive.model.ProgressListener;
+import dev.ishaanko.worldarchive.model.SyncStatus;
+import dev.ishaanko.worldarchive.storage.git.RegionFileBuilder;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
+import jdk.jfr.Recording;
+import jdk.jfr.consumer.RecordingFile;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 class ImportEndToEndTest {
+    private static final String SHARED = "data/shared.dat";
+
     @TempDir
     Path root;
     private Engine engine;
@@ -123,6 +135,110 @@ class ImportEndToEndTest {
 
         assertEquals(1, summary.added(), summary.message() + " " + preview.issues());
         assertTrue(engine.catalog.find(backupId).isPresent());
+    }
+
+    /** The backups that need a damaged or missing file sit between good ones, and two of them share the damaged file. */
+    @Test
+    void aDamagedOrMissingFileFailsEveryBackupThatNeedsItAndTheOthersAreAdded() throws Exception {
+        Path remote = GitCli.bareRepository(root.resolve("history.git"));
+        Path laptop = root.resolve("laptop");
+        TestWorld world = TestWorld.create(laptop.resolve("saves"), "History");
+        engine = start(laptop, GitCli.remoteConfig(world, remote, RemoteUpload.EVERY_BACKUP));
+        BackupId first = uploadBackup(world, 100);
+        byte[] shared = TestWorld.bytes(8_192, 50);
+        world.write(SHARED, shared);
+        BackupId sharesOne = uploadBackup(world, 101);
+        BackupId sharesTwo = uploadBackup(world, 102);
+        world.delete(SHARED);
+        BackupId goodOne = uploadBackup(world, 103);
+        BackupId damagedAlone = uploadBackup(world, 104);
+        BackupId goodTwo = uploadBackup(world, 105);
+        BackupId missing = uploadBackup(world, 106);
+        BackupId goodThree = uploadBackup(world, 107);
+        Map<String, byte[]> newest = world.files();
+        engine.close();
+        Files.delete(lfsObject(remote, levelDat(106)));
+
+        engine = start(root.resolve("desktop"), Engine.defaultConfig());
+        assertEquals(Set.of(first), importGit(remote, Set.of(first)));
+        Path repository = engine.git.repositoryFor(world.id());
+        // Git LFS does not download an object again when one of its size is there.
+        placeDamaged(lfsObject(repository, shared), shared.length);
+        placeDamaged(lfsObject(repository, levelDat(104)), levelDat(104).length);
+
+        assertEquals(Set.of(goodOne, goodTwo, goodThree), importGit(remote,
+                Set.of(sharesOne, sharesTwo, goodOne, damagedAlone, goodTwo, missing, goodThree)));
+        assertSameFiles(newest, await(engine.recovery.restoreBackup(
+                new RestoreBackupRequest(goodThree, engine.saves, "History restored"),
+                ProgressListener.NO_OP)).restoredWorldDirectory());
+    }
+
+    @Test
+    void anImportReadsASharedFileOnceAndTheNextImportReadsItAgain() throws Exception {
+        Path remote = GitCli.bareRepository(root.resolve("shared-files.git"));
+        Path laptop = root.resolve("laptop");
+        TestWorld world = TestWorld.create(laptop.resolve("saves"), "Shared Files");
+        byte[] shared = RegionFileBuilder.scattered(60);
+        world.write("region/r.1.0.mca", shared);
+        engine = start(laptop, GitCli.remoteConfig(world, remote, RemoteUpload.EVERY_BACKUP));
+        BackupId oldest = uploadBackup(world, 200);
+        Set<BackupId> later = Set.of(uploadBackup(world, 201), uploadBackup(world, 202), uploadBackup(world, 203));
+        byte[] whole = Files.readAllBytes(world.path().resolve("region/r.0.0.mca"));
+        engine.close();
+        engine = start(root.resolve("desktop"), Engine.defaultConfig());
+
+        Path events = root.resolve("import.jfr");
+        try (Recording recording = new Recording()) {
+            recording.enable("jdk.FileRead").withThreshold(Duration.ZERO);
+            recording.start();
+            assertEquals(later, importGit(remote, later));
+            recording.stop();
+            recording.dump(events);
+        }
+        Path objects = engine.git.repositoryFor(world.id()).resolve("lfs").resolve("objects");
+        Map<String, Long> read = RecordingFile.readAllEvents(events).stream()
+                .filter(event -> event.getString("path") != null && event.getString("path").startsWith(objects.toString()))
+                .collect(Collectors.groupingBy(event -> event.getString("path"),
+                        Collectors.summingLong(event -> Math.max(0, event.getLong("bytesRead")))));
+        assertEquals(GitCli.fileCount(objects), read.size(), "every object was read");
+        for (Map.Entry<String, Long> object : read.entrySet()) {
+            assertEquals(Files.size(Path.of(object.getKey())), object.getValue(), object.getKey());
+        }
+
+        placeDamaged(lfsObject(engine.git.repositoryFor(world.id()), whole), whole.length);
+        assertEquals(Set.of(), importGit(remote, Set.of(oldest)));
+    }
+
+    private BackupId uploadBackup(TestWorld world, int seed) throws Exception {
+        engine.clock.advance(Duration.ofMinutes(1));
+        world.write("level.dat", levelDat(seed));
+        BackupResult result = engine.backupNow(world, BackupTrigger.MANUAL);
+        assertEquals(SyncStatus.SYNCED, GitCli.gitCopy(result).syncStatus(), result.toString());
+        return result.backupId();
+    }
+
+    private static byte[] levelDat(int seed) {
+        return TestWorld.bytes(4_096, seed);
+    }
+
+    private static void placeDamaged(Path object, int length) throws Exception {
+        Files.createDirectories(object.getParent());
+        Files.deleteIfExists(object);
+        Files.write(object, TestWorld.bytes(length, 9_999));
+    }
+
+    /** @return which of the chosen backups the import added */
+    private Set<BackupId> importGit(Path remote, Set<BackupId> chosen) throws Exception {
+        ImportPreview preview = await(engine.imports.previewGit(remote.toString()));
+        ImportSummary summary = await(engine.imports.execute(preview.token(), chosen));
+        Set<BackupId> added = new HashSet<>();
+        for (BackupId backupId : chosen) {
+            if (engine.catalog.find(backupId).isPresent()) {
+                added.add(backupId);
+            }
+        }
+        assertEquals(added.size(), summary.added(), summary.message());
+        return added;
     }
 
     private static Engine start(Path home, WorldArchiveConfig config) {
