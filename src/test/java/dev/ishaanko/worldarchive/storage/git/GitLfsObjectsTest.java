@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import dev.ishaanko.worldarchive.config.FolderOrigin;
 import dev.ishaanko.worldarchive.config.GitDestinationConfig;
 import dev.ishaanko.worldarchive.support.Digests;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
@@ -129,46 +130,70 @@ class GitLfsObjectsTest {
     }
 
     /**
-     * The objects stay after a cancel and the next backup or download finds them there, so they must be on disk. The
-     * interrupt that cancelled the download is still set in the second case, and it would also stop a flush.
+     * The objects stay after a cancel and the next backup or download finds them there, so they must be on disk. An
+     * interrupt that is still set, or that arrives while the flush runs, stops a flush that does not start again.
      */
     @Test
     void aCancelledDownloadIsFlushedAndStaysCancelled() throws Exception {
         GitLfsObjects lfs = new GitLfsObjects(repository());
-        Set<Path> added = ConcurrentHashMap.newKeySet();
+        Thread downloader = Thread.currentThread();
+        List<GitInterruptibleOperation<Void>> endings = List.of(
+                () -> {
+                    throw new InterruptedException();
+                },
+                () -> {
+                    downloader.interrupt();
+                    throw new ClosedByInterruptException();
+                },
+                () -> {
+                    downloader.interrupt();
+                    return null;
+                },
+                () -> {
+                    interruptOnceItWaits(downloader);
+                    throw new GitStorageException("The remote does not have every object");
+                });
+        Set<Path> unflushed = new HashSet<>();
         Set<Path> flushed = ConcurrentHashMap.newKeySet();
         try (RecordingStream events = new RecordingStream()) {
             events.enable("jdk.FileForce").withThreshold(Duration.ZERO);
             events.onEvent("jdk.FileForce", event -> flushed.add(Path.of(event.getString("path"))));
             events.startAsync();
-            assertThrows(InterruptedException.class, () -> lfs.downloading(() -> {
-                added.addAll(download(lfs, 0));
-                throw new InterruptedException();
-            }));
-            assertFalse(Thread.interrupted());
-            assertThrows(ClosedByInterruptException.class, () -> lfs.downloading(() -> {
-                added.addAll(download(lfs, 200));
-                Thread.currentThread().interrupt();
-                throw new ClosedByInterruptException();
-            }));
-            assertTrue(Thread.interrupted());
-            assertThrows(InterruptedException.class, () -> lfs.downloading(() -> {
-                added.addAll(download(lfs, 400));
-                Thread.currentThread().interrupt();
-                return null;
-            }));
+            for (int ending = 0; ending < endings.size(); ending++) {
+                Set<Path> objects = new HashSet<>();
+                int firstSeed = 1_000 * ending;
+                GitInterruptibleOperation<Void> end = endings.get(ending);
+                assertThrows(InterruptedException.class, () -> lfs.downloading(() -> {
+                    objects.addAll(download(lfs, firstSeed));
+                    return end.run();
+                }), "ending " + ending);
+                assertFalse(Thread.interrupted(), "the exception carries the cancel");
+                unflushed.addAll(objects);
+                // Windows cannot flush a folder.
+                if (File.separatorChar == '/') {
+                    objects.forEach(object -> unflushed.add(object.getParent()));
+                }
+            }
             events.stop();
-        } finally {
-            Thread.interrupted();
         }
-        added.removeAll(flushed);
-        assertEquals(Set.of(), added);
+        unflushed.removeAll(flushed);
+        assertEquals(Set.of(), unflushed);
+    }
+
+    /** The thread waits for the first time when it has started the flush. */
+    private static void interruptOnceItWaits(Thread thread) {
+        Thread.ofPlatform().daemon().start(() -> {
+            while (thread.getState() != Thread.State.WAITING) {
+                Thread.onSpinWait();
+            }
+            thread.interrupt();
+        });
     }
 
     /** As Git LFS leaves its downloads: complete and in place, but not flushed. */
     private static Set<Path> download(GitLfsObjects lfs, int firstSeed) throws IOException {
         Set<Path> objects = new HashSet<>();
-        for (int seed = firstSeed; seed < firstSeed + 200; seed++) {
+        for (int seed = firstSeed; seed < firstSeed + 1_000; seed++) {
             byte[] bytes = RegionFileBuilder.payload(100, seed);
             Path object = lfs.path(pointer(bytes).sha256());
             Files.createDirectories(object.getParent());

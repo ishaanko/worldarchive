@@ -200,14 +200,22 @@ final class GitLfsObjects {
         return thenFlush(download, () -> flushAddedSince(before));
     }
 
+    /** A cancel comes out as a cancel, also one that arrives while a failed work's objects are flushed. */
     private static <T> T thenFlush(GitInterruptibleOperation<T> work, Closeable flush)
             throws IOException, InterruptedException, GitStorageException {
+        InterruptedException cancelled = new InterruptedException("Storing Git LFS objects was cancelled");
         T result;
         try (flush) {
             result = work.run();
+        } catch (IOException | GitStorageException failure) {
+            if (Thread.interrupted()) {
+                cancelled.addSuppressed(failure);
+                throw cancelled;
+            }
+            throw failure;
         }
         if (Thread.interrupted()) {
-            throw new InterruptedException("Storing Git LFS objects was cancelled");
+            throw cancelled;
         }
         return result;
     }

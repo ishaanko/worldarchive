@@ -108,8 +108,8 @@
 - A file that WorldArchive may not open or cannot find is now reported as such, not only by its path.
 - Cancelling a world exit backup now says that a destination that already finished keeps its copy.
 - After a cancelled download or a failed Git backup, large files could be used by later backups before
-  they were safely on the disk. A power cut at that moment could damage such a backup. They are now
-  written to the disk first, also after a cancel.
+  they were safely on the disk. A power cut at that moment could damage such a backup. WorldArchive
+  now writes them to the disk also after a cancel or a failure.
 
 ## 0.6.0 (2026-12-21)
 
