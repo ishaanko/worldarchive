@@ -37,18 +37,19 @@ final class ParallelZipOutput implements AutoCloseable {
     }
 
     void add(ZipEntry entry, InputStream data) throws IOException {
+        boolean region = entry.getName().endsWith(".mca");
         ZipEntry started = entry;
         boolean last;
         do {
             byte[] raw = data.readNBytes(CHUNK_BYTES);
             last = raw.length < CHUNK_BYTES;
-            submit(started, raw, last);
+            submit(started, raw, region, last);
             started = null;
         } while (!last);
     }
 
-    private void submit(ZipEntry started, byte[] raw, boolean last) throws IOException {
-        pending.add(workers.submit(() -> Chunk.deflate(started, raw, last)));
+    private void submit(ZipEntry started, byte[] raw, boolean region, boolean last) throws IOException {
+        pending.add(workers.submit(() -> Chunk.deflate(started, raw, region, last)));
         if (pending.size() == PENDING_CHUNKS) {
             writeNext();
         }
@@ -83,26 +84,32 @@ final class ParallelZipOutput implements AutoCloseable {
         container.close();
     }
 
-    /** @param entry the entry this chunk starts, or null when it continues the last one */
-    private record Chunk(ZipEntry entry, byte[] raw, ByteBuffer deflated) {
-        static Chunk deflate(ZipEntry entry, byte[] raw, boolean last) {
-            byte[] output = new byte[raw.length + 1_024];
-            int length = 0;
-            try (Deflater deflater = new Deflater(Deflater.DEFAULT_COMPRESSION, true)) {
-                deflater.setInput(raw);
-                if (last) {
-                    deflater.finish();
-                }
-                int flush = last ? Deflater.NO_FLUSH : Deflater.SYNC_FLUSH;
-                int count;
-                while ((count = deflater.deflate(output, length, output.length - length, flush)) > 0) {
-                    length += count;
-                    if (length == output.length) {
-                        output = Arrays.copyOf(output, 2 * length);
-                    }
+    /** Whole deflate blocks that end on a byte boundary. */
+    static byte[] zlib(byte[] raw, int start, int size, boolean last) {
+        byte[] output = new byte[size + 1_024];
+        int length = 0;
+        try (Deflater deflater = new Deflater(Deflater.DEFAULT_COMPRESSION, true)) {
+            deflater.setInput(raw, start, size);
+            if (last) {
+                deflater.finish();
+            }
+            int flush = last ? Deflater.NO_FLUSH : Deflater.SYNC_FLUSH;
+            int count;
+            while ((count = deflater.deflate(output, length, output.length - length, flush)) > 0) {
+                length += count;
+                if (length == output.length) {
+                    output = Arrays.copyOf(output, 2 * length);
                 }
             }
-            return new Chunk(entry, raw, ByteBuffer.wrap(output, 0, length));
+        }
+        return Arrays.copyOf(output, length);
+    }
+
+    /** @param entry the entry this chunk starts, or null when it continues the last one */
+    private record Chunk(ZipEntry entry, byte[] raw, ByteBuffer deflated) {
+        static Chunk deflate(ZipEntry entry, byte[] raw, boolean region, boolean last) {
+            byte[] packed = region ? PackedDeflate.deflate(raw, entry != null, last) : null;
+            return new Chunk(entry, raw, ByteBuffer.wrap(packed == null ? zlib(raw, 0, raw.length, last) : packed));
         }
     }
 

@@ -13,12 +13,14 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import dev.ishaanko.worldarchive.config.FolderOrigin;
+import dev.ishaanko.worldarchive.core.BackupCapture;
 import dev.ishaanko.worldarchive.model.BackupId;
 import dev.ishaanko.worldarchive.model.BackupManifest;
 import dev.ishaanko.worldarchive.model.BackupTrigger;
 import dev.ishaanko.worldarchive.model.WorldId;
 import java.io.IOException;
 import java.io.RandomAccessFile;
+import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
@@ -27,11 +29,13 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.TreeMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Stream;
 import java.util.zip.ZipFile;
 import org.junit.jupiter.api.Assumptions;
@@ -110,6 +114,78 @@ class ZipBackupStoreTest {
                         artifact.archivePath(),
                         Files.size(artifact.archivePath()) + Files.size(checksumOf(artifact)))),
                 store.listSizes(artifact.manifest().worldId()));
+    }
+
+    @Test
+    void onlyCompressedRegionDataSkipsZlibAndEveryFileComesBack() throws Exception {
+        int chunk = ParallelZipOutput.CHUNK_BYTES;
+        byte[] text = "uncompressed ".repeat(chunk / 13 + 1).getBytes(StandardCharsets.UTF_8);
+        byte[] mixed = bytes(chunk * 4 + 5_000, 3);
+        Arrays.fill(mixed, chunk - 9_000, chunk + 9_000, (byte) 0);
+        System.arraycopy(text, 0, mixed, chunk * 2, chunk);
+        byte[] endsInText = bytes(chunk * 2, 4);
+        System.arraycopy(text, 0, endsInText, chunk, chunk);
+        byte[] onlyZlibShrinksThis = bytes(chunk, 6);
+        for (int index = 4_096; index < chunk; index++) {
+            onlyZlibShrinksThis[index] = onlyZlibShrinksThis[index - 4_096];
+        }
+        Map<String, byte[]> worldFiles = new TreeMap<>(Map.of(
+                "level.dat", bytes(100, 5),
+                "region/r.0.0.mca", mixed,
+                "region/r.0.1.mca", endsInText,
+                "region/r.0.2.mca", new byte[0],
+                "region/r.0.3.mca", onlyZlibShrinksThis,
+                "data/repeats.dat", onlyZlibShrinksThis));
+        Path world = ZipTestFixtures.world(temporaryDirectory.resolve("world"), worldFiles);
+        ZipBackupStore store = store();
+
+        ZipBackupArtifact artifact = store.create(capture(world, worldId, CREATED_AT), NO_PROGRESS);
+
+        assertEquals(List.of(), store.verify(artifact.archivePath()).problems());
+        Path staging = Files.createDirectory(temporaryDirectory.resolve("staging"));
+        store.materialize(artifact.archivePath(), staging);
+        assertSameFiles(worldFiles, staging);
+        try (ZipFile zip = new ZipFile(artifact.archivePath().toFile())) {
+            assertTrue(packedSize(zip, "region/r.0.0.mca") < mixed.length - chunk - 17_000);
+            assertTrue(packedSize(zip, "region/r.0.1.mca") < chunk + 5_000);
+            assertTrue(packedSize(zip, "region/r.0.3.mca") > chunk - 8_192);
+            assertTrue(packedSize(zip, "data/repeats.dat") < chunk / 10);
+        }
+    }
+
+    @Test
+    void anArchiveDamagedWhileItIsWrittenIsRefusedAndLeavesNothing() throws Exception {
+        Path world = ZipTestFixtures.world(temporaryDirectory.resolve("world"), Map.of(
+                "level.dat", bytes(100, 7),
+                "region/r.0.0.mca", bytes(ParallelZipOutput.CHUNK_BYTES * 4, 8)));
+        BackupCapture capture = capture(world, worldId, CREATED_AT);
+        Path partial = ManagedZipArchive.of(temporaryDirectory.resolve("archives"), capture.manifest()).partial();
+        AtomicBoolean damaged = new AtomicBoolean();
+
+        ZipBackupException failure = assertThrows(ZipBackupException.class, () -> store().create(capture, progress -> {
+            if (partial.toFile().length() > 200_000 && damaged.compareAndSet(false, true)) {
+                flipByte(partial, 100_000);
+            }
+        }));
+
+        assertTrue(damaged.get());
+        assertTrue(failure.getMessage().contains("did not pass its check"), failure.getMessage());
+        assertEquals(List.of(), fileNames(partial.getParent()));
+    }
+
+    private static void flipByte(Path file, long position) {
+        try (RandomAccessFile data = new RandomAccessFile(file.toFile(), "rw")) {
+            data.seek(position);
+            int value = data.read();
+            data.seek(position);
+            data.write(~value);
+        } catch (IOException exception) {
+            throw new UncheckedIOException(exception);
+        }
+    }
+
+    private static long packedSize(ZipFile zip, String path) {
+        return zip.getEntry(ZipArchiveFormat.WORLD_PREFIX + path).getCompressedSize();
     }
 
     @Test
