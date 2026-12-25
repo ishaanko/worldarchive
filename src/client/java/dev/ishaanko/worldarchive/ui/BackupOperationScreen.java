@@ -119,7 +119,7 @@ final class BackupOperationScreen<T> extends ColumnScreen {
 
     private static Component syncHeadline(SyncBatch.Summary summary) {
         boolean one = summary.total() == 1;
-        if (summary.failures().isEmpty()) {
+        if (summary.uploaded() == summary.total()) {
             return one
                     ? Component.translatable("screen.worldarchive.operation.sync_batch_done_one")
                     : Component.translatable("screen.worldarchive.operation.sync_batch_done_many", summary.total());
@@ -135,6 +135,9 @@ final class BackupOperationScreen<T> extends ColumnScreen {
 
     private static List<Component> syncDetails(SyncBatch.Summary summary) {
         List<Component> lines = new ArrayList<>();
+        if (summary.notSent() > 0) {
+            lines.add(Component.translatable("screen.worldarchive.operation.sync_batch_not_sent", summary.notSent()));
+        }
         Component fallback = Component.translatable("screen.worldarchive.operation.sync_batch_not_uploaded");
         summary.shown().forEach(failure -> lines.add(Component.literal(failure.name() + BackupText.SEPARATOR
                 + failure.reason().orElseGet(fallback::getString))));

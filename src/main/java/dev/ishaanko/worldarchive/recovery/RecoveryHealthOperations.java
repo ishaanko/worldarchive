@@ -89,13 +89,20 @@ final class RecoveryHealthOperations {
                     "Preparing Git synchronization");
             task.checkpoint();
             DestinationResult synced = upload(current, local.get());
-            BackupRecord updated = task.mandatoryCommit(() -> update(backupId, existing ->
+            boolean notSent = synced.status() == DestinationStatus.SKIPPED;
+            BackupRecord updated = notSent ? current : task.mandatoryCommit(() -> update(backupId, existing ->
                     existing.destination() == DestinationType.GIT && existing.isDurable() ? synced : existing));
             task.checkpoint();
             report(listener, operationId, updated, BackupOperation.SYNC, OperationPhase.COMPLETE, 1, 1,
                     "Git synchronization complete");
-            return updated.result();
+            return notSent ? withGit(current, synced) : updated.result();
         });
+    }
+
+    private static BackupResult withGit(BackupRecord record, DestinationResult git) {
+        return record.withDestinations(record.result().destinations().stream()
+                .map(copy -> copy.destination() == DestinationType.GIT ? git : copy)
+                .toList()).result();
     }
 
     List<BackupResult> syncAll(
@@ -187,6 +194,9 @@ final class RecoveryHealthOperations {
             return local.withState(DestinationStatus.PENDING_SYNC,
                     Optional.of("Git synchronization failed: " + SafeText.from(failure, "Git failed", 512)),
                     SyncStatus.FAILED);
+        }
+        if (uploaded.status() == DestinationStatus.SKIPPED) {
+            return uploaded;
         }
         return switch (uploaded.syncStatus()) {
             case SYNCED, NOT_CONFIGURED ->
