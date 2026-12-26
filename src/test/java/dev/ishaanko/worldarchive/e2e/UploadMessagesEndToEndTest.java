@@ -96,7 +96,7 @@ class UploadMessagesEndToEndTest {
 
         String message = syncMessage();
 
-        assertTrue(message.startsWith(host + " refused the user name, password or token that Git used. "), message);
+        assertTrue(message.startsWith(host + " refused Git's user name, password or token. "), message);
         assertTrue(message.contains(signIn() + ", then choose Sync." + SAFE), message);
         assertTrue(message.contains("fatal: Authentication failed for "), message);
         assertTrue(!message.contains("hunter2"), message);

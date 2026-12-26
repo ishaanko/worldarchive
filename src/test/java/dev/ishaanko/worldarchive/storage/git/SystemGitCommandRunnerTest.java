@@ -123,16 +123,18 @@ class SystemGitCommandRunnerTest {
         assertEventuallyDead(Long.parseLong(Files.readString(childPid)));
     }
 
-    /** Only on Linux: a copy of the shell can run there under the name of Git Credential Manager. */
+    /** Only on Linux: a copy of the shell can be Git Credential Manager and its launcher of the same name there. */
     @Test
     @EnabledOnOs(OS.LINUX)
     void theBrowserThatGitCredentialManagerStartedStaysOpenWhenTheCommandIsStopped() throws Exception {
         Path manager = Files.copy(Path.of("/bin/sh").toRealPath(), temporaryDirectory.resolve("git-credential-manager"),
                 StandardCopyOption.COPY_ATTRIBUTES);
         Path pids = temporaryDirectory.resolve("pids");
+        Path script = Files.writeString(temporaryDirectory.resolve("manager.sh"),
+                "sleep 20 & echo $$ $! > \"$1\"; wait");
         GitCommand command = new GitCommand(
-                List.of("/bin/sh", "-c", "\"$0\" -c 'sleep 20 & echo $$ $! > \"$0\"; wait' \"$1\"; true",
-                        manager.toString(), pids.toString()),
+                List.of(manager.toString(), "-c", "\"$0\" \"$1\" \"$2\"; true",
+                        manager.toString(), script.toString(), pids.toString()),
                 WORKING_FOLDER, Map.of(), GitCommand.Input.NONE, Optional.of(Duration.ofMillis(600)), false, 4_096);
 
         assertThrows(GitCommandTimeoutException.class, () -> runner.run(command));

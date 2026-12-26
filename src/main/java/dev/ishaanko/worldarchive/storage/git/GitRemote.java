@@ -214,7 +214,8 @@ final class GitRemote {
     }
 
     // A push asks for a sign-in also when the repository is public, and a dry one changes nothing on the remote.
-    private void signIn(GitSnapshot snapshot, GitRemoteFailure before) throws InterruptedException, GitStorageException {
+    private void signIn(GitSnapshot snapshot, GitRemoteFailure before)
+            throws InterruptedException, GitStorageException {
         GitCommandResult answer;
         try {
             answer = repository.signIn("push", "--dry-run", "--no-verify", remoteName(),

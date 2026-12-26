@@ -57,8 +57,7 @@ public final class FakeCredentialManager {
             Thread.sleep(60_000);
         }
         if (answer.equals(CLOSE)) {
-            System.err.println("fatal: User cancelled dialog.");
-            System.exit(1);
+            return "quit=1\n";
         }
         String[] account = answer.split(":");
         return "username=" + account[0] + "\npassword=" + account[1] + "\n";

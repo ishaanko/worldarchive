@@ -267,7 +267,8 @@ class WorldGitSnapshotStoreTest {
             Set<BackupId> remoteBackups = await(store.remoteSnapshotCommits(worldId)).keySet();
             List<String> arrived = List.copyOf(server.uploads);
             server.recover();
-            DestinationResult synced = await(store.syncSnapshot(worldId, capture.manifest().backupId(), Optional.empty()));
+            DestinationResult synced = await(
+                    store.syncSnapshot(worldId, capture.manifest().backupId(), Optional.empty()));
 
             assertEquals(DestinationStatus.PENDING_SYNC, pending.status(), pending.message().orElse(""));
             assertTrue(pending.message().orElseThrow().contains("no progress"), pending.message().orElseThrow());

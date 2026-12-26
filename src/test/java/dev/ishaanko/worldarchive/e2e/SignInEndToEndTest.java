@@ -101,7 +101,7 @@ class SignInEndToEndTest {
     @ParameterizedTest
     @CsvSource({
         "close, Git could not sign in to ",
-        "player:wrong, refused the user name",
+        "player:wrong, refused Git",
         "player:good, did not allow this"})
     void aSignInThatFailsLeavesTheBackupsWaitingAndAsksOnce(String answer, String message) throws Exception {
         server.serve(remote, false, false);

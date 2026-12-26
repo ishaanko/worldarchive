@@ -24,8 +24,7 @@ final class GitRemoteFailure extends GitStorageException {
                     + "|Git credentials for .* not found",
                     "Git could not sign in to {host} on its own. " + SIGN_IN, Next.SIGN_IN),
             new Known("^fatal: Authentication failed for ",
-                    "{host} refused the user name, password or token that Git used. " + SIGN_IN,
-                    Next.SIGN_IN),
+                    "{host} refused Git's user name, password or token. " + SIGN_IN, Next.SIGN_IN),
             new Known("^fatal: repository '.*' not found$",
                     "{host} has no repository at this address, or the account that Git uses may not open it."
                             + " Check the Git remote's address and the account"),
@@ -97,6 +96,7 @@ final class GitRemoteFailure extends GitStorageException {
 
     /** The message of a backup that did not go up. */
     String afterUpload(String copyIsSafe) {
-        return known.advice() + (known.next() == Next.NEW_BACKUP ? ". " : ", then choose Sync. ") + copyIsSafe + " " + reported;
+        String next = known.next() == Next.NEW_BACKUP ? ". " : ", then choose Sync. ";
+        return known.advice() + next + copyIsSafe + " " + reported;
     }
 }

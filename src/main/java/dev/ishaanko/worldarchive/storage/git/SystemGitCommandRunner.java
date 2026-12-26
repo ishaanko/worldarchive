@@ -22,6 +22,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -30,6 +31,8 @@ public final class SystemGitCommandRunner implements GitCommandRunner {
     private static final long TERMINATION_GRACE_MILLIS = 500;
     private static final long IDLE_CHECK_MILLIS = 250;
     private static final long FAILED_EXIT_WAIT_MILLIS = 100;
+    private static final Pattern CREDENTIAL_MANAGER =
+            Pattern.compile("git-credential-manager.*|.+\\.UI(\\.exe)?", Pattern.CASE_INSENSITIVE);
     private static final Set<String> COMMAND_VARIABLES = Set.of("GIT_AUTHOR_DATE", "GIT_AUTHOR_EMAIL",
             "GIT_AUTHOR_NAME", "GIT_COMMITTER_DATE", "GIT_COMMITTER_EMAIL", "GIT_COMMITTER_NAME",
             "GIT_LFS_FORCE_PROGRESS", GitRepository.SIGN_IN_WINDOW);
@@ -212,7 +215,7 @@ public final class SystemGitCommandRunner implements GitCommandRunner {
     // helper outlive a killed parent. Children are asked first, so Git can remove its lock files.
     private static void terminate(Process process) {
         List<ProcessHandle> tree = new ArrayList<>(
-                process.descendants().filter(handle -> !startedByCredentialManager(handle)).toList());
+                process.descendants().filter(handle -> !isBrowser(handle)).toList());
         tree.sort(Comparator.comparingInt((ProcessHandle handle) -> depth(handle, process.pid())).reversed());
         tree.forEach(ProcessHandle::destroy);
         process.destroy();
@@ -235,11 +238,18 @@ public final class SystemGitCommandRunner implements GitCommandRunner {
     }
 
     // Git Credential Manager can be the parent of the player's web browser, which must stay open.
-    private static boolean startedByCredentialManager(ProcessHandle handle) {
-        return Stream.iterate(handle.parent(), Optional::isPresent, parent -> parent.get().parent())
-                .limit(64)
-                .flatMap(parent -> parent.get().info().command().stream())
-                .anyMatch(command -> Path.of(command).getFileName().toString().startsWith("git-credential-manager"));
+    private static boolean isBrowser(ProcessHandle handle) {
+        return !isCredentialManager(handle)
+                && Stream.iterate(handle.parent(), Optional::isPresent, parent -> parent.get().parent())
+                        .limit(64)
+                        .anyMatch(parent -> isCredentialManager(parent.get()));
+    }
+
+    // It can run below a launcher of the same name, and before 2.1 its windows were programs of their own.
+    private static boolean isCredentialManager(ProcessHandle handle) {
+        return handle.info().command()
+                .filter(command -> CREDENTIAL_MANAGER.matcher(Path.of(command).getFileName().toString()).matches())
+                .isPresent();
     }
 
     private static int depth(ProcessHandle handle, long rootPid) {
