@@ -258,7 +258,7 @@ final class BackupOperationScreen<T> extends ColumnScreen {
     @Override
     protected void init() {
         addTitle(ScreenGeometry.anchorMiddle(10, height, -88));
-        addLine(presentation.headline(), ScreenGeometry.anchorMiddle(34, height, -62), 20);
+        addText(presentation.headline(), ScreenGeometry.anchorMiddle(39, height, -57), 2);
         if (!presentation.details().isEmpty()) {
             addRenderableWidget(centeredText(CommonComponents.joinLines(presentation.details()),
                     ScreenGeometry.anchorMiddle(58, height, -36))

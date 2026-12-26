@@ -128,8 +128,9 @@ class BackupFeedbackModelTest {
     @Test
     void aSyncBatchSaysTheCauseAndTheNextStepOnceForAllBackupsThatShareThem() {
         String signIn = "Git could not sign in to github.com on its own. On Linux, Git first needs a credential helper."
-                + " Run \"echo url=https://github.com/ | git credential fill | git credential"
-                + " approve\" in a terminal (copy it from WorldArchive's README) and sign in, then choose Sync.";
+                + " Choose Sync and use Git's sign-in window. If none opens, run \"echo url=https://github.com/ | git"
+                + " credential fill | git credential approve\" in a terminal (copy it from the README), then choose"
+                + " Sync.";
         String damaged = "The upload failed, and this backup is damaged on this computer: one of its large files is"
                 + " missing or no longer holds what was backed up. Make a new backup to keep the world as it is now.";
         List<String> reasons = List.of(

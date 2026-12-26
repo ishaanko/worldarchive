@@ -228,7 +228,7 @@ class WorldGitSnapshotStoreTest {
 
         DestinationResult pending = store.createBackup(capture, ProgressListener.NO_OP);
         Files.delete(hook);
-        DestinationResult synced = await(store.syncSnapshot(worldId, capture.manifest().backupId()));
+        DestinationResult synced = await(store.syncSnapshot(worldId, capture.manifest().backupId(), Optional.empty()));
 
         assertEquals(DestinationStatus.PENDING_SYNC, pending.status(), pending.message().orElse(""));
         assertTrue(pending.message().orElseThrow().contains("no progress"), pending.message().orElseThrow());
@@ -267,7 +267,8 @@ class WorldGitSnapshotStoreTest {
             Set<BackupId> remoteBackups = await(store.remoteSnapshotCommits(worldId)).keySet();
             List<String> arrived = List.copyOf(server.uploads);
             server.recover();
-            DestinationResult synced = await(store.syncSnapshot(worldId, capture.manifest().backupId()));
+            DestinationResult synced = await(
+                    store.syncSnapshot(worldId, capture.manifest().backupId(), Optional.empty()));
 
             assertEquals(DestinationStatus.PENDING_SYNC, pending.status(), pending.message().orElse(""));
             assertTrue(pending.message().orElseThrow().contains("no progress"), pending.message().orElseThrow());
@@ -339,7 +340,7 @@ class WorldGitSnapshotStoreTest {
         String older = Files.readString(managed).replaceFirst("\\[push]\\R\\s*gpgSign = false\\R", "");
         assertFalse(older.contains("gpgSign"));
         Files.writeString(managed, older);
-        DestinationResult retried = await(store.syncSnapshot(worldId, capture.manifest().backupId()));
+        DestinationResult retried = await(store.syncSnapshot(worldId, capture.manifest().backupId(), Optional.empty()));
         Map<BackupId, GitDeletion> deleted = await(store.deleteSnapshots(worldId, Set.of(capture.manifest().backupId())));
 
         assertEquals(SyncStatus.SYNCED, uploaded.syncStatus(), uploaded.toString());

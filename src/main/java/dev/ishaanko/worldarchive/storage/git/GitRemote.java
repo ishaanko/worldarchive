@@ -31,6 +31,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -178,10 +179,11 @@ final class GitRemote {
         });
     }
 
-    DestinationResult sync(GitSnapshot snapshot, List<GitSnapshot> local, LocalDate today)
-            throws IOException, InterruptedException, GitStorageException {
+    /** With {@code signIn}, which takes progress messages, Git may open its sign-in window once. */
+    DestinationResult sync(GitSnapshot snapshot, List<GitSnapshot> local, LocalDate today,
+            Optional<Consumer<String>> signIn) throws IOException, InterruptedException, GitStorageException {
         Set<GitLfsPointer> objects = reader.read(snapshot).lfsObjects();
-        return attempt(snapshot, objects, today, () -> {
+        Upload upload = () -> {
             Branches branches = branches();
             Publication publication = publication(snapshot, branches);
             Optional<String> mainLease =
@@ -189,7 +191,42 @@ final class GitRemote {
             pushLfsObjects(snapshot, objects);
             publish(List.of(publication), snapshot, mainLease);
             return !holds(branches, snapshot);
+        };
+        return attempt(snapshot, objects, today, signIn.isEmpty() ? upload : () -> {
+            try {
+                return upload.run();
+            } catch (GitRemoteFailure failure) {
+                if (!failure.needsSignIn() || !usesHttp()) {
+                    throw failure;
+                }
+                signIn.get().accept("Waiting for the sign-in in Git's own window. It may be behind the game.");
+                signIn(snapshot, failure);
+                signIn.get().accept("Uploading the Git snapshot");
+                return upload.run();
+            }
         });
+    }
+
+    // Git Credential Manager has no part in SSH.
+    private boolean usesHttp() throws IOException, InterruptedException, GitStorageException {
+        return repository.git("remote", "get-url", "--push", remoteName()).startsWith("http");
+    }
+
+    // A push asks for a sign-in also when the repository is public, and a dry one changes nothing on the remote.
+    private void signIn(GitSnapshot snapshot, GitRemoteFailure before)
+            throws InterruptedException, GitStorageException {
+        GitCommandResult answer;
+        try {
+            answer = repository.signIn("push", "--dry-run", "--no-verify", remoteName(),
+                    snapshot.refName() + ":" + branchName(snapshot.backupId(), snapshot.committedAt()));
+        } catch (IOException ended) {
+            LOGGER.warn("The sign-in to the Git remote of world {} ended: {}", worldId, SafeText.from(ended, "", 300));
+            throw before;
+        }
+        // A dry push that is refused for its content did sign in.
+        if (!answer.successful() && GitRemoteFailure.of(answer) instanceof GitRemoteFailure refused) {
+            throw refused;
+        }
     }
 
     /**

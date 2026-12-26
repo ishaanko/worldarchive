@@ -9,12 +9,17 @@ import com.sun.net.httpserver.HttpServer;
 import dev.ishaanko.worldarchive.support.Digests;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.time.Duration;
+import java.util.Arrays;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -51,7 +56,12 @@ public final class LfsTestServer implements AutoCloseable {
     private volatile Optional<Refusal> question = Optional.empty();
     private volatile Refusal repository = new Refusal(404, "Repository not found.");
 
+    private volatile Optional<Served> served = Optional.empty();
+
     private record Refusal(int status, String message) {
+    }
+
+    private record Served(Path folder, String authorization, boolean readable, boolean writable) {
     }
 
     public LfsTestServer() throws IOException {
@@ -59,7 +69,7 @@ public final class LfsTestServer implements AutoCloseable {
         server.setExecutor(executor);
         server.createContext("/objects/batch", this::batch);
         server.createContext("/object/", this::transfer);
-        server.createContext("/world.git/", exchange -> refuse(exchange, repository.status(), repository.message()));
+        server.createContext("/world.git/", this::repository);
         server.start();
     }
 
@@ -77,7 +87,17 @@ public final class LfsTestServer implements AutoCloseable {
         question = Optional.of(new Refusal(status, message));
     }
 
-    /** What Git itself gets at {@link #url} + "/world.git"; there is never a repository. */
+    /**
+     * From now on, {@link #url} + "/world.git" is the repository {@code remote}. Large files need the sign-in
+     * "player:good", as a push does; Git reads without one when {@code readable}. The account may write if
+     * {@code writable}.
+     */
+    public void serve(Path remote, boolean readable, boolean writable) {
+        String account = Base64.getEncoder().encodeToString("player:good".getBytes(StandardCharsets.UTF_8));
+        served = Optional.of(new Served(remote.getParent(), "Basic " + account, readable, writable));
+    }
+
+    /** What Git itself gets at {@link #url} + "/world.git" while no repository is served. */
     public void refuseGit(int status, String message) {
         repository = new Refusal(status, message);
     }
@@ -116,6 +136,56 @@ public final class LfsTestServer implements AutoCloseable {
         answers = Integer.MAX_VALUE;
     }
 
+    private boolean signedIn(HttpExchange exchange) {
+        return served.isEmpty() || served.get().authorization().equals(
+                exchange.getRequestHeaders().getFirst("Authorization"));
+    }
+
+    private void repository(HttpExchange exchange) throws IOException {
+        boolean push = exchange.getRequestURI().toString().contains("git-receive-pack");
+        if (served.isEmpty()) {
+            refuse(exchange, repository.status(), repository.message());
+        } else if (!signedIn(exchange) && (push || !served.get().readable())) {
+            refuse(exchange, 401, "");
+        } else if (push && !served.get().writable()) {
+            refuse(exchange, 403, "");
+        } else {
+            runGit(exchange, served.get().folder());
+        }
+    }
+
+    // The CGI program that comes with Git; its answer is headers, an empty line, and the body.
+    private static void runGit(HttpExchange exchange, Path folder) throws IOException {
+        byte[] request = exchange.getRequestBody().readAllBytes();
+        ProcessBuilder builder = new ProcessBuilder("git", "http-backend");
+        Map<String, String> environment = builder.environment();
+        environment.putAll(Map.of("GIT_PROJECT_ROOT", folder.toString(), "GIT_HTTP_EXPORT_ALL", "1",
+                "REMOTE_USER", "player", "REQUEST_METHOD", exchange.getRequestMethod(),
+                "PATH_INFO", exchange.getRequestURI().getPath(),
+                "QUERY_STRING", Objects.requireNonNullElse(exchange.getRequestURI().getQuery(), ""),
+                "CONTENT_LENGTH", Integer.toString(request.length)));
+        Map.of("Content-Type", "CONTENT_TYPE", "Content-Encoding", "HTTP_CONTENT_ENCODING").forEach((header, name) ->
+                Optional.ofNullable(exchange.getRequestHeaders().getFirst(header))
+                        .ifPresent(value -> environment.put(name, value)));
+        Process process = builder.redirectError(ProcessBuilder.Redirect.DISCARD).start();
+        try (OutputStream input = process.getOutputStream()) {
+            input.write(request);
+        }
+        byte[] answer = process.getInputStream().readAllBytes();
+        String head = new String(answer, StandardCharsets.ISO_8859_1);
+        int end = head.indexOf("\r\n\r\n");
+        int status = 200;
+        for (String line : head.substring(0, end).split("\r\n")) {
+            String[] header = line.split(": ", 2);
+            if (header[0].equals("Status")) {
+                status = Integer.parseInt(header[1].substring(0, 3));
+            } else {
+                exchange.getResponseHeaders().set(header[0], header[1]);
+            }
+        }
+        reply(exchange, status, Arrays.copyOfRange(answer, end + 4, answer.length));
+    }
+
     private void batch(HttpExchange exchange) throws IOException {
         if (silent && uploads.size() >= answers) {
             waiting.countDown();
@@ -125,6 +195,10 @@ public final class LfsTestServer implements AutoCloseable {
             } catch (InterruptedException exception) {
                 Thread.currentThread().interrupt();
             }
+            return;
+        }
+        if (!signedIn(exchange)) {
+            refuse(exchange, 401, "");
             return;
         }
         if (question.isPresent()) {

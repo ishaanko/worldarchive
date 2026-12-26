@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Added
+
+- When a Git remote needs a sign-in, **Sync** now lets Git open its sign-in window and then uploads
+  the backups. This works where Git has Git Credential Manager, as Git for Windows does. The window
+  opens at most once per Sync, and only for Sync: an upload after a backup never opens it.
+
 ### Changed
 
 - The first Git backup of a large world is faster. On a 3.3 GB world it took 6.5 seconds instead

@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 final class GitRecoveryDestination implements RecoveryDestination {
@@ -209,7 +210,8 @@ final class GitRecoveryDestination implements RecoveryDestination {
     }
 
     /** A copy that Sync cannot send comes back as skipped with the reason; its record must stay as it is. */
-    DestinationResult sync(BackupRecord record, DestinationResult copy, RemoteSilence silence) throws Exception {
+    DestinationResult sync(BackupRecord record, DestinationResult copy, RemoteSilence silence,
+            Consumer<String> progress) throws Exception {
         requireArtifact(record, copy);
         WorldId worldId = record.manifest().worldId();
         BackupId backupId = record.manifest().backupId();
@@ -224,7 +226,8 @@ final class GitRecoveryDestination implements RecoveryDestination {
             return DestinationResult.pendingSync(
                     DestinationType.GIT, copy.artifactId().orElseThrow(), silence.message().get());
         }
-        DestinationResult uploaded = RecoverySupport.awaitStopped(git.syncSnapshot(worldId, backupId));
+        DestinationResult uploaded = RecoverySupport.awaitStopped(
+                git.syncSnapshot(worldId, backupId, silence.signIn(progress)));
         silence.observe(uploaded);
         return uploaded;
     }

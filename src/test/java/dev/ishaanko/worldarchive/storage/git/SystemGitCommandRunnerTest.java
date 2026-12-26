@@ -10,6 +10,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -17,6 +18,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -119,6 +121,32 @@ class SystemGitCommandRunnerTest {
         assertFalse(worker.isAlive(), "a cancel must not wait for the silent command to end");
         assertInstanceOf(InterruptedException.class, failure.get());
         assertEventuallyDead(Long.parseLong(Files.readString(childPid)));
+    }
+
+    /** Only on Linux: a copy of the shell can be Git Credential Manager and its launcher of the same name there. */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void theBrowserThatGitCredentialManagerStartedStaysOpenWhenTheCommandIsStopped() throws Exception {
+        Path manager = Files.copy(Path.of("/bin/sh").toRealPath(), temporaryDirectory.resolve("git-credential-manager"),
+                StandardCopyOption.COPY_ATTRIBUTES);
+        Path pids = temporaryDirectory.resolve("pids");
+        Path script = Files.writeString(temporaryDirectory.resolve("manager.sh"),
+                "sleep 20 & echo $$ $! > \"$1\"; wait");
+        GitCommand command = new GitCommand(
+                List.of(manager.toString(), "-c", "\"$0\" \"$1\" \"$2\"; true",
+                        manager.toString(), script.toString(), pids.toString()),
+                WORKING_FOLDER, Map.of(), GitCommand.Input.NONE, Optional.of(Duration.ofMillis(600)), false, 4_096);
+
+        assertThrows(GitCommandTimeoutException.class, () -> runner.run(command));
+
+        String[] started = Files.readString(pids).strip().split(" ");
+        ProcessHandle browser = ProcessHandle.of(Long.parseLong(started[1])).orElseThrow();
+        try {
+            assertEventuallyDead(Long.parseLong(started[0]));
+            assertTrue(browser.isAlive());
+        } finally {
+            browser.destroyForcibly();
+        }
     }
 
     @Test

@@ -29,6 +29,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -162,8 +163,10 @@ public final class WorldGitSnapshotStore implements BackupBackend {
                 .hydrate(backupId, expectedManifest, expectedCommit, RemoteUrlPolicy.validatePlain(remoteUrl)));
     }
 
-    public CompletionStage<DestinationResult> syncSnapshot(WorldId worldId, BackupId backupId) {
-        return submit(() -> world(worldId).sync(backupId));
+    /** Only with {@code signIn}, which takes progress messages, may Git open its sign-in window. */
+    public CompletionStage<DestinationResult> syncSnapshot(WorldId worldId, BackupId backupId,
+            Optional<Consumer<String>> signIn) {
+        return submit(() -> world(worldId).sync(backupId, signIn));
     }
 
     /** Only for a world with a remote. */

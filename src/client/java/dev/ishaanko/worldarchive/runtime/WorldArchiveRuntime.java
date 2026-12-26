@@ -141,7 +141,7 @@ public final class WorldArchiveRuntime {
             return;
         }
         live.close();
-        graph.stopStartWork();
+        graph.stopForQuit();
         try {
             boolean finished = minecraft.isSameThread()
                     ? awaitWorkShowingScreen()

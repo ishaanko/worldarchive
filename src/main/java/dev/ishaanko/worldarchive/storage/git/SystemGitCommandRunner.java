@@ -22,6 +22,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -30,9 +31,11 @@ public final class SystemGitCommandRunner implements GitCommandRunner {
     private static final long TERMINATION_GRACE_MILLIS = 500;
     private static final long IDLE_CHECK_MILLIS = 250;
     private static final long FAILED_EXIT_WAIT_MILLIS = 100;
+    private static final Pattern CREDENTIAL_MANAGER =
+            Pattern.compile("git-credential-manager.*|.+\\.UI(\\.exe)?", Pattern.CASE_INSENSITIVE);
     private static final Set<String> COMMAND_VARIABLES = Set.of("GIT_AUTHOR_DATE", "GIT_AUTHOR_EMAIL",
             "GIT_AUTHOR_NAME", "GIT_COMMITTER_DATE", "GIT_COMMITTER_EMAIL", "GIT_COMMITTER_NAME",
-            "GIT_LFS_FORCE_PROGRESS");
+            "GIT_LFS_FORCE_PROGRESS", GitRepository.SIGN_IN_WINDOW);
     // A macOS game started from the Dock has a minimal PATH without the package managers' folders, and
     // the /usr/bin/git shim opens an install dialog when the Command Line Tools are missing.
     private static final List<Path> MAC_TOOL_FOLDERS = isMac()
@@ -41,6 +44,12 @@ public final class SystemGitCommandRunner implements GitCommandRunner {
                     .filter(Files::isDirectory)
                     .toList()
             : List.of();
+    private volatile boolean signInsEnded;
+
+    /** For a quit: closes an open sign-in window, and no other opens. Every other command goes on. */
+    public void endSignIns() {
+        signInsEnded = true;
+    }
 
     @Override
     public GitCommandResult run(GitCommand command) throws IOException, InterruptedException {
@@ -55,7 +64,7 @@ public final class SystemGitCommandRunner implements GitCommandRunner {
         }
     }
 
-    private static GitCommandResult run(GitCommand command, Map<String, String> variables, Predicate<String> advanced)
+    private GitCommandResult run(GitCommand command, Map<String, String> variables, Predicate<String> advanced)
             throws IOException, InterruptedException {
         try (OutputFile output = OutputFile.create(); OutputFile error = OutputFile.create()) {
             ProcessBuilder builder = builder(command)
@@ -106,8 +115,9 @@ public final class SystemGitCommandRunner implements GitCommandRunner {
         void accept(Process process) throws IOException, InterruptedException, E;
     }
 
-    private static <E extends Exception> int execute(ProcessBuilder builder, GitCommand command,
+    private <E extends Exception> int execute(ProcessBuilder builder, GitCommand command,
             BooleanSupplier advanced, ProcessBody<E> body) throws IOException, InterruptedException, E {
+        requireAllowed(command);
         Process process;
         try {
             process = builder.start();
@@ -121,7 +131,7 @@ public final class SystemGitCommandRunner implements GitCommandRunner {
             if (Thread.interrupted()) {
                 throw new InterruptedException("The Git command was cancelled");
             }
-            awaitExit(process, command.idleTimeout(), advanced);
+            awaitExit(process, command, advanced);
             exited = true;
             input.finish(process.exitValue());
             return process.exitValue();
@@ -176,8 +186,15 @@ public final class SystemGitCommandRunner implements GitCommandRunner {
         return os.contains("mac") || os.contains("darwin");
     }
 
-    private static void awaitExit(Process process, Optional<Duration> idleLimit, BooleanSupplier advanced)
-            throws InterruptedException, GitCommandTimeoutException {
+    private void requireAllowed(GitCommand command) throws IOException {
+        if (signInsEnded && command.environment().containsKey(GitRepository.SIGN_IN_WINDOW)) {
+            throw new IOException("The game closed during the sign-in");
+        }
+    }
+
+    private void awaitExit(Process process, GitCommand command, BooleanSupplier advanced)
+            throws IOException, InterruptedException {
+        Optional<Duration> idleLimit = command.idleTimeout();
         if (idleLimit.isEmpty()) {
             process.waitFor();
             return;
@@ -185,6 +202,7 @@ public final class SystemGitCommandRunner implements GitCommandRunner {
         long limit = idleLimit.get().toNanos();
         long lastChange = System.nanoTime();
         while (!process.waitFor(IDLE_CHECK_MILLIS, TimeUnit.MILLISECONDS)) {
+            requireAllowed(command);
             if (advanced.getAsBoolean()) {
                 lastChange = System.nanoTime();
             } else if (System.nanoTime() - lastChange >= limit) {
@@ -196,7 +214,8 @@ public final class SystemGitCommandRunner implements GitCommandRunner {
     // The tree is read once, while the root still runs, because Git for Windows' launcher and a transport
     // helper outlive a killed parent. Children are asked first, so Git can remove its lock files.
     private static void terminate(Process process) {
-        List<ProcessHandle> tree = new ArrayList<>(process.descendants().toList());
+        List<ProcessHandle> tree = new ArrayList<>(
+                process.descendants().filter(handle -> !isBrowser(handle, process.pid())).toList());
         tree.sort(Comparator.comparingInt((ProcessHandle handle) -> depth(handle, process.pid())).reversed());
         tree.forEach(ProcessHandle::destroy);
         process.destroy();
@@ -216,6 +235,22 @@ public final class SystemGitCommandRunner implements GitCommandRunner {
         if (interrupted) {
             Thread.currentThread().interrupt();
         }
+    }
+
+    // Git Credential Manager can be the parent of the player's web browser, which must stay open.
+    private static boolean isBrowser(ProcessHandle handle, long rootPid) {
+        return !isCredentialManager(handle)
+                && Stream.iterate(handle.parent(), Optional::isPresent, parent -> parent.get().parent())
+                        .takeWhile(parent -> parent.get().pid() != rootPid)
+                        .limit(64)
+                        .anyMatch(parent -> isCredentialManager(parent.get()));
+    }
+
+    // It can run below a launcher of the same name, and before 2.1 its windows were programs of their own.
+    private static boolean isCredentialManager(ProcessHandle handle) {
+        return handle.info().command()
+                .filter(command -> CREDENTIAL_MANAGER.matcher(Path.of(command).getFileName().toString()).matches())
+                .isPresent();
     }
 
     private static int depth(ProcessHandle handle, long rootPid) {

@@ -124,7 +124,7 @@ class ShutdownEndToEndTest {
 
             // A repair of the list holds this lock, and an interrupt could lose the list it is about to write.
             assertFalse(new LockedFile(engine.catalogFile()).withLock(() -> {
-                engine.graph.stopStartWork();
+                engine.graph.stopForQuit();
                 return idleWithin(NOT_IDLE);
             }));
 
@@ -179,7 +179,7 @@ class ShutdownEndToEndTest {
 
         try (FileChannel repository = lockRepository(world); FileLock _ = repository.lock()) {
             CompletionStage<Void> primed = prime();
-            engine.graph.stopStartWork();
+            engine.graph.stopForQuit();
             await(primed);
             assertFalse(idleWithin(Duration.ZERO));
         }

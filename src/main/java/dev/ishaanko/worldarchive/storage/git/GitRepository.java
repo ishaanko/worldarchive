@@ -28,6 +28,10 @@ final class GitRepository {
             "(remote: )?(Enumerating objects|Counting objects|Compressing objects|Writing objects"
                     + "|Receiving objects|Resolving deltas|Delta compression|Total \\d"
                     + "|Uploading LFS objects|Downloading LFS objects).*");
+    /** The variable that lets Git Credential Manager open its window. */
+    static final String SIGN_IN_WINDOW = "GCM_INTERACTIVE";
+    /** Enough to find a password or a phone, and a window that nobody sees does not hold up the backups for longer. */
+    private static final Duration SIGN_IN_LIMIT = Duration.ofMinutes(5);
     private static final String MANAGED_CONFIG = "worldarchive/config";
     private final Path directory;
     private final GitBackendSettings settings;
@@ -145,6 +149,12 @@ final class GitRepository {
 
     GitCommandResult networkResult(String... arguments) throws IOException, InterruptedException {
         return networkResult(GitCommand.Input.NONE, false, arguments);
+    }
+
+    /** The only command that may open a window. Never "git credential fill", which prints the password. */
+    GitCommandResult signIn(String... arguments) throws IOException, InterruptedException {
+        return run(directory, Map.of(SIGN_IN_WINDOW, "Auto"), GitCommand.Input.NONE, Optional.of(SIGN_IN_LIMIT),
+                inRepository(arguments));
     }
 
     // For every "git lfs push". A "git push" sends no LFS objects: only the pre-push hook would, and it is skipped.
