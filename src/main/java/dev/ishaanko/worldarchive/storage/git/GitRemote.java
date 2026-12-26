@@ -337,7 +337,7 @@ final class GitRemote {
         return Optional.empty();
     }
 
-    private boolean wroteMain(String commit) throws IOException, InterruptedException, GitStorageException {
+    boolean wroteMain(String commit) throws IOException, InterruptedException, GitStorageException {
         GitCommandResult local = repository.result("cat-file", "commit", commit);
         String object = local.successful() ? local.standardOutput() : downloadMain(commit);
         int end = object.indexOf("\n\n");
