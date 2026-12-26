@@ -3,8 +3,10 @@ package dev.ishaanko.worldarchive.storage.git;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 import dev.ishaanko.worldarchive.config.FolderOrigin;
 import dev.ishaanko.worldarchive.config.GitDestinationConfig;
@@ -28,7 +30,9 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Stream;
 import jdk.jfr.consumer.RecordingStream;
 import org.junit.jupiter.api.Test;
@@ -148,10 +152,6 @@ class GitLfsObjectsTest {
                 () -> {
                     downloader.interrupt();
                     return null;
-                },
-                () -> {
-                    interruptOnceItWaits(downloader);
-                    throw new GitStorageException("The remote does not have every object");
                 });
         Set<Path> unflushed = new HashSet<>();
         Set<Path> flushed = ConcurrentHashMap.newKeySet();
@@ -169,25 +169,52 @@ class GitLfsObjectsTest {
                 }), "ending " + ending);
                 assertFalse(Thread.interrupted(), "the exception carries the cancel");
                 unflushed.addAll(objects);
-                // Windows cannot flush a folder.
-                if (File.separatorChar == '/') {
-                    objects.forEach(object -> unflushed.add(object.getParent()));
-                }
             }
+            unflushed.addAll(cancelDuringTheFlush(lfs, 300 * endings.size()));
             events.stop();
+        }
+        // Windows cannot flush a folder.
+        if (File.separatorChar == '/') {
+            Set.copyOf(unflushed).forEach(object -> unflushed.add(object.getParent()));
         }
         unflushed.removeAll(flushed);
         assertEquals(Set.of(), unflushed);
     }
 
-    /** The thread waits for the first time when it has started the flush. */
-    private static void interruptOnceItWaits(Thread thread) {
-        Thread.ofPlatform().daemon().start(() -> {
-            while (thread.getState() != Thread.State.WAITING) {
+    /** On a busy computer the flush can end before the interrupt comes, so this tries until one comes in time. */
+    private static Set<Path> cancelDuringTheFlush(GitLfsObjects lfs, int firstSeed) {
+        Thread downloader = Thread.currentThread();
+        Set<Path> objects = new HashSet<>();
+        for (int attempt = 0; attempt < 20; attempt++) {
+            int seed = firstSeed + 300 * attempt;
+            AtomicBoolean ended = new AtomicBoolean();
+            FutureTask<Boolean> interrupter = new FutureTask<>(() -> {
+                // The downloader waits for the first time when it has started the flush.
+                while (downloader.getState() != Thread.State.WAITING) {
+                    if (ended.get()) {
+                        return false;
+                    }
+                    Thread.onSpinWait();
+                }
+                downloader.interrupt();
+                return true;
+            });
+            Exception outcome = assertThrows(Exception.class, () -> lfs.downloading(() -> {
+                objects.addAll(download(lfs, seed));
+                Thread.ofPlatform().daemon().start(interrupter);
+                throw new GitStorageException("The remote does not have every object");
+            }));
+            ended.set(true);
+            while (!interrupter.isDone()) {
                 Thread.onSpinWait();
             }
-            thread.interrupt();
-        });
+            boolean interruptedAfterwards = Thread.interrupted();
+            if (interrupter.resultNow() && !interruptedAfterwards) {
+                assertInstanceOf(InterruptedException.class, outcome);
+                return objects;
+            }
+        }
+        return fail("No cancel during the flush came out as a cancel");
     }
 
     /** As Git LFS leaves its downloads: complete and in place, but not flushed. */
