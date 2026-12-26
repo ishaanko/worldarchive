@@ -18,6 +18,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 final class ZipRecoveryDestination implements RecoveryDestination {
     private static final String MISSING_ARCHIVE = "The ZIP archive is missing or is not a regular file.";
@@ -67,7 +68,7 @@ final class ZipRecoveryDestination implements RecoveryDestination {
     }
 
     @Override
-    public Map<BackupId, DestinationResult> delete(WorldId worldId, List<BackupRecord> records) {
+    public Deletions delete(WorldId worldId, List<BackupRecord> records) {
         Map<BackupId, DestinationResult> results = new LinkedHashMap<>();
         for (BackupRecord record : records) {
             DestinationResult copy = RecoverySupport.copy(record, DestinationType.ZIP).orElseThrow();
@@ -81,7 +82,7 @@ final class ZipRecoveryDestination implements RecoveryDestination {
                         DestinationType.ZIP, SafeText.from(failure, "The ZIP archive could not be deleted", 1_024)));
             }
         }
-        return results;
+        return new Deletions(results, Set.of());
     }
 
     private boolean deleteArchive(BackupRecord record, DestinationResult copy) throws IOException {

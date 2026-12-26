@@ -223,6 +223,24 @@ class MovedFolderEndToEndTest {
         assertSameFiles(world.files(), restore(backup));
     }
 
+    /** The delete also notes that the uploaded copy stays, but its local copy was there and is gone. */
+    @Test
+    void aBackupThatWasDeletedHereDoesNotComeBackWithAnotherFolderThatHoldsACopy() throws Exception {
+        TestWorld world = TestWorld.create(Files.createDirectory(root.resolve("saves")), "Uploaded");
+        WorldArchiveConfig base = withRemote(world, GitCli.bareRepository(root.resolve("remote.git")));
+        start(base.withGit(base.git().withRepository(Optional.of(root.resolve("chosen")))));
+        BackupId backup = backUp(world);
+        copyTree(root.resolve("chosen"), root.resolve("copied"));
+        save(in(DestinationType.GIT, root.resolve("chosen")));
+
+        BackupResult deleted = delete(backup);
+
+        assertEquals(BackupStatus.SUCCESS, deleted.status(), deleted.toString());
+        assertTrue(copy(deleted, DestinationType.GIT).message().orElseThrow().contains("not deleted there"));
+        save(in(DestinationType.GIT, root.resolve("copied")));
+        assertEquals(List.of(), listed(world));
+    }
+
     private static WorldArchiveConfig withRemote(TestWorld world, Path remote) {
         return Engine.onlyDestination(DestinationType.GIT,
                 Engine.world(world.id(), world.path(), Optional.of(remote.toString()), StoragePolicy.defaults()));

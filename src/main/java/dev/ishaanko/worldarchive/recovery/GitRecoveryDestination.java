@@ -20,6 +20,7 @@ import dev.ishaanko.worldarchive.storage.git.GitSnapshot;
 import dev.ishaanko.worldarchive.storage.git.GitVerification;
 import dev.ishaanko.worldarchive.storage.git.WorldGitSnapshotStore;
 import java.nio.file.Path;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -103,17 +104,18 @@ final class GitRecoveryDestination implements RecoveryDestination {
 
     // A copy on a remote that left the settings cannot be deleted from here: a backup with only that copy is kept.
     @Override
-    public Map<BackupId, DestinationResult> delete(WorldId worldId, List<BackupRecord> records) {
+    public Deletions delete(WorldId worldId, List<BackupRecord> records) {
         Map<BackupId, DestinationResult> copies = new LinkedHashMap<>();
         records.forEach(record -> copies.put(record.manifest().backupId(),
                 RecoverySupport.copy(record, DestinationType.GIT).orElseThrow()));
         Map<BackupId, DestinationResult> results = new LinkedHashMap<>();
+        Set<BackupId> onlyOnRemote = new HashSet<>();
         Set<BackupId> stored = copies.entrySet().stream()
                 .filter(entry -> entry.getValue().ownership() != ArtifactOwnership.EXTERNAL)
                 .map(Map.Entry::getKey)
                 .collect(Collectors.toSet());
         if (!stored.isEmpty()) {
-            results.putAll(deleteStored(worldId, stored, copies));
+            results.putAll(deleteStored(worldId, stored, copies, onlyOnRemote));
         }
         copies.forEach((backupId, copy) -> {
             if (copy.ownership() == ArtifactOwnership.EXTERNAL) {
@@ -121,13 +123,14 @@ final class GitRecoveryDestination implements RecoveryDestination {
             }
         });
         unlinkImported(copies, results);
-        return results;
+        return new Deletions(results, onlyOnRemote);
     }
 
     private Map<BackupId, DestinationResult> deleteStored(
             WorldId worldId,
             Set<BackupId> backupIds,
-            Map<BackupId, DestinationResult> copies) {
+            Map<BackupId, DestinationResult> copies,
+            Set<BackupId> onlyOnRemote) {
         boolean remote = git.remoteConfigured(worldId);
         // A failed upload to a new address replaces the synced mark of the former one.
         Set<BackupId> maybeUploaded = backupIds.stream()
@@ -156,7 +159,10 @@ final class GitRecoveryDestination implements RecoveryDestination {
                     : Optional.of(DELETED_HERE_ONLY).filter(_ -> synced);
             results.put(backupId, switch (deletion.outcome()) {
                 case DELETED -> deleted(copy, note);
-                case DELETED_FROM_REMOTE -> deleted(copy, Optional.of(ONLY_ON_REMOTE));
+                case DELETED_FROM_REMOTE -> {
+                    onlyOnRemote.add(backupId);
+                    yield deleted(copy, Optional.of(ONLY_ON_REMOTE));
+                }
                 case NOT_FOUND -> DestinationResult.skipped(
                         DestinationType.GIT, maybeUploaded.contains(backupId) ? NOT_FOUND_UPLOADED : NOT_FOUND);
                 case REMOTE_NOT_CONFIGURED -> synced

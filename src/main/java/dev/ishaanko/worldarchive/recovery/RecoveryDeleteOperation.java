@@ -26,6 +26,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.EnumMap;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -120,13 +121,13 @@ final class RecoveryDeleteOperation {
         }
     }
 
-    // Marked deleted before any file changes. A backup that keeps a copy stays listed and is unmarked, and so is one whose
-    // delete has a note, as when no copy was found: the mark would hide a copy whose folder is chosen again.
+    // Marked deleted before any file changes. A backup that keeps a copy stays listed and is unmarked, and so is one of
+    // which a folder had no copy: the mark would hide a copy whose folder is chosen again.
     private Map<BackupId, BackupResult> deleteMatched(WorldId worldId, List<BackupRecord> records, Progress progress)
             throws IOException {
-        List<BackupId> backupIds = records.stream().map(record -> record.manifest().backupId()).toList();
-        deletions.mark(backupIds);
+        deletions.mark(records.stream().map(record -> record.manifest().backupId()).toList());
         Map<DestinationType, Map<BackupId, DestinationResult>> outcomes = new EnumMap<>(DestinationType.class);
+        Set<BackupId> maybeElsewhere = new HashSet<>();
         for (RecoveryDestination destination : destinations.values()) {
             List<BackupRecord> holding = records.stream()
                     .filter(record -> RecoverySupport.copy(record, destination.type()).isPresent())
@@ -134,15 +135,19 @@ final class RecoveryDeleteOperation {
             if (!holding.isEmpty()) {
                 String label = RecoverySupport.label(destination.type());
                 progress.report(worldId, OperationPhase.WRITING, "Deleting " + label + " copies");
-                outcomes.put(destination.type(), destination.delete(worldId, holding));
+                RecoveryDestination.Deletions deleted = destination.delete(worldId, holding);
+                outcomes.put(destination.type(), deleted.results());
+                maybeElsewhere.addAll(deleted.onlyOnRemote());
+                deleted.results().forEach((backupId, result) -> {
+                    if (result.status() == DestinationStatus.SKIPPED) {
+                        maybeElsewhere.add(backupId);
+                    }
+                });
             }
         }
-        Set<BackupId> listed = unlist(records, outcomes);
+        maybeElsewhere.addAll(unlist(records, outcomes));
         try {
-            deletions.unmark(backupIds.stream()
-                    .filter(backupId -> listed.contains(backupId) || outcomes.values().stream().anyMatch(results ->
-                            results.containsKey(backupId) && results.get(backupId).message().isPresent()))
-                    .toList());
+            deletions.unmark(maybeElsewhere);
         } catch (IOException failure) {
             LOGGER.warn("Backups that may still have a copy are still marked deleted, so a rebuild of the backup list"
                     + " will not list them again: {}", failure.toString());
