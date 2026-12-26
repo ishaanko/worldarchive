@@ -1,5 +1,6 @@
 package dev.ishaanko.worldarchive.core;
 
+import dev.ishaanko.worldarchive.model.BackupId;
 import dev.ishaanko.worldarchive.support.FileSystemSafety;
 import java.io.IOException;
 import java.nio.channels.FileChannel;
@@ -9,18 +10,22 @@ import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * The private folders that hold captures. Each process locks {@code <owner>.lock} beside its folder for as long as it
  * runs, so another game instance can tell a capture in use from one that a crash left behind.
  */
 final class CaptureWorkspace {
+    private static final Logger LOGGER = LoggerFactory.getLogger("WorldArchive");
     private static final String LOCK_SUFFIX = ".lock";
 
     private static final Pattern OWNER_ID = Pattern.compile(
@@ -32,6 +37,9 @@ final class CaptureWorkspace {
 
     /** Never open the lock file of one of these again: closing any channel on it releases this process's POSIX lock. */
     private static final Set<String> LOCAL_OWNERS = ConcurrentHashMap.newKeySet();
+
+    /** The locks of ended games whose exit backups this process finishes. Never closed, so no other instance does. */
+    private static final Set<FileChannel> ADOPTED = ConcurrentHashMap.newKeySet();
     private final Path root;
 
     /** Set once {@link #ownerLock} is held. Guarded by this. */
@@ -44,24 +52,30 @@ final class CaptureWorkspace {
         this.root = root.toAbsolutePath().normalize();
     }
 
-    Lease open(Path world) throws IOException {
+    Lease open(Path world, BackupId backupId) throws IOException {
         requireOutside(world);
-        Path capture = ownFolder().resolve(UUID.randomUUID().toString());
+        Path capture = ownFolder().resolve(backupId.toString());
         Files.createDirectory(capture);
         return new Lease(capture);
     }
 
-    void removeAbandoned() throws IOException {
+    ExitRecord beginExitRecord(BackupId backupId) throws IOException {
+        return ExitRecord.begin(ownFolder(), backupId);
+    }
+
+    /** Removes what ended games left behind, but for the exit backups that they did not finish. */
+    List<ExitRecord> removeAbandoned() throws IOException {
+        List<ExitRecord> unfinished = new ArrayList<>();
         List<Path> entries;
         try (Stream<Path> listed = Files.list(root)) {
             entries = listed.toList();
         } catch (NoSuchFileException exception) {
-            return;
+            return unfinished;
         }
         IOException failure = null;
         for (Path entry : entries) {
             try {
-                removeIfAbandoned(entry);
+                removeIfAbandoned(entry, unfinished);
             } catch (IOException exception) {
                 if (failure == null) {
                     failure = exception;
@@ -71,11 +85,12 @@ final class CaptureWorkspace {
             }
         }
         if (failure != null) {
-            throw failure;
+            LOGGER.warn("Old world copies could not be removed", failure);
         }
+        return unfinished;
     }
 
-    private void removeIfAbandoned(Path entry) throws IOException {
+    private void removeIfAbandoned(Path entry, List<ExitRecord> unfinished) throws IOException {
         String name = entry.getFileName().toString();
         if (LEGACY_CAPTURE.matcher(name).matches()) {
             FileSystemSafety.deleteTree(entry);
@@ -93,13 +108,24 @@ final class CaptureWorkspace {
         } catch (IOException exception) {
             return;
         }
-        try (channel) {
+        try {
             if (!tryLock(channel)) {
+                return;
+            }
+            List<ExitRecord> exits = ExitRecord.in(root.resolve(entryOwner));
+            if (!exits.isEmpty()) {
+                LOCAL_OWNERS.add(entryOwner);
+                ADOPTED.add(channel);
+                unfinished.addAll(exits);
                 return;
             }
             FileSystemSafety.deleteTree(root.resolve(entryOwner));
             // Delete the lock file while holding it, so no instance sees a half-removed owner.
             Files.deleteIfExists(entry);
+        } finally {
+            if (!ADOPTED.contains(channel)) {
+                channel.close();
+            }
         }
     }
 

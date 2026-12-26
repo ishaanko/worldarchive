@@ -71,9 +71,10 @@ public final class FileSystemBackupCaptureFactory {
             CaptureProgressListener progressListener)
             throws IOException, InterruptedException {
         Path world = realWorld(request.worldDirectory());
-        CaptureWorkspace.Lease lease = workspace.open(world);
+        CaptureWorkspace.Lease lease = workspace.open(world, backupId);
         try {
-            WorldInventory inventory = new Copy(world, saver, mark, lease.path(), progressListener).untilStable();
+            Copy copy = new Copy(world, saver, mark, lease.path(), progressListener);
+            WorldInventory inventory = copy.untilStable();
             BackupManifest manifest = BackupManifest.create(
                     backupId,
                     request.worldId(),
@@ -87,7 +88,7 @@ public final class FileSystemBackupCaptureFactory {
                     inventory.contentSha256(),
                     inventory.inventorySha256(),
                     gameVersion);
-            return new CapturedBackup(new BackupCapture(lease.path(), manifest, inventory), lease);
+            return new CapturedBackup(new BackupCapture(lease.path(), manifest, inventory), copy.stagedFolders, lease);
         } catch (IOException | InterruptedException | RuntimeException | Error failure) {
             lease.closeAfterFailure(failure);
             throw failure;
@@ -164,8 +165,36 @@ public final class FileSystemBackupCaptureFactory {
         }
     }
 
-    public void removeAbandonedCaptures() throws IOException {
-        workspace.removeAbandoned();
+    ExitRecord beginExitRecord(BackupId backupId) throws IOException {
+        return workspace.beginExitRecord(backupId);
+    }
+
+    /** Returns the exit backups that ended games did not finish. No other game instance finishes them now. */
+    public List<ExitRecord> removeAbandonedCaptures() throws IOException {
+        return workspace.removeAbandoned();
+    }
+
+    /** The private copy of an earlier game does not hold what was captured, so no backup may be made from it. */
+    public static final class DamagedCopyException extends IOException {
+        private DamagedCopyException(String path) {
+            super("The copy of the world is damaged: " + path);
+        }
+    }
+
+    /** Reads every file again: after a power loss, a file can miss what was written to it last. */
+    void requireIntact(BackupCapture copy, CaptureProgressListener listener) throws IOException, InterruptedException {
+        ByteProgress progress = new ByteProgress(listener, copy.inventory().byteCount());
+        ParallelWork.forEach(copy.inventory().files(), WORKERS, file -> {
+            Path path = PortablePath.resolveInside(copy.worldDirectory(), file.path());
+            try (InputStream input = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS)) {
+                if (!copyAndHash(input, OutputStream.nullOutputStream()).equals(new Digest(file.size(), file.sha256()))) {
+                    throw new DamagedCopyException(file.path());
+                }
+            } catch (NoSuchFileException missing) {
+                throw new DamagedCopyException(file.path());
+            }
+            progress.add(file.size());
+        });
     }
 
     private static Path realWorld(Path world) throws IOException {
