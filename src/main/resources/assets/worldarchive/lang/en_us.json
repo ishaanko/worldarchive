@@ -46,7 +46,7 @@
     "screen.worldarchive.create.explanation": "Add a label if you like. Large worlds can take a while, so keep Minecraft open until it finishes.",
     "screen.worldarchive.create.label_hint": "Label (optional)",
     "screen.worldarchive.create.create": "Create",
-    "screen.worldarchive.cleanup.choose": "Choose which backups to delete from this computer. Copies on your Git remote are kept and stay listed; use Delete to remove one from the remote.",
+    "screen.worldarchive.cleanup.choose": "Choose which backups to delete from this computer. Copies on your Git remote are kept. Those marked as synced stay listed; use Delete to remove one from the remote.",
     "screen.worldarchive.delete.labeled": "%s of them have a label. Labels protect backups from cleanup, not from Delete.",
     "screen.worldarchive.delete.more": "...and %s more",
     "screen.worldarchive.delete.prompt_many": "Delete these %s backups from every destination? You cannot undo this.",
