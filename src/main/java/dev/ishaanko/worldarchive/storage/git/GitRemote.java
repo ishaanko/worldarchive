@@ -199,8 +199,7 @@ final class GitRemote {
                 if (!failure.needsSignIn() || !usesHttp()) {
                     throw failure;
                 }
-                signIn.get().accept("Waiting for the sign-in in Git's own window. If you do not see it, look behind"
-                        + " the game.");
+                signIn.get().accept("Waiting for the sign-in in Git's own window. It may be behind the game.");
                 signIn(snapshot, failure);
                 signIn.get().accept("Uploading the Git snapshot");
                 return upload.run();
