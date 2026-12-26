@@ -140,15 +140,15 @@ Delegate when the work splits into areas with separate files, or when you want a
 - PR body: the problem in a sentence or two, then how you fixed it. End with the model and harness that did the work.
 - One concern per PR. If the description says "also", split it. Owning the design does not change this: a cleanup you found on the way is its own PR unless the fix needs it.
 - No `Co-Authored-By` trailer that names an AI, on any commit. GitHub lists co-authors as contributors, and the owner wants that list to show people. The line at the end of the PR body is the credit.
-- `main` takes squash merges. Its rules need the `Build` check to pass and every review thread resolved.
+- `main` takes squash merges. Its rules need the `Build` and `Build on Windows` checks to pass and every review thread resolved.
 
 When you watch a PR through review:
 
-- Wait for `Build` and the Greptile review on the latest commit. Greptile reviews again after every push and opens new threads, so read the threads again after each fix.
+- Wait for `Build`, `Build on Windows` and the Greptile review on the latest commit. Greptile reviews again after every push and opens new threads, so read the threads again after each fix.
 - Check each finding against the source before you change anything. Fix a real one, with a test when it is about behavior. Answer one you will not fix with the reason.
 - Reply on the thread, then resolve it: `gh api repos/ishaanko/worldarchive/pulls/<pr>/comments/<comment id>/replies -f body=...`.
 - Do not let a review widen the PR beyond its concern.
-- The PR is ready when `Build` is green and no thread is open on the latest commit. Merge it only when the owner asked for that.
+- The PR is ready when both builds are green and no thread is open on the latest commit. Merge it only when the owner asked for that.
 
 ## Reporting
 
