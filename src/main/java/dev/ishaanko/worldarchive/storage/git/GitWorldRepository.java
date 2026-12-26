@@ -306,6 +306,7 @@ final class GitWorldRepository {
     }
 
     boolean deleteLocal(BackupId backupId) throws IOException, InterruptedException, GitStorageException {
+        repository.requireDefaultFolderExists();
         return locked(() -> {
             Optional<GitSnapshot> snapshot = snapshot(backupId);
             if (snapshot.isEmpty()) {
@@ -322,6 +323,7 @@ final class GitWorldRepository {
     }
 
     Map<BackupId, String> remoteCommits() throws IOException, InterruptedException, GitStorageException {
+        repository.requireDefaultFolderExists();
         return remote.isEmpty() ? Map.of() : locked(() -> remote.get().branches().commits());
     }
 

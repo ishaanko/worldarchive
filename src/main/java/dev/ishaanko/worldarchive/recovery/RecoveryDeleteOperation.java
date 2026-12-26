@@ -120,8 +120,8 @@ final class RecoveryDeleteOperation {
         }
     }
 
-    // Marked deleted before any file changes. A backup that keeps a copy stays listed and is unmarked, and so is one with
-    // a copy that was not found: the mark would hide that copy when its folder is chosen again.
+    // Marked deleted before any file changes. A backup that keeps a copy stays listed and is unmarked, and so is one whose
+    // delete has a note, as when no copy was found: the mark would hide a copy whose folder is chosen again.
     private Map<BackupId, BackupResult> deleteMatched(WorldId worldId, List<BackupRecord> records, Progress progress)
             throws IOException {
         List<BackupId> backupIds = records.stream().map(record -> record.manifest().backupId()).toList();
@@ -141,7 +141,7 @@ final class RecoveryDeleteOperation {
         try {
             deletions.unmark(backupIds.stream()
                     .filter(backupId -> listed.contains(backupId) || outcomes.values().stream().anyMatch(results ->
-                            results.containsKey(backupId) && results.get(backupId).status() == DestinationStatus.SKIPPED))
+                            results.containsKey(backupId) && results.get(backupId).message().isPresent()))
                     .toList());
         } catch (IOException failure) {
             LOGGER.warn("Backups that may still have a copy are still marked deleted, so a rebuild of the backup list"

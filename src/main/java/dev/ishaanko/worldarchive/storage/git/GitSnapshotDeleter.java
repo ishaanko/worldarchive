@@ -77,7 +77,8 @@ final class GitSnapshotDeleter {
             }
         }
         List<BackupId> removed = deleteRemote(branches, onMain, onRemote, local, results);
-        removed.stream().filter(id -> !local.containsKey(id)).forEach(id -> results.put(id, GitDeletion.deleted()));
+        removed.stream().filter(id -> !local.containsKey(id))
+                .forEach(id -> results.put(id, GitDeletion.deletedFromRemote()));
         deleteLocal(Stream.concat(localOnly.stream(), removed.stream().filter(local::containsKey).map(local::get))
                 .toList(), results);
         return results;

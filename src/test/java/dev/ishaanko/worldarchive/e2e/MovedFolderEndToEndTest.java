@@ -92,8 +92,8 @@ class MovedFolderEndToEndTest {
     @Test
     void aGitFolderThatLacksAListedBackupIsRefusedUntilItsRepositoryIsCopied() throws Exception {
         start(in(DestinationType.GIT, root.resolve("old")));
-        TestWorld first = TestWorld.create(engine, "First");
-        TestWorld second = TestWorld.create(engine, "Second");
+        TestWorld first = TestWorld.create(engine, "Plains");
+        TestWorld second = TestWorld.create(engine, "Desert");
         backUp(first);
         BackupId missing = backUp(second);
         String repository = second.id() + ".git";
@@ -102,8 +102,8 @@ class MovedFolderEndToEndTest {
 
         String refusal = refusal(in(DestinationType.GIT, copied));
 
-        assertTrue(refusal.contains("1 of the 2") && refusal.contains("Second") && refusal.contains(repository), refusal);
-        assertFalse(refusal.contains("First"), refusal);
+        assertTrue(refusal.contains("1 of the 2") && refusal.contains("Desert") && refusal.contains(repository), refusal);
+        assertFalse(refusal.contains("Plains"), refusal);
         assertEquals(root.resolve("old"), state().storagePaths().gitRepository());
         copyTree(root.resolve("old").resolve(repository), copied.resolve(repository));
         save(in(DestinationType.GIT, copied));
@@ -128,15 +128,17 @@ class MovedFolderEndToEndTest {
         Files.write(part, bytes);
         save(in(DestinationType.ZIP, root.resolve("new")));
         assertSameFiles(world.files(), restore(backup));
+
+        Files.write(part, Arrays.copyOf(bytes, bytes.length / 2));
+        save(in(DestinationType.ZIP, root.resolve("old")));
+        assertSameFiles(world.files(), restore(backup));
     }
 
     /** Cleanup keeps such a backup listed: its local copy is gone by design, so no folder can hold it. */
     @Test
     void aBackupThatIsOnlyOnTheRemoteDoesNotHoldTheGitFolder() throws Exception {
-        Path remote = GitCli.bareRepository(root.resolve("remote.git"));
         TestWorld world = TestWorld.create(Files.createDirectory(root.resolve("saves")), "Uploaded");
-        var configured = Engine.world(world.id(), world.path(), Optional.of(remote.toString()), StoragePolicy.defaults());
-        WorldArchiveConfig base = Engine.onlyDestination(DestinationType.GIT, configured);
+        WorldArchiveConfig base = withRemote(world, GitCli.bareRepository(root.resolve("remote.git")));
         start(base.withGit(base.git().withRepository(Optional.of(root.resolve("old")))));
         BackupId uploaded = backUp(world);
         await(state().git().deleteLocalSnapshot(world.id(), uploaded));
@@ -190,6 +192,40 @@ class MovedFolderEndToEndTest {
         assertFalse(Files.exists(engine.paths.gitRepository()), "nothing was created in place of the missing folder");
         save(in(DestinationType.GIT, root.resolve("chosen")));
         assertEquals(BackupStatus.SUCCESS, delete(backup).status());
+    }
+
+    @Test
+    void aDeleteOfAnUploadedBackupNeverHidesTheCopyInTheOldFolder() throws Exception {
+        Path remote = GitCli.bareRepository(root.resolve("remote.git"));
+        TestWorld world = TestWorld.create(Files.createDirectory(root.resolve("saves")), "Uploaded");
+        WorldArchiveConfig lost = withRemote(world, remote);
+        WorldArchiveConfig chosen = lost.withGit(lost.git().withRepository(Optional.of(root.resolve("chosen"))));
+        start(chosen);
+        BackupId backup = backUp(world);
+        engine.close();
+        start(lost);
+        Path defaultFolder = engine.paths.gitRepository();
+        assertFalse(Files.exists(defaultFolder));
+
+        BackupResult refused = delete(backup);
+
+        assertEquals(BackupStatus.FAILED, refused.status(), refused.toString());
+        assertFalse(Files.exists(defaultFolder), "nothing was created in place of the missing folder");
+        assertEquals(Set.of(backup), GitCli.remoteBranches(remote).keySet());
+
+        BackupId recent = backUp(world);
+        BackupResult onlyThere = delete(backup);
+        assertEquals(BackupStatus.SUCCESS, onlyThere.status(), onlyThere.toString());
+        assertTrue(copy(onlyThere, DestinationType.GIT).message().orElseThrow().contains("No copy was in the Git folder"));
+        delete(recent);
+        save(chosen);
+        assertEquals(List.of(backup), listed(world));
+        assertSameFiles(world.files(), restore(backup));
+    }
+
+    private static WorldArchiveConfig withRemote(TestWorld world, Path remote) {
+        return Engine.onlyDestination(DestinationType.GIT,
+                Engine.world(world.id(), world.path(), Optional.of(remote.toString()), StoragePolicy.defaults()));
     }
 
     /** The settings file, the guard and the listener work as in the game. */

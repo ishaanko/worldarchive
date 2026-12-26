@@ -43,6 +43,12 @@ final class GitRecoveryDestination implements RecoveryDestination {
     private static final String NOT_FOUND = "No copy was in the Git folder, so nothing was deleted. If it is in another"
             + " folder, choose that one in the settings to list it again.";
 
+    private static final String NOT_FOUND_UPLOADED = "Nothing was deleted: no copy is in the Git folder or on the world's remote."
+            + " If one is in another folder or at an earlier address, that copy is still there.";
+
+    private static final String ONLY_ON_REMOTE = "Deleted from the Git remote. No copy was in the Git folder. If one is in"
+            + " another folder, it is still there.";
+
     private static final String IMPORTED = "Imported backups are not uploaded to this world's remote.";
 
     private static final String NO_LOCAL_COPY = "WorldArchive found no copy on this computer to upload.";
@@ -150,7 +156,9 @@ final class GitRecoveryDestination implements RecoveryDestination {
                     : Optional.of(DELETED_HERE_ONLY).filter(_ -> synced);
             results.put(backupId, switch (deletion.outcome()) {
                 case DELETED -> deleted(copy, note);
-                case NOT_FOUND -> DestinationResult.skipped(DestinationType.GIT, note.orElse(NOT_FOUND));
+                case DELETED_FROM_REMOTE -> deleted(copy, Optional.of(ONLY_ON_REMOTE));
+                case NOT_FOUND -> DestinationResult.skipped(
+                        DestinationType.GIT, maybeUploaded.contains(backupId) ? NOT_FOUND_UPLOADED : NOT_FOUND);
                 case REMOTE_NOT_CONFIGURED -> synced
                         ? DestinationResult.failed(DestinationType.GIT, KEPT_ON_REMOTE)
                         : DestinationResult.skipped(DestinationType.GIT, NOT_FOUND);

@@ -48,10 +48,10 @@ final class RuntimeDestinationPathGuard {
         // Asked once per folder, because each look at a network drive that is away can take seconds.
         Map<Path, Boolean> folders = new HashMap<>();
         Predicate<Path> reachable = folder -> folders.computeIfAbsent(folder, Files::isDirectory);
+        // Of two sizes the smaller one is a copy that was cut short.
         List<BackupRecord> missing = listed.stream().filter(record -> {
             long size = archiveSize(replacement, record, reachable);
-            long original = size > 0 ? archiveSize(current, record, reachable) : 0;
-            return size <= 0 || original >= 0 && original != size;
+            return size <= 0 || size < archiveSize(current, record, reachable);
         }).toList();
         if (!missing.isEmpty()) {
             throw refusal("ZIP", listed.size(), missing, "",
@@ -91,14 +91,13 @@ final class RuntimeDestinationPathGuard {
         }
         String advice;
         if (onlyUploaded.containsAll(missing)) {
-            advice = "They were uploaded to a Git remote: add the remote of their world too, or choose the folder that"
-                    + " holds them.";
+            advice = "They were uploaded: add their world's Git remote too, or choose the folder that holds them.";
         } else if (missing.stream().allMatch(record ->
                 Files.notExists(replacement.repositoryFor(record.manifest().worldId()), LinkOption.NOFOLLOW_LINKS))) {
             advice = "Copy the missing .git folders there first, or choose the folder that holds them all.";
         } else {
             // A repository copied over another one would destroy the backups in it.
-            advice = "Choose the folder that holds them all, or keep the folder used now.";
+            advice = "Choose the folder with all of them, or delete the missing ones if you do not need them.";
         }
         throw refusal("Git", listed.size(), missing, ".git", advice);
     }
@@ -141,10 +140,9 @@ final class RuntimeDestinationPathGuard {
         int held = listed - missing.size();
         BackupManifest first = missing.getFirst().manifest();
         return new IllegalArgumentException("The new " + type + " folder holds " + (held == 0 ? "none" : "only " + held)
-                + " of the " + listed + " " + type + " backups in your list. " + advice + " Missing: "
+                + " of the " + listed + " " + type + " backups in your list. " + advice + " First missing: "
                 + SafeText.clean(first.worldName(), WORLD_NAME_LENGTH) + ", "
                 + DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm").withZone(ZoneId.systemDefault()).format(first.createdAt())
-                + ", in " + first.worldId() + folderSuffix
-                + (missing.size() > 1 ? ", and " + (missing.size() - 1) + " more" : ""));
+                + ", in " + first.worldId() + folderSuffix);
     }
 }

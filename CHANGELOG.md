@@ -77,7 +77,8 @@
   used before. The delete now fails and the backup stays in the list.
 - Deleting a backup whose file or Git copy was not in the backup folder said that it was deleted.
   It now says that nothing was found to delete and only takes the backup off the list. The backup
-  is listed again when you choose the folder that holds it; before, it stayed hidden.
+  is listed again when you choose the folder that holds it; before, it stayed hidden. A delete that
+  found a Git copy only on the remote says that too.
 - Deleting a Git backup fails while WorldArchive's default Git folder does not exist, for example
   right after the settings were reset. Before, the delete said that it was done.
 - Deleting a backup when only one of its two copies could be deleted said "No backups were
