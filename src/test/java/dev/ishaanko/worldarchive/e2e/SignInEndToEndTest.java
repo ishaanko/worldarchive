@@ -130,6 +130,8 @@ class SignInEndToEndTest {
             Thread.sleep(25);
         }
         ProcessHandle window = ProcessHandle.of(FakeCredentialManager.windows(helper).getFirst()).orElseThrow();
+        List<ProcessHandle> started = new ArrayList<>(ProcessHandle.current().descendants().toList());
+        started.removeAll(before);
 
         if (quit) {
             engine.graph.stopForQuit();
@@ -139,10 +141,8 @@ class SignInEndToEndTest {
 
         sync.handle((result, failure) -> null).get(10, TimeUnit.SECONDS);
         window.onExit().get(5, TimeUnit.SECONDS);
-        List<ProcessHandle> started = new ArrayList<>(ProcessHandle.current().descendants().toList());
-        started.removeAll(before);
-        for (ProcessHandle left : started) {
-            left.onExit().get(5, TimeUnit.SECONDS);
+        for (ProcessHandle process : started) {
+            process.onExit().get(5, TimeUnit.SECONDS);
         }
         assertEquals(1, FakeCredentialManager.windows(helper).size());
         DestinationResult copy = gitCopy(engine.catalog.find(made.getFirst()).orElseThrow().result());
