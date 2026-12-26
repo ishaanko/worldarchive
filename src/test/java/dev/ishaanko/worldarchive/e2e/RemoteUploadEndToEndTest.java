@@ -112,6 +112,22 @@ class RemoteUploadEndToEndTest {
         assertEquals(List.of(morning.backupId(), afternoon.backupId(), nextDay.backupId()), List.copyOf(remoteBranches(remote).keySet()));
     }
 
+    @Test
+    void aSyncThatSendsNoBackupLeavesTheDaysUploadToTheNextBackup() throws Exception {
+        Path remote = bareRepository(root.resolve("unused.git"));
+        TestWorld world = TestWorld.create(root.resolve("saves"), "Unused");
+        engine = start(remoteConfig(world, remote, RemoteUpload.ONCE_A_DAY));
+        List<BackupId> uploaded = new ArrayList<>();
+        for (int day = 1; day <= 4; day++) {
+            BackupResult first = backup(world, day);
+            assertEquals(SyncStatus.SYNCED, gitCopy(first).syncStatus(), "day " + day);
+            uploaded.add(first.backupId());
+            engine.clock.advance(Duration.ofDays(1));
+            // One backup goes alone, several go as a group.
+            await(engine.recovery.syncBackups(world.id(), uploaded, ProgressListener.NO_OP));
+        }
+    }
+
     /** A newer backup that stayed here must not keep the remote's main behind the backups it has. */
     @Test
     void syncMovesMainToTheNewestBackupTheRemoteHolds() throws Exception {

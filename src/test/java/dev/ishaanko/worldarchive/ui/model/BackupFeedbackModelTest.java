@@ -24,6 +24,7 @@ import dev.ishaanko.worldarchive.storage.git.GitConversion;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 
@@ -163,14 +164,14 @@ class BackupFeedbackModelTest {
                 .toList();
 
         GitConversionSummary partial = GitConversionSummary.of(
-                new GitConversion(List.of(BACKUP_ID), 1, failures, 3_000_000, false));
+                new GitConversion(List.of(BACKUP_ID), 1, failures, OptionalLong.of(3_000_000), false));
 
         assertEquals(BackupStatus.PARTIAL_SUCCESS, partial.status());
         assertEquals(2, partial.more());
         assertEquals(new GitConversionSummary.Failure(BackupText.dateTime(start), "damaged 0"),
                 partial.shown().getFirst());
         assertEquals(BackupStatus.FAILED,
-                GitConversionSummary.of(new GitConversion(List.of(), 0, failures, 0, false)).status());
+                GitConversionSummary.of(new GitConversion(List.of(), 0, failures, OptionalLong.empty(), false)).status());
     }
 
     @Test

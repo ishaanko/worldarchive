@@ -59,6 +59,12 @@
   Backups now go to their own branches, and `main` moves only when WorldArchive wrote it.
 - Cleanup deleted the local Git copy of a protected backup even when its ZIP archive was
   damaged. The backup now keeps both copies, and the result says why.
+- Cleanup could delete the last good copy of a backup because it trusted another copy that it had
+  not checked. It now checks the copy that stays first, also the one on the Git remote. If that
+  copy is missing, damaged, or cannot be reached, nothing of that backup is deleted, the other
+  backups are still cleaned, and the result says why.
+- With uploads set to Once a day, syncing a backup that the remote already had used up that day's
+  upload, so the next backup stayed on this computer only.
 - Freeing space after a delete or cleanup could remove files that other Git backups still use
   when Git could not read part of the repository. A finished delete is also no longer reported
   as failed when its space cannot be freed.
@@ -106,8 +112,11 @@
 - The Storage screen counted the Git backups of a world as 0 bytes when the folder that holds them
   could not be opened. It now shows an error instead.
 - Converting old Git backups could report a failure after the backups were converted, when the
-  freed space could not be measured. The converted backups then still showed as synced, although
-  the remote held their old form.
+  old files could not be removed or the freed space could not be measured. The converted backups
+  then still showed as synced, although the remote held their old form. The same could happen to
+  one backup when you cancelled just after it was converted.
+- The result of a conversion could say "Freed 0 B" when the freed space was not known. It now
+  leaves that line out.
 - The message about a world exit backup showed only the first two lines of its text, so it could end
   in the middle of a sentence. It now grows with its text and stays longer when there is more to
   read. The progress bar no longer covers the text.

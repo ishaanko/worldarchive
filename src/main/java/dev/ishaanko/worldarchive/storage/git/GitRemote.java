@@ -174,6 +174,7 @@ final class GitRemote {
             repository.connectRemote();
             pushLfsObjects(snapshot, reader.read(snapshot).lfsObjects());
             publish(List.of(new Publication(snapshot, Optional.empty(), List.of())), snapshot, mainLease);
+            return true;
         });
     }
 
@@ -187,6 +188,7 @@ final class GitRemote {
                     holdsNewer(branches, snapshot, local) ? Optional.empty() : mainLease(branches.main());
             pushLfsObjects(snapshot, objects);
             publish(List.of(publication), snapshot, mainLease);
+            return !holds(branches, snapshot);
         });
     }
 
@@ -210,7 +212,7 @@ final class GitRemote {
                 } catch (GitStorageException unreadable) {
                     continue;
                 }
-                if (!lost(added).isEmpty() || hasParents(snapshot)) {
+                if (!lfs.lost(added).isEmpty() || hasParents(snapshot)) {
                     continue;
                 }
                 added.removeAll(objects);
@@ -225,10 +227,7 @@ final class GitRemote {
             if (group.size() < 2) {
                 return new GitGroupSync(Set.of(), nextGroup);
             }
-            List<GitSnapshot> uploaded = uploadGroup(group, local);
-            if (!uploaded.isEmpty()) {
-                recordUpload(today);
-            }
+            List<GitSnapshot> uploaded = uploadGroup(group, local, today);
             return new GitGroupSync(
                     uploaded.stream().map(GitSnapshot::backupId).collect(Collectors.toUnmodifiableSet()), nextGroup);
         } catch (GitStorageException exception) {
@@ -238,7 +237,8 @@ final class GitRemote {
         }
     }
 
-    private List<GitSnapshot> uploadGroup(Map<GitSnapshot, Set<GitLfsPointer>> group, List<GitSnapshot> local)
+    private List<GitSnapshot> uploadGroup(
+            Map<GitSnapshot, Set<GitLfsPointer>> group, List<GitSnapshot> local, LocalDate today)
             throws IOException, InterruptedException, GitStorageException {
         Branches branches = branches();
         List<GitSnapshot> complete = uploadObjects(group);
@@ -254,6 +254,9 @@ final class GitRemote {
                 complete.reversed().stream().max(Comparator.comparing(GitSnapshot::committedAt)).orElseThrow();
         publish(publications, newest,
                 holdsNewer(branches, newest, local) ? Optional.empty() : mainLease(branches.main()));
+        if (!complete.stream().allMatch(snapshot -> holds(branches, snapshot))) {
+            recordUpload(today);
+        }
         return complete;
     }
 
@@ -300,6 +303,11 @@ final class GitRemote {
             }
         }
         return new Publication(snapshot, replacing, oldNames);
+    }
+
+    private static boolean holds(Branches branches, GitSnapshot snapshot) {
+        return branches.of(snapshot.backupId()).stream()
+                .anyMatch(branch -> branch.commitId().equals(snapshot.commitId()));
     }
 
     private static boolean holdsNewer(Branches branches, GitSnapshot snapshot, List<GitSnapshot> local) {
@@ -358,14 +366,16 @@ final class GitRemote {
     }
 
     private interface Upload {
-        void run() throws IOException, InterruptedException, GitStorageException;
+        /** Whether the remote took a backup that it did not have, which is what Once a day counts. */
+        boolean run() throws IOException, InterruptedException, GitStorageException;
     }
 
     private DestinationResult attempt(
             GitSnapshot snapshot, Set<GitLfsPointer> objects, LocalDate day, Upload upload) {
         try {
-            upload.run();
-            recordUpload(day);
+            if (upload.run()) {
+                recordUpload(day);
+            }
             return DestinationResult.success(DestinationType.GIT, snapshot.refName()).withSync(SyncStatus.SYNCED);
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
@@ -376,7 +386,7 @@ final class GitRemote {
         } catch (IOException | GitStorageException exception) {
             String reason = SafeText.from(exception, "The upload failed", 700);
             LOGGER.warn("Backup {} of world {} was not uploaded: {}", snapshot.backupId(), worldId, reason);
-            if (!lost(objects).isEmpty()) {
+            if (!lfs.lost(objects).isEmpty()) {
                 return damaged(snapshot, DAMAGED_HERE + " The upload failed because: " + reason);
             }
             return exception instanceof GitRemoteFailure known
@@ -478,11 +488,7 @@ final class GitRemote {
             throws IOException, InterruptedException, GitStorageException {
         fetchLost(snapshot, objects);
         try {
-            int refused = refusedOf(objects);
-            if (refused > 0) {
-                throw new GitStorageException("The Git remote did not take " + refused + " of " + objects.size()
-                        + " large files, so the backup is not complete there. Check the remote's limits and its log");
-            }
+            sendMissing(objects);
         } catch (GitStorageException failure) {
             if (!namesNoObject(failure)) {
                 prove(objects, failure);
@@ -494,13 +500,28 @@ final class GitRemote {
         }
     }
 
+    void sendMissing(Set<GitLfsPointer> objects) throws IOException, InterruptedException, GitStorageException {
+        // A remote that is a folder would replace its good file with a part under the full name.
+        if (!lfs.lost(objects).isEmpty()) {
+            throw new GitStorageException("A large file of this backup is missing or cut short on this computer, so"
+                    + " nothing was sent to the Git remote. Try again");
+        }
+        int refused = refusedOf(objects);
+        if (refused > 0) {
+            throw new GitStorageException("The Git remote did not take " + refused + " of " + objects.size()
+                    + " large files, so the backup is not complete there. Check the remote's limits and its log");
+        }
+    }
+
     /** Only an object that comes back from the remote proves that the remote has it. */
-    private void fetchLost(GitSnapshot snapshot, Set<GitLfsPointer> objects)
+    void fetchLost(GitSnapshot snapshot, Set<GitLfsPointer> objects)
             throws IOException, InterruptedException, GitStorageException {
-        List<GitLfsPointer> lost = lost(objects);
+        List<GitLfsPointer> lost = lfs.lost(objects);
         if (lost.isEmpty()) {
             return;
         }
+        GitRepository.requireFreeSpace(repository.directory(),
+                lost.stream().mapToLong(GitLfsPointer::size).sum(), "download");
         try {
             lfs.downloading(() -> {
                 fetchLfsObjects(snapshot.commitId());
@@ -603,17 +624,6 @@ final class GitRemote {
 
     private boolean hasParents(GitSnapshot snapshot) throws IOException, InterruptedException, GitStorageException {
         return !repository.git("rev-parse", snapshot.commitId() + "^@").isBlank();
-    }
-
-    /** The objects that are missing or cut short here. A push by object ID would send a part under the full name. */
-    private List<GitLfsPointer> lost(Set<GitLfsPointer> objects) {
-        return objects.stream().filter(object -> {
-            try {
-                return !lfs.hasSize(object);
-            } catch (IOException unreadable) {
-                return true;
-            }
-        }).toList();
     }
 
     private GitCommandResult tryPush(List<String> leases, List<String> refspecs)

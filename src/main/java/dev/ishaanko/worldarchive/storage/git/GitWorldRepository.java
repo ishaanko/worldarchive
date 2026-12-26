@@ -18,6 +18,7 @@ import dev.ishaanko.worldarchive.support.FileSystemSafety;
 import dev.ishaanko.worldarchive.support.Observers;
 import dev.ishaanko.worldarchive.support.PortablePath;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.channels.ClosedByInterruptException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -31,6 +32,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -215,7 +217,7 @@ final class GitWorldRepository {
     void restore(BackupId backupId, BackupManifest expected, Path staging)
             throws IOException, InterruptedException, GitStorageException {
         requireEmptyFolder(staging);
-        requireFreeSpace(staging, expected.sourceByteCount());
+        GitRepository.requireFreeSpace(staging, expected.sourceByteCount(), "restore");
         locked(() -> {
             Optional<GitSnapshot> local = snapshot(backupId);
             Optional<Exception> localProblem = Optional.empty();
@@ -276,13 +278,7 @@ final class GitWorldRepository {
 
     Map<BackupId, GitDeletion> delete(Set<BackupId> backupIds)
             throws IOException, InterruptedException, GitStorageException {
-        // A repository removed from the default folder still has remote copies to delete. One missing from
-        // a chosen folder may be on a drive that is away: it may hold the backups, so nothing is deleted.
-        if (!Files.isDirectory(repository.directory(), LinkOption.NOFOLLOW_LINKS)
-                && !repository.removedFromDefaultFolder()) {
-            throw new GitStorageException("This world's Git backups are in " + repository.directory() + ", which"
-                    + " cannot be reached, so nothing was deleted. Check that its drive is connected and try again.");
-        }
+        requireReachable();
         return locked(() -> {
             Map<BackupId, GitSnapshot> local = snapshots().stream().collect(Collectors.toMap(
                     GitSnapshot::backupId, snapshot -> snapshot, (first, _) -> first, LinkedHashMap::new));
@@ -305,8 +301,58 @@ final class GitWorldRepository {
         });
     }
 
+    // A repository removed from the default folder still has remote copies to delete or to rely on. One missing from
+    // a chosen folder may be on a drive that is away: it may hold the backups, so nothing is deleted.
+    private void requireReachable() throws GitStorageException {
+        if (!Files.isDirectory(repository.directory(), LinkOption.NOFOLLOW_LINKS)
+                && !repository.removedFromDefaultFolder()) {
+            throw new GitStorageException("This world's Git backups are in " + repository.directory() + ", which"
+                    + " cannot be reached, so nothing was deleted. Check that its drive is connected and try again.");
+        }
+    }
+
+    GitProvenCopy proveLocal(BackupManifest expected) throws IOException, InterruptedException, GitStorageException {
+        return locked(() -> {
+            GitSnapshot snapshot = snapshot(expected.backupId()).orElseThrow(GitWorldRepository::noLocalCopy);
+            GitSnapshotReader.Contents contents = reader.verify(snapshot, GitSnapshotReader.LfsCheck.CONTENT);
+            requireExpected(contents, expected);
+            return new GitProvenCopy(snapshot.commitId(), contents.lfsObjects());
+        });
+    }
+
+    /** Which proven copies are no longer here, or lost a large file. Reads no file. */
+    Set<BackupId> changedLocally(Map<BackupId, GitProvenCopy> copies)
+            throws IOException, InterruptedException, GitStorageException {
+        List<GitSnapshot> now = snapshots();
+        return copies.entrySet().stream().filter(copy ->
+                find(now, copy.getKey()).filter(here -> here.commitId().equals(copy.getValue().commitId())).isEmpty()
+                        || !lfs.lost(copy.getValue().largeFiles()).isEmpty())
+                .map(Map.Entry::getKey).collect(Collectors.toSet());
+    }
+
+    GitRemoteProofResult proveRemote(List<BackupManifest> backups)
+            throws IOException, InterruptedException, GitStorageException {
+        requireReachable();
+        GitRemoteProof proof = remoteProof();
+        return locked(() -> {
+            repository.prepare();
+            return proof.prove(backups);
+        });
+    }
+
+    Map<BackupId, String> confirmRemote(Map<BackupId, GitProvenCopy> copies)
+            throws IOException, InterruptedException, GitStorageException {
+        GitRemoteProof proof = remoteProof();
+        return locked(() -> proof.confirm(copies));
+    }
+
+    private GitRemoteProof remoteProof() throws GitStorageException {
+        return new GitRemoteProof(this, remote.orElseThrow(() -> new GitStorageException(
+                "This world has no Git remote in its settings, so the copy there cannot be checked.")));
+    }
+
     boolean deleteLocal(BackupId backupId) throws IOException, InterruptedException, GitStorageException {
-        repository.requireDefaultFolderExists();
+        requireReachable();
         return locked(() -> {
             Optional<GitSnapshot> snapshot = snapshot(backupId);
             if (snapshot.isEmpty()) {
@@ -373,7 +419,7 @@ final class GitWorldRepository {
     void compactQuietly() {
         try {
             compact();
-        } catch (IOException | GitStorageException exception) {
+        } catch (IOException | UncheckedIOException | GitStorageException exception) {
             LOGGER.warn("Git could not free the space of old backups of world {}: {}",
                     worldId, SafeText.from(exception, "", 512));
         } catch (InterruptedException exception) {
@@ -383,7 +429,7 @@ final class GitWorldRepository {
 
     GitConversion convert(ProgressListener listener) throws IOException, InterruptedException, GitStorageException {
         if (!repository.exists()) {
-            return new GitConversion(List.of(), 0, List.of(), 0, false);
+            return new GitConversion(List.of(), 0, List.of(), OptionalLong.empty(), false);
         }
         return locked(() -> {
             repository.prepare();
@@ -410,7 +456,7 @@ final class GitWorldRepository {
         });
     }
 
-    private static void requireExpected(GitSnapshotReader.Contents contents, BackupManifest expected)
+    static void requireExpected(GitSnapshotReader.Contents contents, BackupManifest expected)
             throws GitStorageException {
         if (!contents.manifest().manifest().equals(expected)) {
             throw new GitStorageException("The Git snapshot does not match the backup in the catalog");
@@ -445,18 +491,6 @@ final class GitWorldRepository {
                 throw new GitStorageException("A Git restore needs an empty folder");
             }
         }
-    }
-
-    private static void requireFreeSpace(Path staging, long needed) throws IOException, GitStorageException {
-        long usable = Files.getFileStore(staging).getUsableSpace();
-        if (usable < needed) {
-            throw new GitStorageException("There is not enough free space to restore this backup: it needs "
-                    + megabytes(needed) + " and " + megabytes(usable) + " is free. Free some space and try again.");
-        }
-    }
-
-    private static String megabytes(long bytes) {
-        return Math.max(1, (bytes + 999_999) / 1_000_000) + " MB";
     }
 
     private void packIfNeeded() {

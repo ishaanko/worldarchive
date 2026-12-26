@@ -264,6 +264,18 @@ final class GitRepository {
         }
     }
 
+    static void requireFreeSpace(Path folder, long needed, String purpose) throws IOException, GitStorageException {
+        long usable = Files.getFileStore(folder).getUsableSpace();
+        if (usable < needed) {
+            throw new GitStorageException("There is not enough free space to " + purpose + " this backup: it needs "
+                    + megabytes(needed) + " and " + megabytes(usable) + " is free. Free some space and try again.");
+        }
+    }
+
+    private static String megabytes(long bytes) {
+        return Math.max(1, (bytes + 999_999) / 1_000_000) + " MB";
+    }
+
     private String[] inRepository(String... arguments) {
         return Stream.concat(Stream.of("--git-dir=" + directory), Stream.of(arguments)).toArray(String[]::new);
     }

@@ -179,7 +179,7 @@ class RebuildEndToEndTest {
             assertEquals(true, await(CompletableFuture.anyOf(deletions.toArray(CompletableFuture[]::new))));
             int changed = deletions.getFirst().isDone() ? 0 : 1;
             deletions.get(1 - changed).cancel(true);
-            await(engine.git.compactCurrentStorage(worlds.get(changed).id()));
+            engine.git.compactNow(worlds.get(changed).id());
         }
         ImportSummary summary = await(rebuild);
 
