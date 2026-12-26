@@ -49,7 +49,7 @@ public final class FileWorldInventoryStore {
         return directory.resolve(worldId + ".json");
     }
 
-    private static JsonObject encode(WorldId worldId, WorldInventory inventory) {
+    static JsonObject encode(WorldId worldId, WorldInventory inventory) {
         JsonObject root = new JsonObject();
         root.addProperty("schemaVersion", SCHEMA_VERSION);
         root.addProperty("worldId", worldId.toString());
@@ -65,7 +65,7 @@ public final class FileWorldInventoryStore {
         return root;
     }
 
-    private static WorldInventory decode(WorldId expectedWorldId, JsonObject root) throws IOException {
+    static WorldInventory decode(WorldId expectedWorldId, JsonObject root) throws IOException {
         int schemaVersion = FIELDS.requiredInt(root, "schemaVersion");
         if (schemaVersion != SCHEMA_VERSION) {
             throw new IOException("Unsupported world inventory schema: " + schemaVersion);

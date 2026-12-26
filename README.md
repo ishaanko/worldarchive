@@ -47,7 +47,7 @@ From there you can back up, restore, verify, sync, import, and delete. Open
 | Trigger | Default | What it does |
 | --- | --- | --- |
 | Manual | On | Backs up when you click. |
-| World exit | On | Backs up after the world saves and closes. |
+| World exit | On | Backs up after the world saves and closes. If Minecraft closes too early, its next start finishes the backup when the world was already copied. |
 | Scheduled | Off | Backs up every 30 minutes while you play, and skips a world that has not run since its last backup. |
 
 Git and ZIP have their own trigger settings, and you can pause single worlds.

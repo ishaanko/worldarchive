@@ -343,6 +343,7 @@
     "screen.worldarchive.notice.exit_not_made": "Backup failed: %s",
     "screen.worldarchive.notice.save_missing": "The game closed before it saved the world, so no backup was made.",
     "screen.worldarchive.notice.exit_interrupted": "Minecraft closed before the world exit backup finished, so no backup was made.",
+    "screen.worldarchive.notice.finish_done": "The backup of %s that was cut off when Minecraft closed is now finished.",
     "screen.worldarchive.notice.work_interrupted": "Minecraft closed before WorldArchive finished its work. Check your backups.",
     "screen.worldarchive.notice.scheduled_warnings": "Scheduled backup made, but a destination had a problem",
     "screen.worldarchive.notice.scheduled_not_made": "Scheduled backup failed: %s"

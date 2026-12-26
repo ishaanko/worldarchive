@@ -1,6 +1,7 @@
 package dev.ishaanko.worldarchive.runtime;
 
 import dev.ishaanko.worldarchive.core.BackupNotListedException;
+import dev.ishaanko.worldarchive.core.FileSystemBackupCaptureFactory.DamagedCopyException;
 import dev.ishaanko.worldarchive.model.BackupResult;
 import dev.ishaanko.worldarchive.model.SafeText;
 import dev.ishaanko.worldarchive.support.AsyncTasks;
@@ -18,6 +19,22 @@ public final class BackgroundNotices {
         return notice(Notice.Severity.WARNING, "screen.worldarchive.notice.exit_started");
     }
 
+    public static Notice finishDone(String worldName) {
+        return new Notice(Notice.Severity.SUCCESS, "screen.worldarchive.notice.finish_done", List.of(worldName));
+    }
+
+    static Notice finishOutcome(String worldName, BackupResult result, Throwable failure) {
+        if (failure instanceof DamagedCopyException) {
+            return exitInterrupted();
+        }
+        Notice outcome = exitOutcome(result, failure);
+        return outcome.severity() == Notice.Severity.SUCCESS ? finishDone(worldName) : outcome;
+    }
+
+    static Notice exitWarnings() {
+        return notice(Notice.Severity.WARNING, "screen.worldarchive.notice.exit_warnings");
+    }
+
     public static Notice exitOutcome(BackupResult result, Throwable failure) {
         if (AsyncTasks.isCancellation(failure)) {
             return notice(Notice.Severity.WARNING, "screen.worldarchive.notice.exit_cancelled");
@@ -27,7 +44,7 @@ public final class BackgroundNotices {
         }
         return switch (result.status()) {
             case SUCCESS -> notice(Notice.Severity.SUCCESS, "screen.worldarchive.notice.exit_done");
-            case PARTIAL_SUCCESS -> notice(Notice.Severity.WARNING, "screen.worldarchive.notice.exit_warnings");
+            case PARTIAL_SUCCESS -> exitWarnings();
             case FAILED -> exitNotMade(reasons(result));
             case SKIPPED -> notice(Notice.Severity.WARNING, "screen.worldarchive.notice.exit_skipped");
         };

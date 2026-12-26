@@ -4,8 +4,8 @@ import dev.ishaanko.worldarchive.model.OperationProgress;
 import dev.ishaanko.worldarchive.model.SafeText;
 import java.io.IOException;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
@@ -25,7 +25,7 @@ final class RuntimeBackgroundBackupMonitor implements BackgroundReports {
     private final BooleanSupplier closing;
 
     private final Set<BackupProgressToast> cancellable = ConcurrentHashMap.newKeySet();
-    private final AtomicBoolean keptNoticeShown = new AtomicBoolean();
+    private final CompletableFuture<Void> firstScreen = new CompletableFuture<>();
     private boolean leftPressed;
 
     RuntimeBackgroundBackupMonitor(Minecraft minecraft, RuntimeNoticeStore notices, BooleanSupplier closing) {
@@ -35,6 +35,7 @@ final class RuntimeBackgroundBackupMonitor implements BackgroundReports {
     }
 
     void register() {
+        firstScreen.thenRun(this::showKeptNotice);
         // Toasts get no input of their own, so a click on a Cancel button is consumed here.
         ScreenEvents.AFTER_INIT.register((client, screen, width, height) -> {
             ScreenMouseEvents.allowMouseClick(screen).register((ignoredScreen, event) -> {
@@ -47,7 +48,16 @@ final class RuntimeBackgroundBackupMonitor implements BackgroundReports {
             leftPressed = true;
             ScreenEvents.afterExtract(screen).register((ignoredScreen, graphics) -> clickWithoutEvents());
         });
-        ClientTickEvents.END_CLIENT_TICK.register(client -> showKeptNotice());
+        ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            if (minecraft.gui.overlay() == null && minecraft.gui.screen() != null) {
+                firstScreen.complete(null);
+            }
+        });
+    }
+
+    /** Completed on the render thread, when a toast can be seen for the first time. */
+    CompletableFuture<Void> firstScreen() {
+        return firstScreen;
     }
 
     @Override
@@ -108,10 +118,6 @@ final class RuntimeBackgroundBackupMonitor implements BackgroundReports {
     }
 
     private void showKeptNotice() {
-        if (minecraft.gui.overlay() != null || minecraft.gui.screen() == null
-                || !keptNoticeShown.compareAndSet(false, true)) {
-            return;
-        }
         try {
             notices.showKept(notice -> showOutcome(null, notice));
         } catch (IOException failure) {
