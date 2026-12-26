@@ -100,6 +100,15 @@ class BackupFeedbackModelTest {
         DeleteBatchSummary none = DeleteBatchSummary.from(List.of(untouched), rows);
         assertEquals(BackupStatus.FAILED, none.status());
         assertFalse(none.partlyDeleted());
+
+        BackupResult zipNotFound = result(refused, DestinationResult.failed(DestinationType.GIT, "remote refused"),
+                DestinationResult.skipped(DestinationType.ZIP, "no file"));
+        assertFalse(DeleteBatchSummary.from(List.of(zipNotFound), rows).partlyDeleted(), "no copy was deleted");
+        DeleteBatchSummary notFound = DeleteBatchSummary.from(
+                List.of(result(refused, DestinationResult.skipped(DestinationType.ZIP, "no file"))), rows);
+        assertEquals(BackupStatus.PARTIAL_SUCCESS, notFound.status());
+        assertEquals(0, notFound.deleted());
+        assertEquals(1, notFound.notFound());
     }
 
     @Test

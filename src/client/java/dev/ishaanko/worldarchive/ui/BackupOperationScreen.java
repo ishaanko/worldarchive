@@ -114,6 +114,9 @@ final class BackupOperationScreen<T> extends ColumnScreen {
                     ? "screen.worldarchive.operation.delete_copies_one"
                     : "screen.worldarchive.operation.delete_copies_many");
         }
+        if (summary.notFound() > 0) {
+            return Component.translatable("screen.worldarchive.operation.delete_not_found", summary.notFound());
+        }
         return Component.translatable("screen.worldarchive.operation.delete_none");
     }
 

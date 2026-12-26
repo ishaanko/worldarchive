@@ -20,6 +20,7 @@ import dev.ishaanko.worldarchive.storage.git.GitSnapshot;
 import dev.ishaanko.worldarchive.storage.git.GitVerification;
 import dev.ishaanko.worldarchive.storage.git.WorldGitSnapshotStore;
 import java.nio.file.Path;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -38,6 +39,16 @@ final class GitRecoveryDestination implements RecoveryDestination {
     private static final String KEPT_ON_REMOTE = "Only a copy on a Git remote is left, and this world has no"
             + " remote in its settings, so the backup was kept. Add the remote again in the world's settings,"
             + " then delete the backup again.";
+
+    // The delete screen shows 160 characters.
+    private static final String NOT_FOUND = "No copy was in the Git folder, so nothing was deleted. If it is in another"
+            + " folder, choose that one in the settings to list it again.";
+
+    private static final String NOT_FOUND_UPLOADED = "Nothing was deleted: no copy is in the Git folder or on the world's remote."
+            + " If one is in another folder or at an earlier address, that copy is still there.";
+
+    private static final String ONLY_ON_REMOTE = "Deleted from the Git remote. No copy was in the Git folder. If one is in"
+            + " another folder, it is still there.";
 
     private static final String IMPORTED = "Imported backups are not uploaded to this world's remote.";
 
@@ -93,17 +104,18 @@ final class GitRecoveryDestination implements RecoveryDestination {
 
     // A copy on a remote that left the settings cannot be deleted from here: a backup with only that copy is kept.
     @Override
-    public Map<BackupId, DestinationResult> delete(WorldId worldId, List<BackupRecord> records) {
+    public Deletions delete(WorldId worldId, List<BackupRecord> records) {
         Map<BackupId, DestinationResult> copies = new LinkedHashMap<>();
         records.forEach(record -> copies.put(record.manifest().backupId(),
                 RecoverySupport.copy(record, DestinationType.GIT).orElseThrow()));
         Map<BackupId, DestinationResult> results = new LinkedHashMap<>();
+        Set<BackupId> onlyOnRemote = new HashSet<>();
         Set<BackupId> stored = copies.entrySet().stream()
                 .filter(entry -> entry.getValue().ownership() != ArtifactOwnership.EXTERNAL)
                 .map(Map.Entry::getKey)
                 .collect(Collectors.toSet());
         if (!stored.isEmpty()) {
-            results.putAll(deleteStored(worldId, stored, copies));
+            results.putAll(deleteStored(worldId, stored, copies, onlyOnRemote));
         }
         copies.forEach((backupId, copy) -> {
             if (copy.ownership() == ArtifactOwnership.EXTERNAL) {
@@ -111,13 +123,14 @@ final class GitRecoveryDestination implements RecoveryDestination {
             }
         });
         unlinkImported(copies, results);
-        return results;
+        return new Deletions(results, onlyOnRemote);
     }
 
     private Map<BackupId, DestinationResult> deleteStored(
             WorldId worldId,
             Set<BackupId> backupIds,
-            Map<BackupId, DestinationResult> copies) {
+            Map<BackupId, DestinationResult> copies,
+            Set<BackupId> onlyOnRemote) {
         boolean remote = git.remoteConfigured(worldId);
         // A failed upload to a new address replaces the synced mark of the former one.
         Set<BackupId> maybeUploaded = backupIds.stream()
@@ -142,10 +155,16 @@ final class GitRecoveryDestination implements RecoveryDestination {
             Optional<String> note = Optional.of(remote ? FORMER_REMOTE : NO_REMOTE)
                     .filter(_ -> maybeUploaded.contains(backupId) && !onRemote.contains(backupId));
             results.put(backupId, switch (deletion.outcome()) {
-                case DELETED, NOT_FOUND -> deleted(copy, note);
+                case DELETED -> deleted(copy, note);
+                case DELETED_FROM_REMOTE -> {
+                    onlyOnRemote.add(backupId);
+                    yield deleted(copy, Optional.of(ONLY_ON_REMOTE));
+                }
+                case NOT_FOUND -> DestinationResult.skipped(
+                        DestinationType.GIT, maybeUploaded.contains(backupId) ? NOT_FOUND_UPLOADED : NOT_FOUND);
                 case REMOTE_NOT_CONFIGURED -> copy.syncStatus() == SyncStatus.SYNCED
                         ? DestinationResult.failed(DestinationType.GIT, KEPT_ON_REMOTE)
-                        : deleted(copy, note);
+                        : DestinationResult.skipped(DestinationType.GIT, NOT_FOUND);
                 case FAILED -> DestinationResult.failed(DestinationType.GIT, deletion.message());
             });
         }
@@ -166,8 +185,9 @@ final class GitRecoveryDestination implements RecoveryDestination {
 
     private DestinationResult deleteLocalOnly(WorldId worldId, BackupId backupId, DestinationResult copy) {
         try {
-            RecoverySupport.awaitStopped(git.deleteLocalSnapshot(worldId, backupId));
-            return deleted(copy, Optional.empty());
+            return RecoverySupport.awaitStopped(git.deleteLocalSnapshot(worldId, backupId))
+                    ? deleted(copy, Optional.empty())
+                    : DestinationResult.skipped(DestinationType.GIT, NOT_FOUND);
         } catch (Exception failure) {
             return DestinationResult.failed(DestinationType.GIT, SafeText.from(failure, "The Git delete failed", 1_024));
         }

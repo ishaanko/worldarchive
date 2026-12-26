@@ -29,7 +29,10 @@
   of world copies that a crash left behind. The next start does both again.
 - The ZIP folder can be changed to a folder that already holds all the listed ZIP backups, for
   example after the settings were reset or a drive got a new letter. If only some of them are
-  there, WorldArchive says how many and changes nothing.
+  there, WorldArchive says how many, names one that is missing, and changes nothing. An archive
+  that was copied only in part counts as missing.
+- The Git folder can be changed in the same way, to a folder that already holds the listed Git
+  backups. Before, it could not be changed at all while the list had Git backups.
 - Importing many Git backups of one world is faster: files that the backups share are looked up
   and checked once instead of once per backup.
 - When Minecraft closes, crashes or is stopped after a world exit backup has copied the world, the
@@ -51,15 +54,14 @@
   marked by mistake keeps its mark until you sync it again.
 - When the backup list was damaged and WorldArchive listed the backups again, it could call a Git
   backup synced although the remote did not have all of its large files. Git backups listed this
-  way in a world with a remote, except imported ones, now show "Remote sync pending" until you choose **Sync**,
-  which asks the remote about every large file and sends only what is missing. Do that before a
-  cleanup, which does not count on a copy that was not checked. Repairing the list also no longer
-  waits for the remote, and neither does closing the game meanwhile.
+  way in a world with a remote, except imported ones, now show "Remote sync pending" until you
+  choose **Sync**, which asks the remote about every large file and sends only what is missing. Do
+  that before a cleanup, which does not count on a copy that was not checked. Repairing the list
+  also no longer waits for the remote, and neither does closing the game meanwhile.
 - After a world's Git remote was removed from its settings, deleting a backup whose upload had
   failed did not say that a copy may still be on that remote. It now does.
 - The question before a delete left out copies on the Git remote that were not marked as synced, for
-  example after a failed upload, although the delete removes those too. It now names every backup
-  that may have a copy there.
+  example after a failed upload, although the delete removes those too. It now counts them.
 - When an upload fails, the message now says what happened and what to do, for example that Git
   could not sign in, that the remote's storage for large files is used up, or that the address has
   no repository. Before, it showed only what Git printed, cut off, and always said to sync again.
@@ -94,6 +96,12 @@
 - Deleting a ZIP backup reported success when WorldArchive's default ZIP folder did not exist,
   for example right after the settings were reset, although the archive was still in the folder
   used before. The delete now fails and the backup stays in the list.
+- Deleting a backup whose file or Git copy was not in the backup folder said that it was deleted.
+  It now says that nothing was found to delete and only takes the backup off the list. The backup
+  is listed again when you choose the folder that holds it; before, it stayed hidden. A delete that
+  found a Git copy only on the remote says that too.
+- Deleting a Git backup fails while WorldArchive's default Git folder does not exist, for example
+  right after the settings were reset. Before, the delete said that it was done.
 - Deleting a backup when only one of its two copies could be deleted said "No backups were
   deleted". It now says which copy was deleted, which is left, and what to do.
 - Deleting a backup after the world's Git remote address changed now says that a copy at the
