@@ -10,7 +10,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -23,6 +22,9 @@ final class GitSnapshotDeleter {
     // Persisted: GitSnapshotManifest.commitMessage writes these lines.
     private static final Pattern SNAPSHOT_MESSAGE =
             Pattern.compile("WorldArchive snapshot\n\nworld-id: [^\n]+\nbackup-id: ([0-9a-f-]{36})\n");
+    // The delete screen shows 160 characters.
+    private static final String BUILT_ON = "Somebody's commits on the remote's main branch are built on this backup. Save"
+            + " what you need from them, delete main on the remote, then delete the backup again.";
     private static final Map<String, String> PLACEHOLDER_IDENTITY = Map.of(
             "GIT_AUTHOR_NAME", "WorldArchive",
             "GIT_AUTHOR_EMAIL", "worldarchive@localhost",
@@ -58,15 +60,19 @@ final class GitSnapshotDeleter {
             requested.forEach(id -> results.put(id, unreachable));
             return results;
         }
-        Set<BackupId> onMain = shownByMain(branches);
+        Main main = shownByMain(branches, requested);
+        Set<BackupId> onMain = main.movable();
         List<BackupId> onRemote = new ArrayList<>();
         List<GitSnapshot> localOnly = new ArrayList<>();
         for (BackupId backupId : requested) {
             Optional<GitSnapshot> snapshot = Optional.ofNullable(local.get(backupId));
             List<GitRemote.Branch> copies = branches.of(backupId);
-            boolean exposed = !copies.isEmpty() || onMain.contains(backupId);
+            boolean exposed =
+                    !copies.isEmpty() || onMain.contains(backupId) || main.builtOn().contains(backupId);
             if (snapshot.isEmpty() && !exposed) {
                 results.put(backupId, GitDeletion.notFound());
+            } else if (main.builtOn().contains(backupId)) {
+                results.put(backupId, GitDeletion.failed(BUILT_ON));
             } else if (!sameBackup(snapshot, copies)) {
                 results.put(backupId, GitDeletion.failed("The remote copy of this backup differs from this"
                         + " computer's copy, so neither was deleted"));
@@ -141,37 +147,48 @@ final class GitSnapshotDeleter {
         return removed;
     }
 
+    /** The requested backups that main shows. Moving main hides the {@code movable} ones; others wrote on the rest. */
+    private record Main(Set<BackupId> movable, Set<BackupId> builtOn) {
+    }
+
     // A backup's branch gets a new commit when its converted form is synced; a protected main stays on the old one.
-    private Set<BackupId> shownByMain(GitRemote.Branches branches)
+    private Main shownByMain(GitRemote.Branches branches, Set<BackupId> requested)
             throws IOException, InterruptedException, GitStorageException {
         if (branches.main().isEmpty()) {
-            return Set.of();
+            return new Main(Set.of(), Set.of());
         }
         String main = branches.main().get();
         Set<BackupId> sameCommit = branches.snapshots().stream()
                 .filter(branch -> branch.commitId().equals(main))
                 .map(GitRemote.Branch::backupId)
                 .collect(Collectors.toSet());
-        return sameCommit.isEmpty() ? namedByMain() : sameCommit;
+        return sameCommit.isEmpty() ? namedByMain(requested) : new Main(sameCommit, Set.of());
     }
 
-    private Set<BackupId> namedByMain() throws IOException, InterruptedException, GitStorageException {
+    private Main namedByMain(Set<BackupId> requested) throws IOException, InterruptedException, GitStorageException {
         String privateRef = GitRemote.temporaryRef();
         try {
             repository.connectRemote();
             repository.network("fetch", "--no-tags", "--no-write-fetch-head", "--progress",
                     repository.settings().remoteName(), "+" + MAIN + ":" + privateRef);
-            String commit = repository.git("cat-file", "commit", privateRef);
-            Matcher message = SNAPSHOT_MESSAGE.matcher(commit.substring(commit.indexOf("\n\n") + 2));
-            return message.lookingAt() ? Set.of(BackupId.parse(message.group(1))) : Set.of();
-        } catch (IllegalArgumentException notABackupId) {
-            return Set.of();
+            if (remote.orElseThrow().wroteMain(repository.git("rev-parse", privateRef).strip())) {
+                return new Main(named(requested, repository.git("cat-file", "commit", privateRef)), Set.of());
+            }
+            return new Main(Set.of(), named(requested, repository.git(
+                    "rev-list", "--format=%B", "--fixed-strings", "--grep=WorldArchive snapshot", privateRef)));
         } catch (IOException | GitStorageException exception) {
             throw new GitStorageException("The Git remote's main branch could not be read, so it may still show the"
                     + " backup and nothing was deleted. Try again. " + SafeText.from(exception, "", 512), exception);
         } finally {
             repository.deleteRef(privateRef);
         }
+    }
+
+    private static Set<BackupId> named(Set<BackupId> requested, String messages) {
+        Set<String> names = SNAPSHOT_MESSAGE.matcher(messages).results()
+                .map(message -> message.group(1))
+                .collect(Collectors.toSet());
+        return requested.stream().filter(id -> names.contains(id.toString())).collect(Collectors.toSet());
     }
 
     private String newMain(GitRemote.Branches branches, List<BackupId> deleted, Map<BackupId, GitSnapshot> local)

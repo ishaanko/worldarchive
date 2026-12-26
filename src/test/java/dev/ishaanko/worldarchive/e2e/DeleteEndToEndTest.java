@@ -52,6 +52,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class DeleteEndToEndTest {
     private static final Map<String, String> AUTHOR = Map.of(
@@ -510,6 +512,46 @@ class DeleteEndToEndTest {
         assertEquals(BackupStatus.SUCCESS, deleted.status(), deleted.toString());
         assertEquals(List.of("refs/heads/main"), refs(remote));
         assertEquals(own, git(remote, "rev-parse", "refs/heads/main").strip());
+    }
+
+    /** Somebody added a commit to the newest backup on the remote's main, or changed that backup's own commit. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aBackupThatAForeignCommitOnMainIsBuiltOnIsNotDeletedUntilMainIsGone(boolean amended) throws Exception {
+        Path remote = bareRepository("shared-main.git");
+        TestWorld world = TestWorld.create(root.resolve("saves"), "Shared");
+        engine = start(Engine.onlyDestination(DestinationType.GIT,
+                Engine.world(world.id(), world.path(), Optional.of(remote.toString()), StoragePolicy.defaults())));
+        List<BackupId> made = backups(world, 2);
+        BackupId builtOn = made.getLast();
+        Map<String, String> someone = new HashMap<>(AUTHOR);
+        someone.putAll(Map.of("GIT_COMMITTER_NAME", "Someone", "GIT_COMMITTER_EMAIL", "someone@localhost"));
+        String object = git(remote, "cat-file", "commit", "main");
+        String foreign = amended
+                ? GitCli.git(remote, object.substring(object.indexOf("\n\n") + 2).getBytes(StandardCharsets.UTF_8),
+                        someone, "commit-tree", "main^{tree}").strip()
+                : GitCli.git(remote, "My notes\n".getBytes(StandardCharsets.UTF_8),
+                        someone, "commit-tree", "main^{tree}", "-p", "main").strip();
+        git(remote, "update-ref", "refs/heads/main", foreign);
+
+        List<BackupResult> results =
+                await(engine.recovery.deleteBackups(requests(made), ProgressListener.NO_OP));
+
+        assertEquals(BackupStatus.SUCCESS, results.getFirst().status(), results.toString());
+        assertEquals(BackupStatus.FAILED, results.getLast().status(), results.toString());
+        String reason = destination(results.getLast(), DestinationType.GIT).message().orElseThrow();
+        assertTrue(reason.contains("delete main on the remote"), reason);
+        assertTrue(reason.length() <= 160, "the delete screen cuts the rest off");
+        assertEquals(List.of(builtOn), backupIds(engine.records(world.id())));
+        assertEquals(1, await(engine.git.listSnapshots(Optional.of(world.id()))).size());
+        assertFalse(snapshotRefs(remote, builtOn).isEmpty());
+        assertEquals(foreign, git(remote, "rev-parse", "refs/heads/main").strip());
+
+        git(remote, "update-ref", "-d", "refs/heads/main");
+        BackupResult deleted = delete(builtOn);
+
+        assertEquals(BackupStatus.SUCCESS, deleted.status(), deleted.toString());
+        assertEquals(List.of(), snapshotRefs(remote, builtOn));
     }
 
     private static Path protectMain(Path remote) throws IOException {
