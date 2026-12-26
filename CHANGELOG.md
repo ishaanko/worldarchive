@@ -32,6 +32,11 @@
   there, WorldArchive says how many and changes nothing.
 - Importing many Git backups of one world is faster: files that the backups share are looked up
   and checked once instead of once per backup.
+- When Minecraft closes, crashes or is stopped after a world exit backup has copied the world, the
+  next start makes that backup from the copy and says so. It keeps the time of the exit, and you can
+  cancel it. If the copy was not complete, no backup is made and WorldArchive says so. If one
+  destination already had the backup, WorldArchive leaves it as it is and says when another
+  destination is missing.
 
 ### Fixed
 
@@ -64,6 +69,12 @@
   Backups now go to their own branches, and `main` moves only when WorldArchive wrote it.
 - Cleanup deleted the local Git copy of a protected backup even when its ZIP archive was
   damaged. The backup now keeps both copies, and the result says why.
+- Cleanup could delete the last good copy of a backup because it trusted another copy that it had
+  not checked. It now checks the copy that stays first, also the one on the Git remote. If that
+  copy is missing, damaged, or cannot be reached, nothing of that backup is deleted, the other
+  backups are still cleaned, and the result says why.
+- With uploads set to Once a day, syncing a backup that the remote already had used up that day's
+  upload, so the next backup stayed on this computer only.
 - Freeing space after a delete or cleanup could remove files that other Git backups still use
   when Git could not read part of the repository. A finished delete is also no longer reported
   as failed when its space cannot be freed.

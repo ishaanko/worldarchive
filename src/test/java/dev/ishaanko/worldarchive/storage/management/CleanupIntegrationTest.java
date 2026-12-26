@@ -222,6 +222,39 @@ final class CleanupIntegrationTest {
         assertEquals(3, zipStore.listArchives().size());
     }
 
+    @Test
+    void aZipGoesOnlyWhenTheGitCopyThatFailedToBeRecordedIsGood() throws Exception {
+        BackupId damaged = withFailedGit(backup(4, true));
+        BackupId good = withFailedGit(backup(3, true));
+        backup(1, true);
+        ManagedStorageService service = service(KEEP_ONLY_SAFETY_FLOOR);
+        CleanupPlan plan = await(service.prepareCleanup(worldId));
+        assertTrue(plan.items().stream().noneMatch(CleanupItem::removesRestorePoint), plan.items().toString());
+        BackupRecord damagedRecord = catalog.find(damaged).orElseThrow();
+        String region = sha256(("region " + damaged).getBytes(StandardCharsets.UTF_8));
+        Path object = git.repositoryFor(worldId).resolve("lfs").resolve("objects")
+                .resolve(region.substring(0, 2)).resolve(region.substring(2, 4)).resolve(region);
+        Files.write(object, new byte[(int) Files.size(object)]);
+
+        CleanupResult result = await(service.applyCleanup(
+                new CleanupRequest(plan.confirmationToken(), Set.of(damaged, good))));
+
+        assertEquals(Set.of(damaged), result.failures().keySet(), result.failures().toString());
+        assertEquals(damagedRecord, catalog.find(damaged).orElseThrow());
+        assertEquals(2, zipStore.listArchives().size());
+        DestinationResult kept = catalog.find(good).orElseThrow().result().destinations().getFirst();
+        assertTrue(kept.destination() == DestinationType.GIT && kept.isDurable(), kept.toString());
+        assertFalse(deletions.marked().contains(good));
+        assertTrue(await(git.verifyCurrentSnapshot(worldId, good)).valid());
+    }
+
+    private BackupId withFailedGit(BackupId backupId) throws Exception {
+        catalog.update(backupId, record -> record.withDestinations(List.of(
+                DestinationResult.failed(DestinationType.GIT, "Git failed after the snapshot was published"),
+                record.result().destination(DestinationType.ZIP).orElseThrow())));
+        return backupId;
+    }
+
     private BackupId localBackup(int daysAgo) throws Exception {
         BackupId backupId = backup(daysAgo, true);
         catalog.update(backupId, record -> record.withDestinations(record.result().destinations().stream()

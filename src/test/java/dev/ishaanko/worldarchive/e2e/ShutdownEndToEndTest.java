@@ -73,7 +73,11 @@ class ShutdownEndToEndTest {
         assertTrue(engine.graph.shutdown(false, Duration.ofSeconds(10)));
 
         assertTrue(backup.isCompletedExceptionally());
-        assertEquals(List.of(), leftovers(engine.storage));
+        // The world copy is gone. The empty record is what lets the next start say that no backup was made.
+        List<Path> left = leftovers(engine.storage);
+        assertEquals(1, left.size(), left.toString());
+        assertTrue(left.getFirst().toString().endsWith(".exit-0"), left.toString());
+        assertEquals(0, Files.size(left.getFirst()));
         assertTrue(engine.records(world.id()).isEmpty());
     }
 

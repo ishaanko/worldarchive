@@ -47,7 +47,7 @@ From there you can back up, restore, verify, sync, import, and delete. Open
 | Trigger | Default | What it does |
 | --- | --- | --- |
 | Manual | On | Backs up when you click. |
-| World exit | On | Backs up after the world saves and closes. |
+| World exit | On | Backs up after the world saves and closes. If Minecraft closes too early, its next start finishes the backup when the world was already copied. |
 | Scheduled | Off | Backs up every 30 minutes while you play, and skips a world that has not run since its last backup. |
 
 Git and ZIP have their own trigger settings, and you can pause single worlds.
@@ -107,8 +107,11 @@ holds 10 GiB of them.
 - **Delete** removes every copy of a backup: the ZIP, the local Git copy, and
   the copy on the remote. If the remote refuses, the Git copies stay and the
   delete reports a failure.
-- **Cleanup** frees space on this computer only. It never touches the remote
-  and never deletes a labeled backup.
+- **Cleanup** frees space on this computer only. It never deletes anything from
+  the remote and never deletes a labeled backup. When a backup stays only on the
+  remote, cleanup first checks that copy: it sends large files that are missing
+  there and downloads those that are not on this computer. If the check fails,
+  nothing of that backup is deleted.
 - **Restore** copies a backup into a new world. It warns when the backup comes
   from a different Minecraft version, but never blocks. A ZIP restore is byte
   for byte. A Git restore has every chunk, but the unused space inside region

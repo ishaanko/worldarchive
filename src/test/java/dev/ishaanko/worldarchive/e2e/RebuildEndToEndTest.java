@@ -168,7 +168,7 @@ class RebuildEndToEndTest {
                         Path other = untouched(worlds.keySet());
                         WorldId changed = worlds.get(other).id();
                         assertTrue(await(engine.git.deleteLocalSnapshot(changed, removed.get(other))));
-                        await(engine.git.compactCurrentStorage(changed));
+                        engine.git.compactNow(changed);
                     } catch (Exception failure) {
                         throw new IOException(failure);
                     }

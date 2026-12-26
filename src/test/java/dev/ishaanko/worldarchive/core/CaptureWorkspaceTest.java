@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import dev.ishaanko.worldarchive.model.BackupId;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
@@ -69,12 +70,12 @@ final class CaptureWorkspaceTest {
         CaptureWorkspace workspace = new CaptureWorkspace(captures);
         Thread.currentThread().interrupt();
         try {
-            assertThrows(FileLockInterruptionException.class, () -> workspace.open(world));
+            assertThrows(FileLockInterruptionException.class, () -> workspace.open(world, BackupId.create()));
         } finally {
             Thread.interrupted();
         }
 
-        try (CaptureWorkspace.Lease lease = workspace.open(world)) {
+        try (CaptureWorkspace.Lease lease = workspace.open(world, BackupId.create())) {
             Path owner = lease.path().getParent();
             assertTrue(Files.isDirectory(lease.path()));
             try (Stream<Path> entries = Files.list(captures)) {
