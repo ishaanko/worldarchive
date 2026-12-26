@@ -18,11 +18,16 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 final class ZipRecoveryDestination implements RecoveryDestination {
     private static final String MISSING_ARCHIVE = "The ZIP archive is missing or is not a regular file.";
 
     private static final String OTHER_BACKUP = "The ZIP archive holds a different backup than the backup list says";
+
+    // The delete screen shows 160 characters.
+    private static final String NOT_FOUND = "No file was in the ZIP folder, so nothing was deleted. If it is in another"
+            + " folder, choose that one in the settings to list it again.";
 
     private final ZipBackupStoreResolver stores;
 
@@ -63,35 +68,30 @@ final class ZipRecoveryDestination implements RecoveryDestination {
     }
 
     @Override
-    public Map<BackupId, DestinationResult> delete(WorldId worldId, List<BackupRecord> records) {
+    public Deletions delete(WorldId worldId, List<BackupRecord> records) {
         Map<BackupId, DestinationResult> results = new LinkedHashMap<>();
         for (BackupRecord record : records) {
             DestinationResult copy = RecoverySupport.copy(record, DestinationType.ZIP).orElseThrow();
             try {
-                if (copy.ownership() != ArtifactOwnership.EXTERNAL) {
-                    deleteArchive(record, copy);
-                }
-                results.put(record.manifest().backupId(),
-                        copy.withState(DestinationStatus.SUCCESS, Optional.empty(), copy.syncStatus()));
+                boolean found = copy.ownership() == ArtifactOwnership.EXTERNAL || deleteArchive(record, copy);
+                results.put(record.manifest().backupId(), found
+                        ? copy.withState(DestinationStatus.SUCCESS, Optional.empty(), copy.syncStatus())
+                        : DestinationResult.skipped(DestinationType.ZIP, NOT_FOUND));
             } catch (IOException | RuntimeException failure) {
                 results.put(record.manifest().backupId(), DestinationResult.failed(
                         DestinationType.ZIP, SafeText.from(failure, "The ZIP archive could not be deleted", 1_024)));
             }
         }
-        return results;
+        return new Deletions(results, Set.of());
     }
 
-    private void deleteArchive(BackupRecord record, DestinationResult copy) throws IOException {
+    private boolean deleteArchive(BackupRecord record, DestinationResult copy) throws IOException {
         ZipBackupStore store = store(record);
         Path listed = archivePath(record, copy);
-        if (!store.delete(listed)) {
-            Path current = store.root()
-                    .resolve(record.manifest().worldId().toString())
-                    .resolve(ZipBackupStore.archiveFilename(record.manifest()));
-            if (!current.equals(listed)) {
-                store.delete(current);
-            }
-        }
+        Path current = store.root()
+                .resolve(record.manifest().worldId().toString())
+                .resolve(ZipBackupStore.archiveFilename(record.manifest()));
+        return store.delete(listed) || store.delete(current);
     }
 
     private Path archivePath(BackupRecord record, DestinationResult copy) {

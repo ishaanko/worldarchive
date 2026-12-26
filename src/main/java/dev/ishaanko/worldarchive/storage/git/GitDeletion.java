@@ -5,6 +5,8 @@ import dev.ishaanko.worldarchive.model.SafeText;
 public record GitDeletion(Outcome outcome, String message) {
     public enum Outcome {
         DELETED,
+        /** The remote had the only copy; the Git folder had none. */
+        DELETED_FROM_REMOTE,
         NOT_FOUND,
         /** No copy here and no remote to check: a synced backup may still have a remote copy. */
         REMOTE_NOT_CONFIGURED,
@@ -17,6 +19,10 @@ public record GitDeletion(Outcome outcome, String message) {
 
     static GitDeletion deleted() {
         return new GitDeletion(Outcome.DELETED, "Deleted");
+    }
+
+    static GitDeletion deletedFromRemote() {
+        return new GitDeletion(Outcome.DELETED_FROM_REMOTE, "Deleted from the remote; this computer had no copy");
     }
 
     static GitDeletion notFound() {
