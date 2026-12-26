@@ -122,12 +122,35 @@ public final class WorldGitSnapshotStore implements BackupBackend {
         return submit(() -> world(worldId).deleteLocal(backupId));
     }
 
+    /** Reads this computer's copy in full; fails with the reason when it cannot give the backup back. */
+    public CompletionStage<GitProvenCopy> proveLocalCopy(BackupManifest backup) {
+        return submit(() -> world(backup.worldId()).proveLocal(backup));
+    }
+
+    /** Whether the remote alone could give these backups back. What this downloads stays until a compaction. */
+    public CompletionStage<GitRemoteProofResult> proveRemoteCopies(WorldId worldId, List<BackupManifest> backups) {
+        List<BackupManifest> requested = List.copyOf(backups);
+        return submit(() -> world(worldId).proveRemote(requested));
+    }
+
+    /** The proven copies that are not whole any more, without reading them again. */
+    public CompletionStage<Set<BackupId>> changedLocalCopies(WorldId worldId, Map<BackupId, GitProvenCopy> copies) {
+        return submit(() -> world(worldId).changedLocally(copies));
+    }
+
+    /** Why the remote cannot be relied on for some of these copies. Sends it what it lost since the proof. */
+    public CompletionStage<Map<BackupId, String>> confirmRemoteCopies(WorldId worldId,
+            Map<BackupId, GitProvenCopy> copies) {
+        return submit(() -> world(worldId).confirmRemote(copies));
+    }
+
     public CompletionStage<Map<BackupId, String>> remoteSnapshotCommits(WorldId worldId) {
         return submit(() -> world(worldId).remoteCommits());
     }
 
-    public CompletionStage<Void> compactCurrentStorage(WorldId worldId) {
-        return submit(() -> {
+    /** On this thread and also after an interrupt, because a game that closes takes no new work. */
+    public void compactNow(WorldId worldId) throws IOException, GitStorageException {
+        GitRepository.uninterruptibly(() -> {
             world(worldId).compact();
             return null;
         });

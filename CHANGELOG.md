@@ -56,6 +56,12 @@
   Backups now go to their own branches, and `main` moves only when WorldArchive wrote it.
 - Cleanup deleted the local Git copy of a protected backup even when its ZIP archive was
   damaged. The backup now keeps both copies, and the result says why.
+- Cleanup could delete the last good copy of a backup because it trusted another copy that it had
+  not checked. It now checks the copy that stays first, also the one on the Git remote. If that
+  copy is missing, damaged, or cannot be reached, nothing of that backup is deleted, the other
+  backups are still cleaned, and the result says why.
+- With uploads set to Once a day, syncing a backup that the remote already had used up that day's
+  upload, so the next backup stayed on this computer only.
 - Freeing space after a delete or cleanup could remove files that other Git backups still use
   when Git could not read part of the repository. A finished delete is also no longer reported
   as failed when its space cannot be freed.
