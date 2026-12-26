@@ -34,6 +34,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -373,7 +374,8 @@ final class GitWorldRepository {
         return remote.isEmpty() ? Map.of() : locked(() -> remote.get().branches().commits());
     }
 
-    DestinationResult sync(BackupId backupId) throws IOException, InterruptedException, GitStorageException {
+    DestinationResult sync(BackupId backupId, Optional<Consumer<String>> signIn)
+            throws IOException, InterruptedException, GitStorageException {
         return locked(() -> {
             List<GitSnapshot> local = snapshots();
             GitSnapshot snapshot = find(local, backupId).orElseThrow(GitWorldRepository::noLocalCopy);
@@ -383,7 +385,7 @@ final class GitWorldRepository {
             }
             // A repository that an older version wrote gets the current settings before it uploads.
             repository.prepare();
-            return remote.get().sync(snapshot, local, LocalDate.now(repository.settings().clock()));
+            return remote.get().sync(snapshot, local, LocalDate.now(repository.settings().clock()), signIn);
         });
     }
 

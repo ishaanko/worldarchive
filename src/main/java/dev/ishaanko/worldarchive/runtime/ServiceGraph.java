@@ -65,6 +65,7 @@ public final class ServiceGraph {
     private final ExecutorService startWork = Executors.newThreadPerTaskExecutor(
             Thread.ofVirtual().name("worldarchive-start-", 0).factory());
     private final CompletableFuture<Void> startWorkStopped = new CompletableFuture<>();
+    private final SystemGitCommandRunner gitCommands = new SystemGitCommandRunner();
     private final Clock clock;
     private final ConfigurationGate gate;
 
@@ -156,8 +157,9 @@ public final class ServiceGraph {
         });
     }
 
-    /** For a quit: stops the scan and the cleanup of this start; the next start does both again. */
-    public void stopStartWork() {
+    /** For a quit: ends a wait for the player's sign-in, and the scan and cleanup that the next start does again. */
+    public void stopForQuit() {
+        gitCommands.endSignIns();
         AsyncTasks.run(executor, () -> {
             try {
                 // The lock keeps the interrupt out of a repair, which moves the list aside and then writes it again.
@@ -305,7 +307,7 @@ public final class ServiceGraph {
                 config.worlds().stream()
                         .filter(world -> world.remoteUrl().isPresent())
                         .collect(Collectors.toUnmodifiableMap(WorldConfig::worldId, world -> world.remoteUrl().get())),
-                new SystemGitCommandRunner(),
+                gitCommands,
                 workers);
         ZipBackupStoreResolver zipStores = new RuntimeZipBackupStores(paths, this::origin);
         RuntimeDestinationSelector selector =

@@ -27,6 +27,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -100,7 +101,8 @@ final class RecoveryHealthOperations {
             report(listener, operationId, current, BackupOperation.SYNC, OperationPhase.PREPARING, 0, 1,
                     "Preparing Git synchronization");
             task.checkpoint();
-            DestinationResult synced = upload(current, local.get(), silence);
+            DestinationResult synced = upload(current, local.get(), silence, text -> report(listener,
+                    operationId, current, BackupOperation.SYNC, OperationPhase.PUBLISHING, 0, 1, text));
             boolean notSent = synced.status() == DestinationStatus.SKIPPED;
             BackupRecord updated = notSent ? current : task.mandatoryCommit(() -> update(backupId, existing ->
                     existing.destination() == DestinationType.GIT && existing.isDurable() ? synced : existing));
@@ -269,11 +271,11 @@ final class RecoveryHealthOperations {
                 : copy;
     }
 
-    private DestinationResult upload(BackupRecord record, DestinationResult local, RemoteSilence silence)
-            throws InterruptedException {
+    private DestinationResult upload(BackupRecord record, DestinationResult local, RemoteSilence silence,
+            Consumer<String> progress) throws InterruptedException {
         DestinationResult uploaded;
         try {
-            uploaded = git.sync(record, local, silence);
+            uploaded = git.sync(record, local, silence, progress);
         } catch (InterruptedException interrupted) {
             throw interrupted;
         } catch (Exception failure) {

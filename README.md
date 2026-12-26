@@ -70,25 +70,30 @@ the backup in the list to read why, or choose **Sync** for the next step too.
 
 ### Sign in to the remote
 
-Git cannot ask for a password while the game runs, so sign in once before the
-first upload to an `https://` address. Run this line in a terminal (on Windows,
-in Command Prompt or PowerShell), with your server in place of `github.com`:
+An upload to an `https://` address needs a sign-in. Select a backup and choose
+**Sync**: Git for Windows, or any Git with [Git Credential
+Manager](https://github.com/git-ecosystem/git-credential-manager), then opens
+its sign-in window and keeps the answer. The window can be behind the game. You
+have about five minutes, and one Sync opens it only once. Uploads that start on
+their own, for example after a backup, never open it.
+
+If no window opens, run this line in a terminal (on Windows, in Command Prompt or
+PowerShell), with your server in place of `github.com`:
 
 ```
 echo url=https://github.com/ | git credential fill | git credential approve
 ```
 
-Git for Windows opens a sign-in window. Elsewhere, Git may ask in the terminal;
-GitHub then wants a personal access token as the password. The token needs write
-access to the repository: `repo` for a classic token, or **Contents: Read and
-write** for a fine-grained one.
+Where Git has no window, it asks in the terminal; GitHub then wants a personal
+access token as the password. The token needs write access to the repository:
+`repo` for a classic token, or **Contents: Read and write** for a fine-grained
+one.
 
 If Git still cannot sign in, or the server refuses the sign-in:
 
 - **Linux:** Git forgets the answer without a credential helper. Set one up
-  first, such as [Git Credential
-  Manager](https://github.com/git-ecosystem/git-credential-manager), and run the
-  line again.
+  first, such as Git Credential Manager, and choose **Sync** or run the line
+  again.
 - **Two accounts on one server:** name the one to use, with
   `git config --global credential.https://github.com.username YOUR-NAME`.
 - **GitHub CLI:** if `gh` keeps the sign-in for Git, run `gh auth login`.

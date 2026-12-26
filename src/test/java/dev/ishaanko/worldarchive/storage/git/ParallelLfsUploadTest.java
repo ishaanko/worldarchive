@@ -184,7 +184,7 @@ class ParallelLfsUploadTest {
         Files.delete(lost);
 
         DestinationResult synced = store(runner(ParallelLfsUploadTest::withoutStdin))
-                .syncSnapshot(worldId, capture.manifest().backupId()).toCompletableFuture().get(60, TimeUnit.SECONDS);
+                .syncSnapshot(worldId, capture.manifest().backupId(), Optional.empty()).toCompletableFuture().get(60, TimeUnit.SECONDS);
 
         assertEquals(SyncStatus.SYNCED, synced.syncStatus(), synced.message().orElse(""));
         assertTrue(Files.exists(lost), "the backup is marked as synced, so the remote has its file again");
@@ -272,7 +272,7 @@ class ParallelLfsUploadTest {
                 .syncSnapshots(worldId, List.of(parentBackup, capture.manifest().backupId()))
                 .toCompletableFuture().get(60, TimeUnit.SECONDS);
         DestinationResult synced = store(new SystemGitCommandRunner())
-                .syncSnapshot(worldId, capture.manifest().backupId()).toCompletableFuture().get(60, TimeUnit.SECONDS);
+                .syncSnapshot(worldId, capture.manifest().backupId(), Optional.empty()).toCompletableFuture().get(60, TimeUnit.SECONDS);
 
         assertEquals(Set.of(), together.synced(), "a push by object ID would leave out the objects of the parent");
         assertEquals(SyncStatus.SYNCED, synced.syncStatus());
@@ -285,14 +285,14 @@ class ParallelLfsUploadTest {
 
     private void assertSyncCompletes() throws Exception {
         DestinationResult synced = store(new SystemGitCommandRunner())
-                .syncSnapshot(worldId, capture.manifest().backupId()).toCompletableFuture().get(60, TimeUnit.SECONDS);
+                .syncSnapshot(worldId, capture.manifest().backupId(), Optional.empty()).toCompletableFuture().get(60, TimeUnit.SECONDS);
         assertEquals(SyncStatus.SYNCED, synced.syncStatus());
         assertEquals(FILES, storedObjects());
     }
 
     private void assertSyncReaches(LfsTestServer server) throws Exception {
         DestinationResult synced = store(new SystemGitCommandRunner())
-                .syncSnapshot(worldId, capture.manifest().backupId()).toCompletableFuture().get(60, TimeUnit.SECONDS);
+                .syncSnapshot(worldId, capture.manifest().backupId(), Optional.empty()).toCompletableFuture().get(60, TimeUnit.SECONDS);
         assertEquals(SyncStatus.SYNCED, synced.syncStatus(), synced.message().orElse(""));
         assertEquals(FILES, server.stored.size());
     }

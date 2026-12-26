@@ -97,7 +97,7 @@ class UploadMessagesEndToEndTest {
         String message = syncMessage();
 
         assertTrue(message.startsWith(host + " refused the user name, password or token that Git used. "), message);
-        assertTrue(message.contains(signIn() + " again, then choose Sync." + SAFE), message);
+        assertTrue(message.contains(signIn() + ", then choose Sync." + SAFE), message);
         assertTrue(message.contains("fatal: Authentication failed for "), message);
         assertTrue(!message.contains("hunter2"), message);
     }
@@ -179,9 +179,8 @@ class UploadMessagesEndToEndTest {
     }
 
     private String signIn() {
-        return "Run \"echo url=" + server.url()
-                + "/ | git credential fill | git credential approve\" in a terminal"
-                + " (copy it from WorldArchive's README) and sign in";
+        return "Choose Sync and use Git's sign-in window. If none opens, run \"echo url=" + server.url()
+                + "/ | git credential fill | git credential approve\" in a terminal (copy it from the README)";
     }
 
     private void askServerForTheRepository() throws Exception {

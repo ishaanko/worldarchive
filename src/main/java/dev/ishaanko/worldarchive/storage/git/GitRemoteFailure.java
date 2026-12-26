@@ -8,12 +8,12 @@ import java.util.regex.Pattern;
 final class GitRemoteFailure extends GitStorageException {
     // Only the host is taken from an address: the rest can hold a password, and a player types the line in a terminal.
     private static final Pattern SERVER = Pattern.compile("(https?://)(?:[^/@'\"\\s]*@)?([\\w.-]+(?::\\d+)?)");
-    // Git for Windows opens its sign-in window for this and keeps the answer. "git ls-remote" would not ask when the
-    // repository is public. A Command Prompt adds the space before "|" to the address; after the slash it is harmless.
+    // The line asks and keeps the answer. "git ls-remote" would not ask when the repository is public. A Command
+    // Prompt adds the space before "|" to the address; after the slash it is harmless.
     private static final String SIGN_IN = (System.getProperty("os.name").equals("Linux")
             ? "On Linux, Git first needs a credential helper. " : "")
-            + "Run \"echo url={server}/ | git credential fill | git credential approve\" in a terminal"
-            + " (copy it from WorldArchive's README) and sign in";
+            + "Choose Sync and use Git's sign-in window. If none opens, run \"echo url={server}/ | git credential fill"
+            + " | git credential approve\" in a terminal (copy it from the README)";
     // What Git, Git LFS or the server prints in English. In another language, nothing matches and the text stays.
     private static final List<Known> KNOWN = List.of(
             new Known("^(batch response|LFS): (.*exceeded its LFS budget|.*quota exceeded"
@@ -22,9 +22,10 @@ final class GitRemoteFailure extends GitStorageException {
                             + " limit there"),
             new Known("could not read (Username|Password) for .*terminal prompts disabled$"
                     + "|Git credentials for .* not found",
-                    "Git could not sign in to {host} on its own. " + SIGN_IN),
+                    "Git could not sign in to {host} on its own. " + SIGN_IN, Next.SIGN_IN),
             new Known("^fatal: Authentication failed for ",
-                    "{host} refused the user name, password or token that Git used. " + SIGN_IN + " again"),
+                    "{host} refused the user name, password or token that Git used. " + SIGN_IN,
+                    Next.SIGN_IN),
             new Known("^fatal: repository '.*' not found$",
                     "{host} has no repository at this address, or the account that Git uses may not open it."
                             + " Check the Git remote's address and the account"),
@@ -32,9 +33,9 @@ final class GitRemoteFailure extends GitStorageException {
                     + "|^batch response: Authorization error: ",
                     "{host} did not allow this. Check that the account or token that Git uses may read the repository,"
                             + " and write to it for uploads"),
-            new Known(Pattern.compile("^remote: error: File .* exceeds GitHub's file size limit of "),
+            new Known("^remote: error: File .* exceeds GitHub's file size limit of ",
                     "A file in this backup is over GitHub's limit for files outside Git LFS. Add its type to"
-                            + " \"LFS patterns\" in the settings and make a new backup", false),
+                            + " \"LFS patterns\" in the settings and make a new backup", Next.NEW_BACKUP),
             new Known("from HTTP 413$|requested URL returned error: 413$|Size must be less than or equal to \\d+$",
                     "The remote refused a file because it is too large for that server. Raise the upload limit there"
                             + " or use another server"),
@@ -52,14 +53,20 @@ final class GitRemoteFailure extends GitStorageException {
         this.reported = reported;
     }
 
-    private record Known(Pattern printed, String advice, boolean syncAfterwards) {
+    private enum Next { SYNC, SIGN_IN, NEW_BACKUP }
+
+    private record Known(Pattern printed, String advice, Next next) {
         Known(String printed, String advice) {
-            this(Pattern.compile(printed), advice, true);
+            this(printed, advice, Next.SYNC);
+        }
+
+        Known(String printed, String advice, Next next) {
+            this(Pattern.compile(printed), advice, next);
         }
 
         Known at(String scheme, String host) {
             String filled = advice.replace("{host}", host).replace("{server}", scheme + host);
-            return new Known(printed, filled, syncAfterwards);
+            return new Known(printed, filled, next);
         }
     }
 
@@ -84,8 +91,12 @@ final class GitRemoteFailure extends GitStorageException {
         return new GitStorageException(reported);
     }
 
+    boolean needsSignIn() {
+        return known.next() == Next.SIGN_IN;
+    }
+
     /** The message of a backup that did not go up. */
     String afterUpload(String copyIsSafe) {
-        return known.advice() + (known.syncAfterwards() ? ", then choose Sync. " : ". ") + copyIsSafe + " " + reported;
+        return known.advice() + (known.next() == Next.NEW_BACKUP ? ". " : ", then choose Sync. ") + copyIsSafe + " " + reported;
     }
 }
