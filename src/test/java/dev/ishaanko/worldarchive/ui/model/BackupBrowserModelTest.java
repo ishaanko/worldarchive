@@ -9,7 +9,9 @@ import dev.ishaanko.worldarchive.model.BackupResult;
 import dev.ishaanko.worldarchive.model.BackupTrigger;
 import dev.ishaanko.worldarchive.model.DestinationResult;
 import dev.ishaanko.worldarchive.model.DestinationType;
+import dev.ishaanko.worldarchive.model.ImportSourceId;
 import dev.ishaanko.worldarchive.model.SyncStatus;
+import dev.ishaanko.worldarchive.model.VerificationStatus;
 import dev.ishaanko.worldarchive.model.WorldId;
 import java.time.Instant;
 import java.util.List;
@@ -78,7 +80,7 @@ class BackupBrowserModelTest {
     void theDeletePromptNamesTheFirstBackupsAndCountsRemoteCopiesAndLabels() {
         List<BackupRow> rows = IntStream.range(0, 7)
                 .mapToObj(index -> row(index + 1, index % 2 == 0 ? "Label" : null, 10, 1,
-                        GIT.withSync(index < 2 ? SyncStatus.SYNCED : SyncStatus.PENDING)))
+                        GIT.withSync(index == 0 ? SyncStatus.SYNCED : SyncStatus.PENDING)))
                 .toList();
 
         DeletePrompt prompt = new DeletePrompt(rows);
@@ -86,8 +88,24 @@ class BackupBrowserModelTest {
         assertEquals(rows.subList(0, DeletePrompt.MAXIMUM_SHOWN), prompt.shown());
         assertEquals(2, prompt.more());
         assertEquals(7, prompt.count());
-        assertEquals(2, prompt.onRemote(), "only copies the remote holds are named as deleted there");
         assertEquals(4, prompt.labeled());
+        assertEquals(3, new DeletePrompt(rows.subList(0, 3)).onRemote(), "rebuilt, and one of them synced again");
+    }
+
+    /** A delete removes a copy from the remote whatever the mark says; only a linked import never reaches it. */
+    @Test
+    void theDeletePromptCountsEveryCopyThatADeleteMayRemoveFromTheRemote() {
+        DestinationResult linked = DestinationResult.externalSuccess(DestinationType.GIT, "linked",
+                ImportSourceId.parse("cccccccc-cccc-cccc-cccc-cccccccccccc"), VerificationStatus.NOT_VERIFIED, SyncStatus.SYNCED);
+
+        for (SyncStatus sync : SyncStatus.values()) {
+            assertEquals(sync == SyncStatus.NOT_CONFIGURED ? 0 : 1, countedOnRemote(GIT.withSync(sync)), sync.name());
+        }
+        assertEquals(0, countedOnRemote(linked));
+    }
+
+    private static int countedOnRemote(DestinationResult copy) {
+        return new DeletePrompt(List.of(row(1, null, 10, 1, copy))).onRemote();
     }
 
     private static void assertDisabled(

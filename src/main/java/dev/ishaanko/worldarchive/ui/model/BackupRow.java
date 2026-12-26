@@ -62,8 +62,4 @@ public record BackupRow(
                 .map(message -> SafeText.clean(message.split("\\. ", 2)[0], MAXIMUM_PROBLEM_LENGTH))
                 .findFirst();
     }
-
-    public boolean onRemote() {
-        return stored(DestinationType.GIT) && gitSync() == SyncStatus.SYNCED;
-    }
 }
