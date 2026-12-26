@@ -52,6 +52,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class DeleteEndToEndTest {
     private static final Map<String, String> AUTHOR = Map.of(
@@ -430,8 +432,9 @@ class DeleteEndToEndTest {
     }
 
     /** A rebuilt list does not know which backups the remote has. */
-    @Test
-    void deletingARebuiltBackupAfterItsRemoteLeftTheSettingsNamesThePossibleCopyThere() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void deletingARebuiltBackupAfterItsRemoteChangedNamesThePossibleCopyThere(boolean replaced) throws Exception {
         Path remote = bareRepository("rebuilt.git");
         TestWorld world = TestWorld.create(root.resolve("saves"), "Rebuilt");
         WorldArchiveConfig config = Engine.onlyDestination(DestinationType.GIT,
@@ -443,13 +446,15 @@ class DeleteEndToEndTest {
         engine = start(config);
         await(engine.imports.rebuildLocal());
         engine.close();
+        Optional<String> now = replaced ? Optional.of(bareRepository("next.git").toString()) : Optional.empty();
         engine = start(Engine.onlyDestination(DestinationType.GIT,
-                Engine.world(world.id(), world.path(), Optional.empty(), StoragePolicy.defaults())));
+                Engine.world(world.id(), world.path(), now, StoragePolicy.defaults())));
 
         DestinationResult deleted = destination(engine.delete(backupId, ProgressListener.NO_OP), DestinationType.GIT);
 
         assertEquals(DestinationStatus.SUCCESS, deleted.status());
-        assertTrue(deleted.message().orElseThrow().contains("was not deleted there"), deleted.toString());
+        assertTrue(deleted.message().orElseThrow().contains(
+                replaced ? "uploaded to another address before" : "uploaded before"), deleted.toString());
     }
 
     @Test

@@ -28,8 +28,8 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 final class GitRecoveryDestination implements RecoveryDestination {
-    private static final String DELETED_HERE_ONLY = "Deleted from this computer. This world has no Git remote in"
-            + " its settings now, so a copy uploaded to its remote before was not deleted there.";
+    private static final String NO_REMOTE = "This computer no longer has this backup. This world has no Git remote in"
+            + " its settings now: if the backup was uploaded before, that copy was not deleted there.";
 
     // Must also be true when the remote could not be listed first. The delete summary shows 160 characters.
     private static final String FORMER_REMOTE = "This computer and the world's Git remote no longer have this backup."
@@ -139,14 +139,11 @@ final class GitRecoveryDestination implements RecoveryDestination {
             DestinationResult copy = copies.get(backupId);
             GitDeletion deletion = deletions.getOrDefault(backupId, new GitDeletion(
                     GitDeletion.Outcome.FAILED, "Git did not report on this backup; delete it again"));
-            boolean synced = copy.syncStatus() == SyncStatus.SYNCED;
-            Optional<String> note = remote
-                    ? Optional.of(FORMER_REMOTE)
-                            .filter(_ -> maybeUploaded.contains(backupId) && !onRemote.contains(backupId))
-                    : Optional.of(DELETED_HERE_ONLY).filter(_ -> copy.syncStatus() != SyncStatus.NOT_CONFIGURED);
+            Optional<String> note = Optional.of(remote ? FORMER_REMOTE : NO_REMOTE)
+                    .filter(_ -> maybeUploaded.contains(backupId) && !onRemote.contains(backupId));
             results.put(backupId, switch (deletion.outcome()) {
                 case DELETED, NOT_FOUND -> deleted(copy, note);
-                case REMOTE_NOT_CONFIGURED -> synced
+                case REMOTE_NOT_CONFIGURED -> copy.syncStatus() == SyncStatus.SYNCED
                         ? DestinationResult.failed(DestinationType.GIT, KEPT_ON_REMOTE)
                         : deleted(copy, note);
                 case FAILED -> DestinationResult.failed(DestinationType.GIT, deletion.message());

@@ -102,7 +102,7 @@ class RebuildEndToEndTest {
         engine = start(config);
         await(engine.imports.rebuildLocal());
 
-        assertEquals(SyncStatus.NOT_SYNCED, gitCopy(synced).syncStatus(), "the next Sync proves it");
+        assertEquals(SyncStatus.PENDING, gitCopy(synced).syncStatus(), "the next Sync proves it");
         assertEquals(SyncStatus.SYNCED, gitCopy(remoteOnly).syncStatus());
         await(engine.recovery.verifyBackup(remoteOnly, ProgressListener.NO_OP));
         assertEquals(VerificationStatus.VERIFIED, gitCopy(remoteOnly).verificationStatus());

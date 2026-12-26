@@ -203,8 +203,8 @@ final class LocalBackupScan {
             }
         }
         DestinationResult own = DestinationResult.success(DestinationType.GIT, snapshot.refName());
-        // A branch on the remote does not prove that the large files are there too; the next Sync does.
-        return remote ? own.withSync(SyncStatus.NOT_SYNCED) : own;
+        // It may have been uploaded. Even its branch would not prove that the large files are there; the next Sync does.
+        return remote ? own.withSync(SyncStatus.PENDING) : own;
     }
 
     // Only the folder a world uses now counts: the catalog names an archive by world and file name.

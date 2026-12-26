@@ -226,7 +226,7 @@ class RefusedUploadEndToEndTest {
 
         for (BackupId backupId : made) {
             assertEquals(DestinationStatus.SUCCESS, listed(backupId).status());
-            assertEquals(SyncStatus.NOT_SYNCED, listed(backupId).syncStatus());
+            assertEquals(SyncStatus.PENDING, listed(backupId).syncStatus());
         }
         assertEquals(asked, server.named.size(), "a rebuild uploads nothing");
         assertEquals(made, List.copyOf(remoteBranches(remote).keySet()));
