@@ -123,6 +123,8 @@ class SignInEndToEndTest {
         server.serve(remote, true, true);
         backUp(1);
         answer(FakeCredentialManager.WAIT);
+        // On Windows, a console program such as this JVM has a conhost.exe below it for as long as it runs.
+        List<ProcessHandle> before = ProcessHandle.current().descendants().toList();
         CompletableFuture<List<BackupResult>> sync = sync(made);
         while (FakeCredentialManager.windows(helper).isEmpty() && !sync.isDone()) {
             Thread.sleep(25);
@@ -137,8 +139,10 @@ class SignInEndToEndTest {
 
         sync.handle((result, failure) -> null).get(10, TimeUnit.SECONDS);
         window.onExit().get(5, TimeUnit.SECONDS);
-        for (ProcessHandle started : ProcessHandle.current().descendants().toList()) {
-            started.onExit().get(5, TimeUnit.SECONDS);
+        List<ProcessHandle> started = new ArrayList<>(ProcessHandle.current().descendants().toList());
+        started.removeAll(before);
+        for (ProcessHandle left : started) {
+            left.onExit().get(5, TimeUnit.SECONDS);
         }
         assertEquals(1, FakeCredentialManager.windows(helper).size());
         DestinationResult copy = gitCopy(engine.catalog.find(made.getFirst()).orElseThrow().result());
