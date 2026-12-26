@@ -71,7 +71,7 @@ final class GitRepository {
                 && Files.isDirectory(directory.getParent());
     }
 
-    /** A missing default folder proves nothing: after lost settings, the backups are in another one. So never create it. */
+    /** For a delete, a missing default folder proves nothing: after lost settings, the backups are in another one. */
     void requireDefaultFolderExists() throws GitStorageException {
         Path folder = directory.getParent();
         if (settings.folderOrigin() == FolderOrigin.DEFAULT && Files.notExists(folder, LinkOption.NOFOLLOW_LINKS)) {
