@@ -215,7 +215,7 @@ public final class SystemGitCommandRunner implements GitCommandRunner {
     // helper outlive a killed parent. Children are asked first, so Git can remove its lock files.
     private static void terminate(Process process) {
         List<ProcessHandle> tree = new ArrayList<>(
-                process.descendants().filter(handle -> !isBrowser(handle)).toList());
+                process.descendants().filter(handle -> !isBrowser(handle, process.pid())).toList());
         tree.sort(Comparator.comparingInt((ProcessHandle handle) -> depth(handle, process.pid())).reversed());
         tree.forEach(ProcessHandle::destroy);
         process.destroy();
@@ -238,9 +238,10 @@ public final class SystemGitCommandRunner implements GitCommandRunner {
     }
 
     // Git Credential Manager can be the parent of the player's web browser, which must stay open.
-    private static boolean isBrowser(ProcessHandle handle) {
+    private static boolean isBrowser(ProcessHandle handle, long rootPid) {
         return !isCredentialManager(handle)
                 && Stream.iterate(handle.parent(), Optional::isPresent, parent -> parent.get().parent())
+                        .takeWhile(parent -> parent.get().pid() != rootPid)
                         .limit(64)
                         .anyMatch(parent -> isCredentialManager(parent.get()));
     }
