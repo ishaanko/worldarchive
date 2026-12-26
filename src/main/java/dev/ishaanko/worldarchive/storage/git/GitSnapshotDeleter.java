@@ -22,11 +22,9 @@ final class GitSnapshotDeleter {
     // Persisted: GitSnapshotManifest.commitMessage writes these lines.
     private static final Pattern SNAPSHOT_MESSAGE =
             Pattern.compile("WorldArchive snapshot\n\nworld-id: [^\n]+\nbackup-id: ([0-9a-f-]{36})\n");
-    // The delete summary shows 160 characters.
-    private static final String BUILT_ON = "Nothing was deleted: on the remote's main branch, commits that WorldArchive"
-            + " did not write are built on this backup. To delete it, save what you need from those commits, delete the"
-            + " main branch on the remote (some hosts first ask you to make another branch the default), and try again."
-            + " Or remove the world's remote in its settings to delete only this computer's copy.";
+    // The delete screen shows 160 characters.
+    private static final String BUILT_ON = "Somebody's commits on the remote's main branch are built on this backup. Save"
+            + " what you need from them, delete main on the remote, then delete the backup again.";
     private static final Map<String, String> PLACEHOLDER_IDENTITY = Map.of(
             "GIT_AUTHOR_NAME", "WorldArchive",
             "GIT_AUTHOR_EMAIL", "worldarchive@localhost",

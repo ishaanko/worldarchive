@@ -540,7 +540,8 @@ class DeleteEndToEndTest {
         assertEquals(BackupStatus.SUCCESS, results.getFirst().status(), results.toString());
         assertEquals(BackupStatus.FAILED, results.getLast().status(), results.toString());
         String reason = destination(results.getLast(), DestinationType.GIT).message().orElseThrow();
-        assertTrue(reason.contains("delete the main branch on the remote"), reason);
+        assertTrue(reason.contains("delete main on the remote"), reason);
+        assertTrue(reason.length() <= 160, "the delete screen cuts the rest off");
         assertEquals(List.of(builtOn), backupIds(engine.records(world.id())));
         assertEquals(1, await(engine.git.listSnapshots(Optional.of(world.id()))).size());
         assertFalse(snapshotRefs(remote, builtOn).isEmpty());

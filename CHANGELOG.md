@@ -126,8 +126,9 @@
   now writes them to the disk also after a cancel or a failure.
 - When somebody had added a commit of their own on top of a backup on the remote's `main` branch,
   deleting that backup was reported as done although `main` still held it. When somebody had changed
-  the backup's own commit there, the delete removed their commit. Both deletes now fail, nothing is
-  deleted, and the message says what you can do. Other backups can still be deleted.
+  the backup's own commit there, the delete removed their commit. WorldArchive now keeps the Git
+  copies of such a backup, reports that delete as failed, and says what you can do. Other backups
+  can still be deleted.
 
 ## 0.6.0 (2026-12-21)
 
