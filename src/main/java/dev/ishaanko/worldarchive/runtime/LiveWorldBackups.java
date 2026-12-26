@@ -27,6 +27,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
@@ -301,7 +302,7 @@ public final class LiveWorldBackups {
 
     private static boolean holdsCopy(RuntimeState state, BackupRecord listed, DestinationType destination) {
         return listed.result().destination(destination).filter(copy -> copy.status() == DestinationStatus.SUCCESS
-                && (copy.syncStatus() != SyncStatus.NOT_SYNCED
+                && (!Set.of(SyncStatus.NOT_SYNCED, SyncStatus.PENDING).contains(copy.syncStatus())
                         || state.config().git().remoteUpload() == RemoteUpload.ONLY_WITH_SYNC)).isPresent();
     }
 
