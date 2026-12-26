@@ -133,6 +133,27 @@ class UnfinishedExitBackupEndToEndTest {
         assertNoCopyIsLeft();
     }
 
+    /** The game was killed when the Git snapshot was made, and before its upload and before it was listed. */
+    @ParameterizedTest
+    @EnumSource(RemoteUpload.class)
+    void aBackupThatNeverReachedTheRemoteIsNotCalledFinished(RemoteUpload upload) throws Exception {
+        Path remote = GitCli.bareRepository(root.resolve("remote.git"));
+        WorldArchiveConfig config = GitCli.remoteConfig(world, remote, upload);
+        play(config, EXIT).leaveAndHoldAt(world, OperationPhase.PUBLISHING);
+        game.close();
+        Files.deleteIfExists(game.engine.catalogFile());
+        for (String branch : GitCli.git(remote, "for-each-ref", "--format=%(refname)").lines().toList()) {
+            GitCli.git(remote, "update-ref", "-d", branch);
+        }
+
+        play(config, NEXT_START).finishUnfinished();
+
+        assertEquals(List.of(upload == RemoteUpload.ONLY_WITH_SYNC ? "finish_done" : "exit_warnings"), outcomes());
+        assertEquals(SyncStatus.PENDING, onlyBackup().result().destinations().getFirst().syncStatus());
+        assertEquals("", GitCli.git(remote, "for-each-ref"));
+        assertNoCopyIsLeft();
+    }
+
     @Test
     void aWorldThatIsOffNowGetsNoBackupAndNoWordThatOneIsFinished() throws Exception {
         endTheGameBeforeAnyDestination(Engine.defaultConfig());

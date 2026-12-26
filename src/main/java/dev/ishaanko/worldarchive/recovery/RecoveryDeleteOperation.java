@@ -227,7 +227,7 @@ final class RecoveryDeleteOperation {
                 .collect(Collectors.toUnmodifiableSet());
     }
 
-    // The prompt names a remote copy only for a synced backup, so a copy synced since is not the confirmed one.
+    // A copy that was synced since the prompt is not the confirmed one.
     private record ConfirmedCopy(
             DestinationType type,
             String artifactId,

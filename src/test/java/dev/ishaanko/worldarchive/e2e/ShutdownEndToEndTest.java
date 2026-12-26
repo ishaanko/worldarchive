@@ -6,8 +6,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import dev.ishaanko.worldarchive.catalog.FileBackupDeletionRegistry;
-import dev.ishaanko.worldarchive.config.RemoteUpload;
 import dev.ishaanko.worldarchive.config.WorldArchiveConfig;
 import dev.ishaanko.worldarchive.core.SourceCaptureObserver;
 import dev.ishaanko.worldarchive.model.BackupId;
@@ -15,7 +16,6 @@ import dev.ishaanko.worldarchive.model.BackupResult;
 import dev.ishaanko.worldarchive.model.BackupStatus;
 import dev.ishaanko.worldarchive.model.BackupTrigger;
 import dev.ishaanko.worldarchive.model.DestinationType;
-import dev.ishaanko.worldarchive.model.SyncStatus;
 import dev.ishaanko.worldarchive.runtime.ConfigurationGate;
 import dev.ishaanko.worldarchive.support.LockedFile;
 import java.io.IOException;
@@ -27,6 +27,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -35,10 +36,13 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 class ShutdownEndToEndTest {
     private static final long STOP_MILLIS = 300;
@@ -78,14 +82,35 @@ class ShutdownEndToEndTest {
     }
 
     /** Holding the world's repository lock keeps the scan open: it cannot read the manifest of the unlisted backup. */
-    @Test
-    void quitStopsTheStartScanAndTheNextStartFinishesIt() throws Exception {
+    @ParameterizedTest
+    @EnumSource
+    void quitStopsTheStartScanAndTheNextStartFinishesIt(BackupList list) throws Exception {
         WorldArchiveConfig config = Engine.onlyDestination(DestinationType.GIT);
         engine = start(config, SourceCaptureObserver.NONE);
         TestWorld world = TestWorld.create(engine, "Unlisted");
-        BackupId unlisted = engine.backupNow(world, BackupTrigger.MANUAL).backupId();
+        List<BackupId> made = new ArrayList<>();
+        for (int backup = 0; backup < 3; backup++) {
+            made.add(engine.backupNow(world, BackupTrigger.MANUAL).backupId());
+        }
         engine.close();
-        Files.delete(engine.catalogFile());
+        List<BackupId> kept = switch (list) {
+            case MISSING -> {
+                Files.delete(engine.catalogFile());
+                yield List.of();
+            }
+            case UNREADABLE -> {
+                Files.writeString(engine.catalogFile(), "not-json");
+                yield List.of();
+            }
+            case DAMAGED_IN_ONE_RECORD -> {
+                JsonObject json = JsonParser.parseString(Files.readString(engine.catalogFile())).getAsJsonObject();
+                JsonObject last = json.getAsJsonArray("records").get(2).getAsJsonObject().getAsJsonObject("result");
+                String damaged = last.get("backupId").getAsString();
+                last.getAsJsonArray("destinations").get(0).getAsJsonObject().addProperty("syncStatus", "HALF");
+                Files.writeString(engine.catalogFile(), json.toString());
+                yield made.stream().filter(backupId -> !backupId.toString().equals(damaged)).toList();
+            }
+        };
         FileBackupDeletionRegistry deletions =
                 new FileBackupDeletionRegistry(engine.storage.resolve("deleted-backups.txt"));
         BackupId gone = BackupId.create();
@@ -107,39 +132,22 @@ class ShutdownEndToEndTest {
             assertTrue(engine.graph.shutdown(true, Engine.TIMEOUT));
             await(primed);
         }
-        assertEquals(List.of(), engine.records(world.id()));
+        assertEquals(Set.copyOf(kept), listed(world));
         assertEquals(Set.of(gone), deletions.marked());
 
         engine = start(config, SourceCaptureObserver.NONE);
         await(prime());
 
-        assertEquals(List.of(unlisted),
-                engine.records(world.id()).stream().map(record -> record.manifest().backupId()).toList());
+        assertEquals(Set.copyOf(made), listed(world));
         assertEquals(Set.of(), deletions.marked());
     }
 
-    /** Only the start that found the damage asks the remote, so a stopped scan would lose the synced state for good. */
-    @Test
-    void quitWaitsForTheScanThatRepairsADamagedBackupList() throws Exception {
-        Path remote = GitCli.bareRepository(root.resolve("remote.git"));
-        TestWorld world = TestWorld.create(root.resolve("saves"), "Damaged");
-        WorldArchiveConfig config = GitCli.remoteConfig(world, remote, RemoteUpload.EVERY_BACKUP);
-        engine = start(config, SourceCaptureObserver.NONE);
-        engine.backupNow(world, BackupTrigger.MANUAL);
-        engine.close();
-        Files.writeString(engine.catalogFile(), "not-json");
+    private enum BackupList { MISSING, UNREADABLE, DAMAGED_IN_ONE_RECORD }
 
-        engine = start(config, SourceCaptureObserver.NONE);
-        assertEquals(List.of(), engine.catalog.listAll());
-        try (FileChannel repository = lockRepository(world); FileLock _ = repository.lock()) {
-            prime();
-            engine.graph.stopStartWork();
-            assertFalse(idleWithin(NOT_IDLE));
-        }
-
-        assertTrue(idleWithin(Engine.TIMEOUT));
-        assertEquals(SyncStatus.SYNCED,
-                engine.records(world.id()).getFirst().result().destinations().getFirst().syncStatus());
+    private Set<BackupId> listed(TestWorld world) throws IOException {
+        return engine.records(world.id()).stream()
+                .map(record -> record.manifest().backupId())
+                .collect(Collectors.toSet());
     }
 
     @Test

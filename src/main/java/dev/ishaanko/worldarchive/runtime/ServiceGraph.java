@@ -156,19 +156,14 @@ public final class ServiceGraph {
         });
     }
 
-    /**
-     * For a quit: stops the scan and the cleanup of this start. The scan after a damaged backup list goes on, because
-     * only this run asks the remotes which of the lost backups they hold.
-     */
+    /** For a quit: stops the scan and the cleanup of this start; the next start does both again. */
     public void stopStartWork() {
         AsyncTasks.run(executor, () -> {
             try {
                 // The lock keeps the interrupt out of a repair, which moves the list aside and then writes it again.
                 catalogLock.withLock(() -> {
-                    if (!catalog.lostRecords()) {
-                        startWork.shutdownNow();
-                        startWorkStopped.complete(null);
-                    }
+                    startWork.shutdownNow();
+                    startWorkStopped.complete(null);
                     return null;
                 });
             } catch (IOException failure) {

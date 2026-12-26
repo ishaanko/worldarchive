@@ -210,7 +210,6 @@ final class FileBackupCatalogTest {
         FileBackupCatalog reopened = new FileBackupCatalog(file);
 
         assertEquals(List.of(newer), reopened.listAll());
-        assertTrue(reopened.lostRecords());
         assertEquals(List.of(newer), new FileBackupCatalog(file).listAll());
     }
 

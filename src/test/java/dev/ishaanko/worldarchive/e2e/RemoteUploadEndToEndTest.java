@@ -678,12 +678,13 @@ class RemoteUploadEndToEndTest {
     }
 
     @Test
-    void aRebuiltBackupListShowsACopyTheRemoteLacksAsNotSynced() throws Exception {
+    void aRebuiltBackupListCallsNoCopySyncedUntilTheNextSync() throws Exception {
         Path remote = bareRepository(root.resolve("rebuilt.git"));
         TestWorld world = TestWorld.create(root.resolve("saves"), "Rebuilt");
         WorldArchiveConfig config = remoteConfig(world, remote, RemoteUpload.ONCE_A_DAY);
         engine = start(config);
         BackupResult uploaded = backup(world, 1);
+        engine.clock.advance(Duration.ofMinutes(1));
         BackupResult local = backup(world, 2);
         engine.close();
         Files.writeString(engine.catalogFile(), "not-json");
@@ -691,8 +692,18 @@ class RemoteUploadEndToEndTest {
         engine = start(config);
         await(engine.imports.rebuildLocal());
 
-        assertEquals(SyncStatus.SYNCED, listed(uploaded.backupId()).syncStatus());
-        assertEquals(SyncStatus.NOT_SYNCED, listed(local.backupId()).syncStatus());
+        List<BackupId> made = List.of(uploaded.backupId(), local.backupId());
+        for (BackupId backupId : made) {
+            assertEquals(SyncStatus.PENDING, listed(backupId).syncStatus());
+        }
+        assertEquals(List.of(uploaded.backupId()), List.copyOf(remoteBranches(remote).keySet()));
+
+        await(engine.recovery.syncBackups(world.id(), made, ProgressListener.NO_OP));
+
+        for (BackupId backupId : made) {
+            assertEquals(SyncStatus.SYNCED, listed(backupId).syncStatus());
+        }
+        assertEquals(made, List.copyOf(remoteBranches(remote).keySet()));
     }
 
     @Test

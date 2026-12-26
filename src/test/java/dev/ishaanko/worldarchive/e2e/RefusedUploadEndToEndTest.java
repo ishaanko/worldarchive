@@ -208,6 +208,36 @@ class RefusedUploadEndToEndTest {
         assertEquals(2 * uploads, server.named.size(), "there was nothing to ask about");
     }
 
+    /** Version 0.6.0 left a branch on the remote also when the remote had refused some of the large files. */
+    @Test
+    void aRebuiltListCallsNoBackupSyncedUntilASyncProvedIt() throws Exception {
+        List<BackupId> made = backups(3);
+        sync(made);
+        String missing = object(2).getFileName().toString();
+        assertTrue(server.stored.remove(missing));
+        server.refuse(missing, Integer.MAX_VALUE);
+        engine.close();
+        Files.writeString(engine.catalogFile(), "not-json");
+        engine = new Engine(root, engine.clock,
+                remoteConfig(world, remote, RemoteUpload.ONLY_WITH_SYNC), SourceCaptureObserver.NONE);
+        int asked = server.named.size();
+
+        await(engine.imports.rebuildLocal());
+
+        for (BackupId backupId : made) {
+            assertEquals(DestinationStatus.SUCCESS, listed(backupId).status());
+            assertEquals(SyncStatus.PENDING, listed(backupId).syncStatus());
+        }
+        assertEquals(asked, server.named.size(), "a rebuild uploads nothing");
+        assertEquals(made, List.copyOf(remoteBranches(remote).keySet()));
+
+        sync(made);
+
+        assertEquals(SyncStatus.SYNCED, listed(made.get(0)).syncStatus());
+        assertEquals(SyncStatus.PENDING, listed(made.get(1)).syncStatus());
+        assertEquals(SyncStatus.SYNCED, listed(made.get(2)).syncStatus());
+    }
+
     private void moreFiles(int count) throws IOException {
         for (int file = 0; file < count; file++) {
             world.write("region/r." + file + ".9.mca", bytes(100, 1_000 + file));
