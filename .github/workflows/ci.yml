@@ -53,7 +53,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # Most players are on Windows. The branch rule does not require this job yet.
+  # Most players are on Windows. The branch rule requires this job too, by its name.
   build-windows:
     name: Build on Windows
     runs-on: windows-2025
