@@ -109,7 +109,8 @@ class RebuildEndToEndTest {
         assertEquals(VerificationStatus.VERIFIED, gitCopy(remoteOnly).verificationStatus());
     }
 
-    // exFAT, FAT and HFS+ drives do this on macOS. Here a second link to the archive has the name that they list.
+    // exFAT, FAT and HFS+ drives do this on macOS, and open a file by either form. Where the forms are two names, a
+    // second link to the archive takes the place of the other one.
     @Test
     void anArchiveThatTheDriveListsInAnotherUnicodeFormIsTheListedBackup() throws Exception {
         engine = start(Engine.onlyDestination(DestinationType.ZIP));
@@ -119,8 +120,9 @@ class RebuildEndToEndTest {
                 backup.destination(DestinationType.ZIP).orElseThrow().artifactId().orElseThrow());
         Path listedByTheDrive = archive.resolveSibling(
                 Normalizer.normalize(archive.getFileName().toString(), Normalizer.Form.NFD));
-        if (Files.notExists(listedByTheDrive)) {
-            Files.createLink(listedByTheDrive, archive);
+        Files.move(Files.move(archive, archive.resolveSibling("moved")), listedByTheDrive);
+        if (Files.notExists(archive)) {
+            Files.createLink(archive, listedByTheDrive);
         }
 
         ImportSummary summary = await(engine.imports.rebuildLocal());
