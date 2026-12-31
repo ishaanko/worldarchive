@@ -11,13 +11,16 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
@@ -171,6 +174,21 @@ class SystemGitCommandRunnerTest {
         assertThrows(IllegalArgumentException.class, () -> environment("GIT_DIR", Map.of("GIT_DIR", "/elsewhere")));
         assertThrows(IllegalArgumentException.class,
                 () -> environment("GIT_TERMINAL_PROMPT", Map.of("GIT_TERMINAL_PROMPT", "1")));
+    }
+
+    /** Linux has a Git in /usr/bin too, so this fails there as well when the folder is not left out. */
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    void onAMacGitIsNeverTheStubThatOpensAnInstallDialog() throws Exception {
+        Path tools = Files.createDirectories(temporaryDirectory.resolve("Developer/usr/bin"));
+        Path git = Files.createFile(tools.resolve("git"),
+                PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+        String empty = temporaryDirectory.resolve("no-such-folder").toString();
+
+        assertTrue(Files.isExecutable(Path.of("/usr/bin/git")));
+        assertEquals(Optional.empty(), SystemGitCommandRunner.findMacGit(Stream.of(empty, "/usr/bin", "/usr/bin/")));
+        assertEquals(Optional.of(git),
+                SystemGitCommandRunner.findMacGit(Stream.of(empty, "/usr/bin", tools.toString())));
     }
 
     @Test
