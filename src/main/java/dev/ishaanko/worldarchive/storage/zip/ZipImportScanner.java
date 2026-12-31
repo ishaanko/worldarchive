@@ -32,7 +32,10 @@ public final class ZipImportScanner {
         Files.walkFileTree(root, new SimpleFileVisitor<>() {
             @Override
             public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) throws IOException {
-                if (attributes.isRegularFile() && file.toString().toLowerCase(Locale.ROOT).endsWith(".zip")) {
+                String name = file.getFileName().toString();
+                // On exFAT and network drives, macOS keeps extra data about "a.zip" in a file named "._a.zip".
+                if (attributes.isRegularFile() && name.toLowerCase(Locale.ROOT).endsWith(".zip")
+                        && !name.startsWith("._")) {
                     inspect(file);
                 }
                 requireNotInterrupted();

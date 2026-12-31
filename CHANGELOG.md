@@ -10,6 +10,8 @@
 - When Git or Git LFS is missing on a Mac, the backup list and the settings say how to install it
   there. Apple's Git comes without Git LFS, so many Macs need this for Git backups.
 - When Git is too old, the message says so instead of that Git is missing.
+- Importing ZIP backups from an exFAT or network drive that a Mac used no longer reports the hidden
+  `._` files, which macOS keeps beside each archive, as files that are not backups.
 - On the Storage screen, the text about how many backups to keep no longer overlaps the line below it.
   This showed at the size in which Minecraft opens its window.
 - On macOS, the import screen no longer says that a ZIP backup on an exFAT, FAT or HFS+ drive differs

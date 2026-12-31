@@ -18,6 +18,7 @@ import dev.ishaanko.worldarchive.model.BackupId;
 import dev.ishaanko.worldarchive.model.BackupResult;
 import dev.ishaanko.worldarchive.model.BackupStatus;
 import dev.ishaanko.worldarchive.model.BackupTrigger;
+import dev.ishaanko.worldarchive.model.DestinationType;
 import dev.ishaanko.worldarchive.model.ProgressListener;
 import dev.ishaanko.worldarchive.model.SyncStatus;
 import dev.ishaanko.worldarchive.storage.git.RegionFileBuilder;
@@ -31,6 +32,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import jdk.jfr.Recording;
 import jdk.jfr.consumer.RecordingFile;
 import org.junit.jupiter.api.AfterEach;
@@ -39,6 +41,8 @@ import org.junit.jupiter.api.io.TempDir;
 
 class ImportEndToEndTest {
     private static final String SHARED = "data/shared.dat";
+    /** The start of an AppleDouble file. */
+    private static final byte[] APPLE_DOUBLE = {0, 5, 0x16, 7, 0, 2, 0, 0};
 
     @TempDir
     Path root;
@@ -77,6 +81,28 @@ class ImportEndToEndTest {
         assertSameFiles(backedUp, await(engine.recovery.restoreBackup(
                 new RestoreBackupRequest(backupId, engine.saves, "Travelling restored"),
                 ProgressListener.NO_OP)).restoredWorldDirectory());
+    }
+
+    @Test
+    void theFilesThatMacOsKeepsBesideArchivesAreNotReportedAsBrokenBackups() throws Exception {
+        engine = start(root.resolve("mac"), Engine.onlyDestination(DestinationType.ZIP));
+        TestWorld world = TestWorld.create(engine, "Travelling");
+        BackupId backupId = engine.backupNow(world, BackupTrigger.MANUAL).backupId();
+        Path drive = Files.createDirectories(root.resolve("drive"));
+        try (Stream<Path> stored = Files.list(engine.zipFolder(world.id()).resolve(world.id().toString()))) {
+            for (Path file : stored.toList()) {
+                Files.copy(file, drive.resolve(file.getFileName()));
+                Files.write(drive.resolve("._" + file.getFileName()), APPLE_DOUBLE);
+            }
+        }
+        engine.close();
+
+        engine = start(root.resolve("pc"), Engine.onlyDestination(DestinationType.ZIP));
+        ImportPreview preview = await(engine.imports.previewZip(drive));
+
+        assertEquals(List.of(), preview.issues());
+        assertEquals(1, engine.importAll(preview).added());
+        assertTrue(engine.catalog.find(backupId).isPresent());
     }
 
     @Test
