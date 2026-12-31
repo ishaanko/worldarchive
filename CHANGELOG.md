@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- Cancelling a backup while the game was still saving the world could be ignored on a busy computer, so
+  the backup was made and listed anyway.
 - On a Mac without Apple's developer tools, WorldArchive no longer makes macOS ask to install them.
 - When Git or Git LFS is missing on a Mac, the backup list and the settings say how to install it
   there. Apple's Git comes without Git LFS, so many Macs need this for Git backups.

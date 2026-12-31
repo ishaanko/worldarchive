@@ -519,6 +519,7 @@ class LiveWorldBackupsTest {
         server.duringSave = () -> {
             assertTrue(backup.cancel(true));
             idleAfterCancel.add(engine.graph.gate().awaitIdle(Duration.ZERO));
+            holdServerThreadWhileWorkersRun(backup, server.world.id());
             return null;
         };
 
@@ -621,6 +622,26 @@ class LiveWorldBackupsTest {
         server.runTasks();
         awaitIdle();
         server.runTasks();
+    }
+
+    // On a busy computer the server thread can stop before it passes a cancel on, and the workers go on without it.
+    private void holdServerThreadWhileWorkersRun(Object backup, WorldId worldId) throws InterruptedException {
+        CountDownLatch held = new CountDownLatch(1);
+        Thread.ofVirtual().start(() -> {
+            synchronized (backup) {
+                held.countDown();
+                awaitBusy(worldId, true);
+                awaitBusy(worldId, false);
+            }
+        });
+        held.await();
+    }
+
+    private void awaitBusy(WorldId worldId, boolean busy) {
+        long deadline = System.nanoTime() + Engine.TIMEOUT.toNanos();
+        while (engine.coordinator.isBusy(worldId) != busy && System.nanoTime() < deadline) {
+            Thread.onSpinWait();
+        }
     }
 
     private void awaitIdle() throws InterruptedException {

@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
@@ -709,7 +710,7 @@ public final class LiveWorldBackups {
         private CompletableFuture<Optional<WorldTree>> firstSave = new CompletableFuture<>();
         private volatile int savedAt;
         private CompletableFuture<BackupResult> running;
-        private boolean cancelRequested;
+        private volatile boolean cancelRequested;
 
         private OpenBackup(
                 Session session, RuntimeState state, CreateBackupRequest request, ProgressListener listener) {
@@ -779,7 +780,12 @@ public final class LiveWorldBackups {
             CompletableFuture<Optional<WorldTree>> save = firstSave == null ? requestSave() : firstSave;
             firstSave = null;
             try {
-                return save.get();
+                Optional<WorldTree> saved = save.get();
+                // follow() passes on a cancel from the first save, but on a busy computer only after the backup is done.
+                if (cancelRequested) {
+                    throw new CancellationException("Backup was cancelled");
+                }
+                return saved;
             } catch (ExecutionException failure) {
                 switch (failure.getCause()) {
                     case IOException exception -> throw exception;
