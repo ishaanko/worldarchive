@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- On the Storage screen, the text about how many backups to keep no longer overlaps the line below it.
+  This showed at the size in which Minecraft opens its window.
+- After the window or the GUI scale changed, the upper buttons of Select World moved apart, and in a
+  small window Create New World was partly outside. They now stay together.
+
 ## 0.7.0 (2026-12-31)
 
 This version fixes several ways a backup could be wrong or be lost, so please update. The most

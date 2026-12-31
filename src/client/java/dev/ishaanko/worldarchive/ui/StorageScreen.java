@@ -21,7 +21,7 @@ import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 
 final class StorageScreen extends ColumnScreen {
-    private static final int CONVERSION_ROW_Y = 214;
+    private static final int CONVERSION_ROW_Y = 198;
     private static final int CONVERSION_ROW_SCREEN_HEIGHT = CONVERSION_ROW_Y + 20 + 48;
 
     private final BackupWorldContext world;
@@ -123,9 +123,9 @@ final class StorageScreen extends ColumnScreen {
 
     private void addPolicyFields() {
         int labelWidth = Math.min(105, contentWidth() / 3);
-        addRenderableWidget(Widgets.label(font, left(), 106, labelWidth, 20,
+        addRenderableWidget(Widgets.label(font, left(), 98, labelWidth, 20,
                 Component.translatable("screen.worldarchive.storage.limit")));
-        field(left() + labelWidth, 106, contentWidth() - labelWidth, limit, value -> limit = value)
+        field(left() + labelWidth, 98, contentWidth() - labelWidth, limit, value -> limit = value)
                 .setHint(Component.translatable("screen.worldarchive.storage.limit_hint"));
         int fieldWidth = (contentWidth() - Widgets.GAP * 2) / 3;
         int step = fieldWidth + Widgets.GAP;
@@ -133,12 +133,12 @@ final class StorageScreen extends ColumnScreen {
         countField(left() + step, fieldWidth, "screen.worldarchive.storage.weekly", weekly, value -> weekly = value);
         countField(left() + step * 2, fieldWidth, "screen.worldarchive.storage.monthly", monthly,
                 value -> monthly = value);
-        addText(gray("screen.worldarchive.storage.keep_help"), 184, 2);
+        addText(gray("screen.worldarchive.storage.keep_help"), 168, 2);
     }
 
     private void countField(int x, int fieldWidth, String labelKey, String value, Consumer<String> update) {
-        addRenderableWidget(Widgets.label(font, x, 142, fieldWidth, 16, Component.translatable(labelKey)));
-        field(x, 159, fieldWidth, value, update);
+        addRenderableWidget(Widgets.label(font, x, 126, fieldWidth, 16, Component.translatable(labelKey)));
+        field(x, 143, fieldWidth, value, update);
     }
 
     private EditBox field(int x, int y, int fieldWidth, String value, Consumer<String> update) {
