@@ -117,10 +117,10 @@ public final class ServiceGraph {
 
     public CompletionStage<Void> prime(Optional<RuntimeState> previous, RuntimeState state) {
         CompletableFuture<Void> tools = previous
-                .filter(before -> before.config().git().equals(state.config().git())
-                        && before.selector().gitTools() != RuntimeDestinationSelector.GitTools.UNCHECKED)
-                .map(before -> {
-                    state.selector().gitTools(before.selector().gitTools());
+                .filter(before -> before.config().git().equals(state.config().git()))
+                .flatMap(before -> before.selector().gitCheck())
+                .map(checked -> {
+                    state.selector().gitCheck(checked);
                     return CompletableFuture.<Void>completedFuture(null);
                 })
                 .orElseGet(() -> checkGitTools(state).toCompletableFuture());
@@ -177,18 +177,23 @@ public final class ServiceGraph {
 
     public CompletionStage<Void> checkGitTools(RuntimeState state) {
         if (!state.config().git().enabled()) {
-            state.selector().gitTools(RuntimeDestinationSelector.GitTools.TURNED_OFF);
+            state.selector().gitCheck(new RuntimeDestinationSelector.GitCheck(false, Optional.empty()));
             return CompletableFuture.completedFuture(null);
         }
         return state.git().probeTools().handle((health, failure) -> {
             if (failure != null) {
                 LOGGER.warn("WorldArchive could not check Git: {}",
                         SafeText.from(failure, "the check failed", MESSAGE_LIMIT));
-                state.selector().gitTools(RuntimeDestinationSelector.GitTools.CHECK_FAILED);
+                state.selector().gitCheck(new RuntimeDestinationSelector.GitCheck(false, Optional.of(
+                        "Git backups are off because WorldArchive could not check Git. Restart the game to try again.")));
+            } else if (health.available()) {
+                state.selector().gitCheck(new RuntimeDestinationSelector.GitCheck(true, Optional.empty()));
             } else {
-                state.selector().gitTools(health.available()
-                        ? RuntimeDestinationSelector.GitTools.AVAILABLE
-                        : RuntimeDestinationSelector.GitTools.MISSING);
+                LOGGER.warn("Git backups are off. Git: {}. Git LFS: {}",
+                        health.gitVersion().or(health::gitFailure).orElseThrow(),
+                        health.lfsVersion().or(health::lfsFailure).orElseThrow());
+                state.selector().gitCheck(new RuntimeDestinationSelector.GitCheck(
+                        false, Optional.of("Git backups are off. " + health.summary())));
             }
             return null;
         });

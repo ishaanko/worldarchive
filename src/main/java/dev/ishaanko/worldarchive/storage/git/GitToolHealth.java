@@ -2,7 +2,9 @@ package dev.ishaanko.worldarchive.storage.git;
 
 import java.util.Optional;
 
+/** {@code gitRuns} is also true for a Git that is too old to be available. */
 public record GitToolHealth(
+        boolean gitRuns,
         Optional<String> gitVersion,
         Optional<String> lfsVersion,
         Optional<String> gitFailure,
@@ -20,15 +22,24 @@ public record GitToolHealth(
     }
 
     public String summary() {
-        if (!gitAvailable() && !lfsAvailable()) {
-            return "Git and Git LFS are not installed. Install Git with Git LFS and restart the game.";
+        if (available()) {
+            return "Git and Git LFS are available";
         }
-        if (!gitAvailable()) {
-            return "Git is not installed or could not be started. Install Git and make sure it is on PATH.";
+        if (gitRuns && !gitAvailable()) {
+            return gitFailure.orElseThrow() + ". Update Git" + (lfsAvailable() ? "" : " and install Git LFS")
+                    + ", then restart the game. ZIP backups work without Git.";
         }
-        if (!lfsAvailable()) {
-            return "Git LFS is not installed. Install Git LFS and restart the game.";
+        return missing(gitRuns, SystemGitCommandRunner.isMac());
+    }
+
+    static String missing(boolean hasGit, boolean mac) {
+        String problem = hasGit ? "Git LFS is not installed" : "Git and Git LFS are not installed";
+        String install = hasGit ? "Install Git LFS" : "Install Git with Git LFS";
+        if (mac) {
+            problem += hasGit ? ", and Apple's Git comes without it" : "";
+            install = "Install Homebrew from brew.sh, run \"brew install " + (hasGit ? "" : "git ")
+                    + "git-lfs\" in the Terminal app";
         }
-        return "Git and Git LFS are available";
+        return problem + ". " + install + ", then restart the game. ZIP backups work without Git.";
     }
 }

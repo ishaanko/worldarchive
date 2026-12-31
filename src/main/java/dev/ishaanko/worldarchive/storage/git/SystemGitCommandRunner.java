@@ -36,15 +36,12 @@ public final class SystemGitCommandRunner implements GitCommandRunner {
     private static final Set<String> COMMAND_VARIABLES = Set.of("GIT_AUTHOR_DATE", "GIT_AUTHOR_EMAIL",
             "GIT_AUTHOR_NAME", "GIT_COMMITTER_DATE", "GIT_COMMITTER_EMAIL", "GIT_COMMITTER_NAME",
             "GIT_LFS_FORCE_PROGRESS", GitRepository.SIGN_IN_WINDOW);
-    // A macOS game started from the Dock has a minimal PATH without the package managers' folders, and
-    // the /usr/bin/git shim opens an install dialog when the Command Line Tools are missing.
-    private static final List<Path> MAC_TOOL_FOLDERS = isMac()
-            ? Stream.of("/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin")
-                    .map(Path::of)
-                    .filter(Files::isDirectory)
-                    .toList()
-            : List.of();
+    // A macOS game started from the Dock has a minimal PATH without the folders of Homebrew, Git LFS and MacPorts.
+    private static final List<String> MAC_TOOL_FOLDERS =
+            isMac() ? List.of("/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin") : List.of();
+    private static final Path MAC_STUB_FOLDER = Path.of("/usr/bin");
     private volatile boolean signInsEnded;
+    private volatile String macGit;
 
     /** For a quit: closes an open sign-in window, and no other opens. Every other command goes on. */
     public void endSignIns() {
@@ -142,7 +139,7 @@ public final class SystemGitCommandRunner implements GitCommandRunner {
         }
     }
 
-    private static ProcessBuilder builder(GitCommand command) {
+    private ProcessBuilder builder(GitCommand command) throws IOException, InterruptedException {
         List<String> arguments = new ArrayList<>(command.arguments());
         arguments.set(0, program(arguments.getFirst()));
         ProcessBuilder builder = new ProcessBuilder(arguments).directory(command.workingDirectory().toFile());
@@ -160,28 +157,51 @@ public final class SystemGitCommandRunner implements GitCommandRunner {
             environment.put(name, value);
         });
         if (!MAC_TOOL_FOLDERS.isEmpty()) {
-            Set<String> path = Stream.of(environment.getOrDefault("PATH", "").split(File.pathSeparator))
-                    .filter(entry -> !entry.isBlank())
-                    .collect(Collectors.toCollection(LinkedHashSet::new));
-            MAC_TOOL_FOLDERS.forEach(folder -> path.add(folder.toString()));
+            Set<String> path = pathFolders().collect(Collectors.toCollection(LinkedHashSet::new));
+            path.addAll(MAC_TOOL_FOLDERS);
             environment.put("PATH", String.join(File.pathSeparator, path));
         }
         return builder;
     }
 
-    private static String program(String executable) {
-        if (!executable.equals("git")) {
+    private String program(String executable) throws IOException, InterruptedException {
+        if (!isMac() || !executable.equals("git")) {
             return executable;
         }
-        return MAC_TOOL_FOLDERS.stream()
-                .map(folder -> folder.resolve("git"))
-                .filter(Files::isExecutable)
-                .map(Path::toString)
-                .findFirst()
-                .orElse(executable);
+        if (macGit == null) {
+            Stream<String> folders = Stream.of(MAC_TOOL_FOLDERS.stream(), pathFolders(), appleToolFolder())
+                    .flatMap(found -> found);
+            macGit = findMacGit(folders)
+                    .orElseThrow(() -> new IOException(GitToolHealth.missing(false, true)))
+                    .toString();
+        }
+        return macGit;
     }
 
-    private static boolean isMac() {
+    /** Never the one in /usr/bin: without Apple's developer tools, that stub opens a dialog to install them. */
+    static Optional<Path> findMacGit(Stream<String> folders) {
+        return folders.map(Path::of)
+                .filter(folder -> !folder.equals(MAC_STUB_FOLDER))
+                .map(folder -> folder.resolve("git"))
+                .filter(Files::isExecutable)
+                .findFirst();
+    }
+
+    // The folder of the Git that the stub would run. This command opens no dialog; without the tools it only fails.
+    private static Stream<String> appleToolFolder() throws IOException, InterruptedException {
+        Process process = new ProcessBuilder("/usr/bin/xcode-select", "-p")
+                .redirectError(ProcessBuilder.Redirect.DISCARD)
+                .start();
+        String developerFolder = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip();
+        return process.waitFor() == 0 ? Stream.of(developerFolder + "/usr/bin") : Stream.empty();
+    }
+
+    private static Stream<String> pathFolders() {
+        return Stream.of(System.getenv().getOrDefault("PATH", "").split(File.pathSeparator))
+                .filter(entry -> !entry.isBlank());
+    }
+
+    static boolean isMac() {
         String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
         return os.contains("mac") || os.contains("darwin");
     }

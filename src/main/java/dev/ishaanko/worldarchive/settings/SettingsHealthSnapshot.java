@@ -36,9 +36,9 @@ public record SettingsHealthSnapshot(
     }
 
     public String gitSummary() {
-        return "Git " + gitTool.message()
-                + " | LFS " + lfsTool.message()
-                + " | repository " + repository.message();
+        return "Git: " + gitTool.message()
+                + " | LFS: " + lfsTool.message()
+                + " | Repository: " + repository.message();
     }
 
     public String zipDisplaySummary() {
