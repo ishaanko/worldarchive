@@ -43,8 +43,8 @@ You need Java 25 (the Gradle toolchain enforces it), plus Git and Git LFS on
 
 That one command compiles, runs the unit tests and Checkstyle, and runs the
 quality gates for formatting, license headers, provenance, and code structure.
-CI runs the same command on Linux and on Windows, so green on your computer can
-still fail on the other system.
+CI runs the same command on Linux, Windows and macOS, so green on your computer
+can still fail on another system.
 
 To test in game:
 
