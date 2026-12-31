@@ -90,7 +90,7 @@ class WorldGitSnapshotStoreTest {
         DestinationResult result = store.createBackup(capture(world("Missing"), WorldId.create(), START), ProgressListener.NO_OP);
 
         assertEquals(DestinationStatus.FAILED, result.status());
-        assertTrue(result.message().orElseThrow().contains("Install Git"), result.message().orElseThrow());
+        assertTrue(result.message().orElseThrow().startsWith("Git and Git LFS are not installed. "), result.toString());
         assertFalse(Files.exists(temporaryDirectory.resolve("missing")));
     }
 

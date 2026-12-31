@@ -14,25 +14,21 @@ import java.util.Optional;
 public final class RuntimeDestinationSelector implements BackupDestinationSelector {
     private final WorldArchiveConfig config;
     private final List<BackupBackend> backends;
-    private volatile GitTools gitTools = GitTools.UNCHECKED;
+    private volatile Optional<GitCheck> gitCheck = Optional.empty();
 
     RuntimeDestinationSelector(WorldArchiveConfig config, List<BackupBackend> backends) {
         this.config = config;
         this.backends = List.copyOf(backends);
     }
 
-    enum GitTools {
-        UNCHECKED,
-        AVAILABLE,
-        MISSING,
-        CHECK_FAILED,
-        TURNED_OFF
+    record GitCheck(boolean available, Optional<String> warning) {
     }
 
     @Override
     public List<BackupBackend> select(CreateBackupRequest request) {
         return configured(request).stream()
-                .filter(backend -> backend.destinationType() != DestinationType.GIT || gitTools == GitTools.AVAILABLE)
+                .filter(backend -> backend.destinationType() != DestinationType.GIT
+                        || gitCheck.filter(GitCheck::available).isPresent())
                 .toList();
     }
 
@@ -40,22 +36,16 @@ public final class RuntimeDestinationSelector implements BackupDestinationSelect
         return !configured(request).isEmpty();
     }
 
-    void gitTools(GitTools checked) {
-        gitTools = checked;
+    void gitCheck(GitCheck checked) {
+        gitCheck = Optional.of(checked);
     }
 
-    GitTools gitTools() {
-        return gitTools;
+    Optional<GitCheck> gitCheck() {
+        return gitCheck;
     }
 
     public Optional<String> warning() {
-        return switch (gitTools) {
-            case MISSING -> Optional.of(
-                    "Git backups are off because Git or Git LFS is missing. Install both, then restart the game.");
-            case CHECK_FAILED -> Optional.of(
-                    "Git backups are off because WorldArchive could not check Git. Restart the game to try again.");
-            case UNCHECKED, AVAILABLE, TURNED_OFF -> Optional.empty();
-        };
+        return gitCheck.flatMap(GitCheck::warning);
     }
 
     static boolean takes(WorldArchiveConfig config, DestinationType type, BackupTrigger trigger) {
