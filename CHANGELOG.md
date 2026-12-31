@@ -4,6 +4,10 @@
 
 ### Fixed
 
+- On the Storage screen, the text about how many backups to keep no longer overlaps the line below it.
+  This showed at the size in which Minecraft opens its window.
+- After the window or the GUI scale changed, the upper buttons of Select World moved apart, and in a
+  small window Create New World was partly outside. They now stay together.
 - Importing ZIP backups from an exFAT or network drive that a Mac used no longer reports the hidden
   `._` files, which macOS keeps beside each archive, as files that are not backups.
 
