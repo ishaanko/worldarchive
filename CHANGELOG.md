@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- On macOS, the import screen no longer says that a ZIP backup on an exFAT, FAT or HFS+ drive differs
+  from the listed one because its world or label has an accent.
+
 ## 0.7.0 (2026-12-31)
 
 This version fixes several ways a backup could be wrong or be lost, so please update. The most

@@ -38,6 +38,7 @@ import java.util.Set;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -162,7 +163,7 @@ final class LocalBackupScan {
 
     private static List<GitSnapshot> unlisted(Found found, List<GitSnapshot> snapshots) {
         return snapshots.stream()
-                .filter(snapshot -> found.unlisted(snapshot.backupId(), DestinationType.GIT, snapshot.refName()))
+                .filter(snapshot -> found.unlisted(snapshot.backupId(), DestinationType.GIT, snapshot.refName()::equals))
                 .toList();
     }
 
@@ -237,7 +238,8 @@ final class LocalBackupScan {
             List<ZipArchiveSize> unlisted = new ArrayList<>();
             try {
                 for (ZipArchiveSize archive : store.listSizes(world)) {
-                    if (found.unlisted(archive.backupId(), DestinationType.ZIP, artifactId(world, archive))) {
+                    if (found.unlisted(archive.backupId(), DestinationType.ZIP,
+                            listed -> names(store.root().resolve(listed), archive.archivePath()))) {
                         unlisted.add(archive);
                     }
                 }
@@ -265,6 +267,15 @@ final class LocalBackupScan {
             artifact.ifPresentOrElse(
                     read -> found.discover(record(read.manifest(), DestinationResult.success(DestinationType.ZIP, artifactId))),
                     () -> found.issue(artifactId, new IOException("It cannot be read; Verify says why")));
+        }
+    }
+
+    // On some drives, macOS lists a name with accents in another Unicode form than the one it was written with.
+    private static boolean names(Path listed, Path archive) {
+        try {
+            return Files.isSameFile(listed, archive);
+        } catch (IOException notThere) {
+            return false;
         }
     }
 
@@ -356,7 +367,7 @@ final class LocalBackupScan {
             return complete;
         }
 
-        private boolean unlisted(BackupId backupId, DestinationType type, String artifactId) {
+        private boolean unlisted(BackupId backupId, DestinationType type, Predicate<String> names) {
             stored.add(backupId);
             if (deleted.contains(backupId)) {
                 return false;
@@ -364,7 +375,7 @@ final class LocalBackupScan {
             boolean listed = Optional.ofNullable(catalog.get(backupId))
                     .flatMap(record -> record.result().destination(type))
                     .flatMap(DestinationResult::artifactId)
-                    .filter(artifactId::equals)
+                    .filter(names)
                     .isPresent();
             if (listed) {
                 listedFound.add(backupId);

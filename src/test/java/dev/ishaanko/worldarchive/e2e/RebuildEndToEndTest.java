@@ -29,6 +29,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
+import java.text.Normalizer;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -106,6 +107,26 @@ class RebuildEndToEndTest {
         assertEquals(SyncStatus.SYNCED, gitCopy(remoteOnly).syncStatus());
         await(engine.recovery.verifyBackup(remoteOnly, ProgressListener.NO_OP));
         assertEquals(VerificationStatus.VERIFIED, gitCopy(remoteOnly).verificationStatus());
+    }
+
+    // exFAT, FAT and HFS+ drives do this on macOS. Here a second link to the archive has the name that they list.
+    @Test
+    void anArchiveThatTheDriveListsInAnotherUnicodeFormIsTheListedBackup() throws Exception {
+        engine = start(Engine.onlyDestination(DestinationType.ZIP));
+        TestWorld world = TestWorld.create(engine, "Caf\u00e9");
+        BackupResult backup = engine.backupNow(world, BackupTrigger.MANUAL);
+        Path archive = engine.zipFolder(world.id()).resolve(
+                backup.destination(DestinationType.ZIP).orElseThrow().artifactId().orElseThrow());
+        Path listedByTheDrive = archive.resolveSibling(
+                Normalizer.normalize(archive.getFileName().toString(), Normalizer.Form.NFD));
+        if (Files.notExists(listedByTheDrive)) {
+            Files.createLink(listedByTheDrive, archive);
+        }
+
+        ImportSummary summary = await(engine.imports.rebuildLocal());
+
+        assertEquals(1, summary.unchanged(), summary.message());
+        assertEquals(0, summary.conflicts(), summary.message());
     }
 
     @Test
