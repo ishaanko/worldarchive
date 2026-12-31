@@ -14,6 +14,8 @@
   small window Create New World was partly outside. They now stay together.
 - On macOS, unfinished restores and unfinished ZIP files with an accent in a name no longer stay
   behind on an exFAT drive.
+- On macOS 26, a world on an exFAT or FAT drive can be backed up again when macOS keeps `._` files
+  beside its files. Every backup of such a world failed with "This file or folder does not exist".
 
 ## 0.7.0 (2026-12-31)
 
