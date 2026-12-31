@@ -1,6 +1,19 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 (2026-12-31)
+
+This version fixes several ways a backup could be wrong or be lost, so please update. The most
+important fixes:
+
+- Cleanup checks the copy of a backup that stays before it deletes the others.
+- A Git backup is marked as synced only when every large file arrived on the remote.
+- A backup of an open world holds the world as of one save, so a restore no longer loses or
+  doubles items that were moved during the backup.
+- The first upload to a repository that already has other content leaves its `main` branch alone.
+
+**If you use a Git remote, choose Sync once on your older backups after you update.** An earlier
+version could mark a backup as synced although the remote had refused one of its large files, and
+that mark stays until you sync the backup again.
 
 ### Added
 
