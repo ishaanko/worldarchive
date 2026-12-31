@@ -1,6 +1,7 @@
 package dev.ishaanko.worldarchive.storage.zip;
 
 import dev.ishaanko.worldarchive.support.AtomicFiles;
+import dev.ishaanko.worldarchive.support.FileSystemSafety;
 import dev.ishaanko.worldarchive.support.LockedFile;
 import java.io.IOException;
 import java.io.InputStream;
@@ -104,7 +105,7 @@ final class ZipFolder {
     }
 
     static boolean deleteIfExists(Path file) throws IOException {
-        return retrying(() -> Files.deleteIfExists(file));
+        return retrying(() -> FileSystemSafety.deleteIfExists(file));
     }
 
     static <F extends Throwable> F deleteAfterFailure(F failure, Path file) {

@@ -12,6 +12,8 @@
   This showed at the size in which Minecraft opens its window.
 - After the window or the GUI scale changed, the upper buttons of Select World moved apart, and in a
   small window Create New World was partly outside. They now stay together.
+- On macOS, unfinished restores and unfinished ZIP files with an accent in a name no longer stay
+  behind on an exFAT drive.
 
 ## 0.7.0 (2026-12-31)
 
