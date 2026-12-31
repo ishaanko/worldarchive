@@ -95,7 +95,7 @@ Packages have no dependency cycles. The client `ui` package reaches the runtime 
 
 ## Build and verify
 
-`./gradlew build` is the whole verification story: compile, unit tests, Checkstyle, and the quality gates in `gradle/quality.gradle`. CI runs the same command on Linux and on Windows, so green on your computer can still fail on the other system. `./gradlew runClient` starts the game for in-game verification.
+`./gradlew build` is the whole verification story: compile, unit tests, Checkstyle, and the quality gates in `gradle/quality.gradle`. CI runs the same command on Linux, Windows and macOS, so green on your computer can still fail on another system. `./gradlew runClient` starts the game for in-game verification.
 
 `./gradlew runClientGameTest` is the one check outside `build`: it runs the client test, and CI runs it as the `Client test` job, which is not required for a merge. It fails when a step of the story does not work, when a widget lies outside the window or over another in one of three window sizes, when a WorldArchive screen is never looked at, and when the mod logs a warning, an error or a stack trace. Its game folder is `build/run/clientGameTest`, emptied before each run; pictures of every screen are in `screenshots` there and in the `client-test` artifact of the job. It opens a window. Without a display, use the command and the variables in `.github/workflows/client.yml`.
 
@@ -151,11 +151,11 @@ Delegate when the work splits into areas with separate files, or when you want a
 
 When you watch a PR through review:
 
-- Wait for `Build`, `Build on Windows` and the Greptile review on the latest commit. Greptile reviews again after every push and opens new threads, so read the threads again after each fix.
+- Wait for `Build`, `Build on Windows`, the two `Build on macOS` jobs and the Greptile review on the latest commit. Greptile reviews again after every push and opens new threads, so read the threads again after each fix.
 - Check each finding against the source before you change anything. Fix a real one, with a test when it is about behavior. Answer one you will not fix with the reason.
 - Reply on the thread, then resolve it: `gh api repos/ishaanko/worldarchive/pulls/<pr>/comments/<comment id>/replies -f body=...`.
 - Do not let a review widen the PR beyond its concern.
-- The PR is ready when both builds are green and no thread is open on the latest commit. Merge it only when the owner asked for that.
+- The PR is ready when all builds are green and no thread is open on the latest commit. Merge it only when the owner asked for that.
 
 ## Reporting
 
