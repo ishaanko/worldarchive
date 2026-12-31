@@ -86,3 +86,71 @@ jobs:
           path: build/reports/
           if-no-files-found: ignore
           retention-days: 7
+
+  # Apple's Git comes without Git LFS, and the mod prefers Homebrew's Git to it, so each has a job of its own.
+  build-macos:
+    name: Build on macOS${{ matrix.suffix }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - git: /usr/bin/git
+          - git: /opt/homebrew/bin/git
+            suffix: " with Homebrew Git"
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Leave Apple's Git as the only one
+        if: matrix.git == '/usr/bin/git'
+        run: brew unlink git
+
+      # The PATH that the mod gives to Git. Without Git LFS most Git tests would be skipped and the job still be green.
+      - name: Check which Git the tests use
+        env:
+          EXPECTED_GIT: ${{ matrix.git }}
+        run: |
+          export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:/opt/local/bin"
+          which -a git git-lfs
+          git --version
+          git lfs version
+          test "$(which git)" = "$EXPECTED_GIT"
+          if [ "$EXPECTED_GIT" = /usr/bin/git ]; then
+            test "$(which -a git | sort -u)" = /usr/bin/git
+            # /usr/bin/git only starts this one, which the mod starts itself.
+            ls "$(xcode-select -p)/usr/bin/git"
+            "$(xcode-select -p)/usr/bin/git" --version | grep -F "Apple Git"
+          fi
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+
+      # Gradle does not know which Git a cached test result came from, so the tests always run.
+      - name: Build and check
+        run: ./gradlew build --continue --no-build-cache -PtestProcesses=3
+
+      # A test that lacks a tool ends itself this way. Every tool is here, so on macOS none may.
+      - name: Check that no test gave up
+        run: |
+          echo "$(cat build/test-results/test/*.xml | grep -c "<testcase ") tests, of which skipped:"
+          grep -rhB1 "<skipped" build/test-results/test | grep "<testcase " || true
+          if grep -r "TestAbortedException" build/test-results/test; then
+            exit 1
+          fi
+
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-reports-macos${{ matrix.suffix }}
+          path: build/reports/
+          if-no-files-found: ignore
+          retention-days: 7
