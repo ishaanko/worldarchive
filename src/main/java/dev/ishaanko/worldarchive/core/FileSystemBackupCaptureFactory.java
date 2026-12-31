@@ -26,6 +26,7 @@ import java.security.MessageDigest;
 import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -33,9 +34,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Copies a world into a private folder and proves the copy matches the world. A capture that sees a change tries again
@@ -244,12 +247,25 @@ public final class FileSystemBackupCaptureFactory {
         private WorldInventory copySaved(WorldTree saved) throws IOException, InterruptedException {
             matchFolders(saved);
             ByteProgress progress = new ByteProgress(listener, saved.byteCount());
-            Map<Boolean, List<SourceFile>> inRegionFolder = saved.files().stream()
-                    .sorted(Comparator.comparing((SourceFile file) -> file.state().modified()).reversed())
-                    .collect(Collectors.partitioningBy(file -> file.path().getParent().endsWith("region")));
-            ParallelWork.forEach(inRegionFolder.get(false), WORKERS, file -> copyAsSaved(file, progress));
-            ParallelWork.forEach(inRegionFolder.get(true), WORKERS, file -> copyAsSaved(file, progress));
+            Comparator<SourceFile> newestFirst =
+                    Comparator.comparing((SourceFile file) -> file.state().modified()).reversed();
+            for (List<SourceFile> turn : turns(saved.files().stream().sorted(newestFirst))) {
+                ParallelWork.forEach(turn, WORKERS, file -> copyAsSaved(file, progress));
+            }
             return inventory(saved);
+        }
+
+        /**
+         * All files of a turn are copied before the next turn starts. "._a" holds what macOS keeps about "a" on exFAT
+         * and FAT drives. It goes last, because macOS 26 deletes it when "a" is created after it.
+         */
+        private static Collection<List<SourceFile>> turns(Stream<SourceFile> files) {
+            return files.collect(Collectors.groupingBy(file -> {
+                if (file.path().getFileName().toString().startsWith("._")) {
+                    return 2;
+                }
+                return file.path().getParent().endsWith("region") ? 1 : 0;
+            }, TreeMap::new, Collectors.toList())).values();
         }
 
         /** Read twice, because a file that the game keeps open can show a write late in its time. */
@@ -277,7 +293,9 @@ public final class FileSystemBackupCaptureFactory {
             WorldTree before = WorldTree.scan(world);
             matchFolders(before);
             ByteProgress progress = new ByteProgress(listener, before.byteCount());
-            ParallelWork.forEach(before.files(), WORKERS, file -> copyIfStale(file, progress));
+            for (List<SourceFile> turn : turns(before.files().stream())) {
+                ParallelWork.forEach(turn, WORKERS, file -> copyIfStale(file, progress));
+            }
             before.requireUnchanged(WorldTree.scan(world));
             FileTime newestWindow = recentSince(before.newestModified());
             ParallelWork.forEach(before.files(), WORKERS, file -> verify(file, newestWindow));
