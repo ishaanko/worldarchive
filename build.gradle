@@ -36,6 +36,16 @@ loom {
     }
 }
 
+fabricApi {
+    configureTests {
+        createSourceSet = true
+        modId = 'worldarchive-gametest'
+        enableGameTests = false
+        enableClientGameTests = true
+        eula = true
+    }
+}
+
 dependencies {
     minecraft "com.mojang:minecraft:${minecraft_version}"
     implementation "net.fabricmc:fabric-loader:${loader_version}"
@@ -91,6 +101,20 @@ tasks.named('jar') {
 
     from('LICENSE') {
         rename { "${it}_${archiveProjectName}" }
+    }
+}
+
+// The client test cannot see what the mod logs before and after it runs, or on other threads. The flows give the mod
+// nothing to warn about, so any warning fails the task, and so does any stack trace that goes through the mod.
+tasks.named('runClientGameTest') {
+    def log = layout.buildDirectory.file('run/clientGameTest/logs/latest.log')
+    doLast {
+        def problems = log.get().asFile.readLines('UTF-8').findAll {
+            it =~ /(WARN|ERROR|FATAL)\] \(WorldArchive\)/ || it =~ /^\s+at .*dev\.ishaanko\.worldarchive\.(?!gametest)/
+        }
+        if (!problems.isEmpty()) {
+            throw new GradleException("WorldArchive logged problems, see ${log.get().asFile}:\n" + problems.join('\n'))
+        }
     }
 }
 
