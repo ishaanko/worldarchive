@@ -21,7 +21,6 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
-import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -126,12 +125,12 @@ class SystemGitCommandRunnerTest {
         assertEventuallyDead(Long.parseLong(Files.readString(childPid)));
     }
 
-    /** Only on Linux: a copy of the shell can be Git Credential Manager and its launcher of the same name there. */
+    /** Elsewhere than on Windows, a copy of the shell can be Git Credential Manager and its launcher. */
     @Test
-    @EnabledOnOs(OS.LINUX)
+    @DisabledOnOs(OS.WINDOWS)
     void theBrowserThatGitCredentialManagerStartedStaysOpenWhenTheCommandIsStopped() throws Exception {
-        Path manager = Files.copy(Path.of("/bin/sh").toRealPath(), temporaryDirectory.resolve("git-credential-manager"),
-                StandardCopyOption.COPY_ATTRIBUTES);
+        Path manager = Files.copy(Path.of("/bin/bash").toRealPath(),
+                temporaryDirectory.resolve("git-credential-manager"), StandardCopyOption.COPY_ATTRIBUTES);
         Path pids = temporaryDirectory.resolve("pids");
         Path script = Files.writeString(temporaryDirectory.resolve("manager.sh"),
                 "sleep 20 & echo $$ $! > \"$1\"; wait");
