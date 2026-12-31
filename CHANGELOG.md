@@ -4,6 +4,10 @@
 
 ### Fixed
 
+- On a Mac without Apple's developer tools, WorldArchive no longer makes macOS ask to install them.
+- When Git or Git LFS is missing on a Mac, the backup list and the settings say how to install it
+  there. Apple's Git comes without Git LFS, so many Macs need this for Git backups.
+- When Git is too old, the message says so instead of that Git is missing.
 - On the Storage screen, the text about how many backups to keep no longer overlaps the line below it.
   This showed at the size in which Minecraft opens its window.
 - After the window or the GUI scale changed, the upper buttons of Select World moved apart, and in a
