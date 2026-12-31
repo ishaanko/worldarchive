@@ -121,10 +121,21 @@ public final class SelectWorldBackupIntegration {
             int gap = Widgets.GAP;
             int totalWidth = Math.min(MAXIMUM_BAR_WIDTH, Math.max(200, screen.width - 20));
             int buttonWidth = Math.max(32, (totalWidth - gap * (row.size() - 1)) / row.size());
-            int x = (screen.width - buttonWidth * row.size() - gap * (row.size() - 1)) / 2;
+            row.forEach(button -> button.setRectangle(buttonWidth, 20, 0, bottomY));
+            center(row, gap);
+            // Vanilla spaces the row above by the widths that this row had, so after a resize it would drift apart.
+            center(vanilla.stream()
+                    .filter(button -> button.getY() < bottomY - 2 && button.getBottom() >= bottomY - 8)
+                    .sorted(Comparator.comparingInt(AbstractWidget::getX))
+                    .toList(), 8);
+        }
+
+        private void center(List<Button> row, int gap) {
+            int totalWidth = row.stream().mapToInt(Button::getWidth).sum() + gap * (row.size() - 1);
+            int x = (screen.width - totalWidth) / 2;
             for (Button button : row) {
-                button.setRectangle(buttonWidth, 20, x, bottomY);
-                x += buttonWidth + gap;
+                button.setX(x);
+                x += button.getWidth() + gap;
             }
         }
     }

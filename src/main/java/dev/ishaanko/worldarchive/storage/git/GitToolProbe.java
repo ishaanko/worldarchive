@@ -22,9 +22,10 @@ public final class GitToolProbe {
     }
 
     public GitToolHealth probe() throws InterruptedException {
-        Result git = requireSupportedVersion(run("--version"));
+        Result answer = run("--version");
+        Result git = requireSupportedVersion(answer);
         Result lfs = run("lfs", "version");
-        return new GitToolHealth(git.version(), lfs.version(), git.failure(), lfs.failure());
+        return new GitToolHealth(answer.version().isPresent(), git.version(), lfs.version(), git.failure(), lfs.failure());
     }
 
     private Result run(String... arguments) throws InterruptedException {

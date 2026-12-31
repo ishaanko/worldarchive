@@ -35,8 +35,8 @@ public final class SettingsHealthProbe {
         SettingsHealthItem repository = SettingsHealthItem.DISABLED;
         if (request.gitEnabled()) {
             GitToolHealth health = tools();
-            gitTool = toolItem(health.gitVersion(), health.lfsAvailable() ? health.summary() : "not installed");
-            lfsTool = toolItem(health.lfsVersion(), health.summary());
+            gitTool = toolItem(health.gitVersion(), health.summary());
+            lfsTool = toolItem(health.lfsVersion(), health.gitAvailable() ? health.summary() : "not installed");
             repository = folderItem(request.gitRepository(), "repository");
         }
         SettingsHealthItem zip = request.zipEnabled()
