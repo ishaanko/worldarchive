@@ -29,6 +29,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
+import java.text.Normalizer;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -106,6 +107,28 @@ class RebuildEndToEndTest {
         assertEquals(SyncStatus.SYNCED, gitCopy(remoteOnly).syncStatus());
         await(engine.recovery.verifyBackup(remoteOnly, ProgressListener.NO_OP));
         assertEquals(VerificationStatus.VERIFIED, gitCopy(remoteOnly).verificationStatus());
+    }
+
+    // exFAT, FAT and HFS+ drives do this on macOS, and open a file by either form. Where the forms are two names, a
+    // second link to the archive takes the place of the other one.
+    @Test
+    void anArchiveThatTheDriveListsInAnotherUnicodeFormIsTheListedBackup() throws Exception {
+        engine = start(Engine.onlyDestination(DestinationType.ZIP));
+        TestWorld world = TestWorld.create(engine, "Caf\u00e9");
+        BackupResult backup = engine.backupNow(world, BackupTrigger.MANUAL);
+        Path archive = engine.zipFolder(world.id()).resolve(
+                backup.destination(DestinationType.ZIP).orElseThrow().artifactId().orElseThrow());
+        Path listedByTheDrive = archive.resolveSibling(
+                Normalizer.normalize(archive.getFileName().toString(), Normalizer.Form.NFD));
+        Files.move(Files.move(archive, archive.resolveSibling("moved")), listedByTheDrive);
+        if (Files.notExists(archive)) {
+            Files.createLink(archive, listedByTheDrive);
+        }
+
+        ImportSummary summary = await(engine.imports.rebuildLocal());
+
+        assertEquals(1, summary.unchanged(), summary.message());
+        assertEquals(0, summary.conflicts(), summary.message());
     }
 
     @Test

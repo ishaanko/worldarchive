@@ -12,6 +12,8 @@
 - When Git is too old, the message says so instead of that Git is missing.
 - On the Storage screen, the text about how many backups to keep no longer overlaps the line below it.
   This showed at the size in which Minecraft opens its window.
+- On macOS, the import screen no longer says that a ZIP backup on an exFAT, FAT or HFS+ drive differs
+  from the listed one because its world or label has an accent.
 - After the window or the GUI scale changed, the upper buttons of Select World moved apart, and in a
   small window Create New World was partly outside. They now stay together.
 - On macOS 26, a world on an exFAT or FAT drive can be backed up again when macOS keeps `._` files
