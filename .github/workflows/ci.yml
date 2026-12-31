@@ -141,7 +141,7 @@ jobs:
       - name: Check that no test gave up
         run: |
           echo "$(cat build/test-results/test/*.xml | grep -c "<testcase ") tests, of which skipped:"
-          grep -rhB1 "<skipped" build/test-results/test | grep "<testcase "
+          grep -rhB1 "<skipped" build/test-results/test | grep "<testcase " || true
           if grep -r "TestAbortedException" build/test-results/test; then
             exit 1
           fi
