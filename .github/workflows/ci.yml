@@ -118,8 +118,10 @@ jobs:
           git lfs version
           test "$(which git)" = "$EXPECTED_GIT"
           if [ "$EXPECTED_GIT" = /usr/bin/git ]; then
-            git --version | grep -F "Apple Git"
             test "$(which -a git | sort -u)" = /usr/bin/git
+            # /usr/bin/git only starts this one, which the mod starts itself.
+            ls "$(xcode-select -p)/usr/bin/git"
+            "$(xcode-select -p)/usr/bin/git" --version | grep -F "Apple Git"
           fi
 
       - name: Set up JDK 25
