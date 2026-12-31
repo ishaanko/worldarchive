@@ -12,7 +12,9 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.DosFileAttributeView;
 import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFilePermission;
+import java.text.Normalizer;
 import java.util.EnumSet;
+import java.util.List;
 import java.util.stream.Stream;
 
 public final class FileSystemSafety {
@@ -25,6 +27,26 @@ public final class FileSystemSafety {
     /** Pass attributes read with NOFOLLOW_LINKS; a Windows junction reports isDirectory() and isOther(). */
     public static boolean isOrdinaryDirectory(BasicFileAttributes attributes) {
         return attributes.isDirectory() && !attributes.isOther();
+    }
+
+    /**
+     * On exFAT, macOS lists and opens a name with accents in either Unicode form, but deletes it only by the form that
+     * it was made with. For the other form, it says that the file is missing.
+     */
+    public static boolean deleteIfExists(Path path) throws IOException {
+        if (Files.deleteIfExists(path)) {
+            return true;
+        }
+        if (Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
+            for (Normalizer.Form form : List.of(Normalizer.Form.NFC, Normalizer.Form.NFD)) {
+                Path made = path.resolveSibling(Normalizer.normalize(path.getFileName().toString(), form));
+                if (Files.exists(made, LinkOption.NOFOLLOW_LINKS) && Files.isSameFile(path, made)
+                        && Files.deleteIfExists(made)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /** Removes a link or junction itself, never its target. A missing tree is already deleted. */
@@ -126,13 +148,13 @@ public final class FileSystemSafety {
     // Git's objects are read-only files, which Windows does not delete, and so are captures of WorldArchive 0.3.9.
     private static void delete(Path tree, Path path) throws IOException {
         try {
-            Files.deleteIfExists(path);
+            deleteIfExists(path);
         } catch (AccessDeniedException exception) {
             if (!path.equals(tree)) {
                 makeWritable(path.getParent());
             }
             makeWritable(path);
-            Files.deleteIfExists(path);
+            deleteIfExists(path);
         }
     }
 
