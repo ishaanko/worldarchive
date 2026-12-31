@@ -12,6 +12,8 @@
   This showed at the size in which Minecraft opens its window.
 - After the window or the GUI scale changed, the upper buttons of Select World moved apart, and in a
   small window Create New World was partly outside. They now stay together.
+- Cancelling a backup while the game was still saving the world could be ignored on a busy computer, so
+  the backup was made and listed anyway.
 
 ## 0.7.0 (2026-12-31)
 
