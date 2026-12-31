@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Importing ZIP backups from an exFAT or network drive that a Mac used no longer reports the hidden
+  `._` files, which macOS keeps beside each archive, as files that are not backups.
+
 ## 0.7.0 (2026-12-31)
 
 This version fixes several ways a backup could be wrong or be lost, so please update. The most
