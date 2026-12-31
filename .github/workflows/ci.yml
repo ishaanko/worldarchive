@@ -95,11 +95,9 @@ jobs:
       matrix:
         include:
           - git: /usr/bin/git
-            runner: xcode-27
           - git: /opt/homebrew/bin/git
-            runner: macos-26
             suffix: " with Homebrew Git"
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-26
     timeout-minutes: 45
     steps:
       - name: Checkout
@@ -150,7 +148,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: test-reports-macos-${{ matrix.runner }}
+          name: test-reports-macos${{ matrix.suffix }}
           path: build/reports/
           if-no-files-found: ignore
           retention-days: 7
