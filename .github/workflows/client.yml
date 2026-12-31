@@ -1,0 +1,58 @@
+name: Client
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+concurrency:
+  group: client-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Starts the real game, plays through every WorldArchive screen and takes pictures of them.
+  client-test:
+    name: Client test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+
+      - name: Install a virtual display and a software graphics driver
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            xvfb libegl1 libgl1 libgl1-mesa-dri libxcursor1 libxi6 libxkbcommon0 libxrandr2 libxss1
+
+      - name: Run the client test
+        run: xvfb-run -a -s "-screen 0 1920x1080x24 +extension GLX +render -noreset" ./gradlew runClientGameTest
+        # The game draws through Mesa's software driver, which needs EGL in the virtual display, and plays no sound.
+        env:
+          SDL_VIDEO_DRIVER: x11
+          SDL_VIDEO_FORCE_EGL: "1"
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          GALLIUM_DRIVER: llvmpipe
+          SDL_AUDIODRIVER: dummy
+
+      - name: Upload pictures and logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: client-test
+          path: |
+            build/run/clientGameTest/screenshots/
+            build/run/clientGameTest/logs/
+            build/run/clientGameTest/crash-reports/
+          if-no-files-found: warn
+          retention-days: 14
