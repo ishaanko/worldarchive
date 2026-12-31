@@ -106,7 +106,10 @@ one.
 If Git still cannot sign in, or the server refuses the sign-in:
 
 - **macOS:** neither Apple's Git nor Homebrew's opens a window, so run the line in
-  the Terminal app. Git keeps the answer in your keychain.
+  the Terminal app. Git keeps the answer in your keychain. If macOS then asks
+  whether `git-credential-osxkeychain` may use it, enter the password of your Mac
+  and choose **Always Allow**. It asks when the Git in Terminal is not the one that
+  WorldArchive uses.
 - **Linux:** Git forgets the answer without a credential helper. Set one up
   first, such as Git Credential Manager, and choose **Sync** or run the line
   again.
