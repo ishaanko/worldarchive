@@ -296,7 +296,7 @@
     "screen.worldarchive.settings.zip_folder_title": "Choose the ZIP folder",
     "screen.worldarchive.browser.create_world_off": "Backups are off for this world. Turn them on in Settings, on the Worlds tab.",
     "screen.worldarchive.browser.create_no_destination": "No destination takes manual backups. Turn one on in Settings.",
-    "screen.worldarchive.browser.create_git_missing": "Only Git takes manual backups, and Git or Git LFS is missing. Install both, or turn on ZIP backups.",
+    "screen.worldarchive.browser.create_git_missing": "Only Git takes manual backups, and Git or Git LFS is missing. Install what is missing, or turn on ZIP backups.",
     "screen.worldarchive.browser.create_storage_problem": "A backup folder is inside a world, so backups are paused. Choose another folder in Settings.",
     "screen.worldarchive.backup_toast.cancelling": "Cancelling backup...",
     "screen.worldarchive.cleanup.freed": "Freed %s. Backups now use %s.",

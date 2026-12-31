@@ -88,6 +88,7 @@ Two production source sets, split by Minecraft coupling:
 - `src/main`: the engine. Pure Java, zero Minecraft imports. `core` (coordinator, capture, gates), `storage/git` and `storage/zip` (backends), `storage/management` (cleanup and retention), `catalog`, `model`, `config`, `settings` (the settings service, drafts and validation), `importing`, `recovery`, `runtime` (the service graph built from the settings, the open world's backups behind the small `LiveServer` port, and world identity), `ui/model` (screen logic without Minecraft: rows, filters, selections, summaries), and `support` (shared file, JSON, path, and async helpers; it depends on no other WorldArchive package).
 - `src/client`: the Fabric integration. `runtime` (the Fabric event adapter, toasts, navigation, and the screens' facade), `ui` (screens), `settings` (the settings screen and folder picker), `integration` (Mod Menu). New logic goes in `src/main` unless it needs a Minecraft class.
 - `src/test`: plain JUnit tests against `src/main` and client logic. No Minecraft runtime in tests; keep it that way by keeping logic out of `src/client`. The `e2e` package runs the real engine through the production `ServiceGraph` with real Git and real ZIP files (`Engine`, `TestWorld`); prefer it for backup, restore, delete, and cleanup behavior.
+- `src/gametest`: the client test. It starts the real game and plays one story through every WorldArchive screen with the mouse and keyboard (`WorldArchiveClientTest`). It is a mod of its own and never part of the released jar.
 - `src/main/resources/assets/worldarchive/lang`: every user-visible string. New UI text needs a lang entry, not a literal.
 
 Packages have no dependency cycles. The client `ui` package reaches the runtime and the settings only through `BackupClientFacade`.
@@ -95,6 +96,8 @@ Packages have no dependency cycles. The client `ui` package reaches the runtime 
 ## Build and verify
 
 `./gradlew build` is the whole verification story: compile, unit tests, Checkstyle, and the quality gates in `gradle/quality.gradle`. CI runs the same command on Linux, Windows and macOS, so green on your computer can still fail on another system. `./gradlew runClient` starts the game for in-game verification.
+
+`./gradlew runClientGameTest` is the one check outside `build`: it runs the client test, and CI runs it as the `Client test` job, which is not required for a merge. It fails when a step of the story does not work, when a widget lies outside the window or over another in one of three window sizes, when a WorldArchive screen is never looked at, and when the mod logs a warning, an error or a stack trace. Its game folder is `build/run/clientGameTest`, emptied before each run; pictures of every screen are in `screenshots` there and in the `client-test` artifact of the job. It opens a window. Without a display, use the command and the variables in `.github/workflows/client.yml`.
 
 The gates enforce hard ceilings you should design within, not bump into:
 
@@ -109,8 +112,12 @@ The bar for evidence:
 - Tests are few and focused. One end-to-end test through the real engine beats five unit tests of its parts. Unit
   tests are for persisted formats, retention math, hostile input, and races that the engine cannot reach on purpose.
   Never test implementation detail, UI wiring, or that a deleted feature is gone.
+- The client test is for what only the running game can show: a new screen, a new button on a screen of the game, or
+  a flow that crosses Fabric events, screens and worlds. Add a step to its story; do not start a second story. What an
+  engine test can reach belongs in `e2e`, and wording, rare states and every branch of a screen do not belong in it.
+  Wait for a condition, never for a time, and never retry: a test that fails sometimes has a cause to find.
 
-Say what you could not verify. The screens cannot be seen without the game, so when you change one, name exactly what the owner should look at in game. A check on Linux is not a check on Windows, which is where most players are: think about Windows paths, file locks, and names that differ only by case.
+Say what you could not verify. When you change a screen, run the client test, look at its pictures yourself, and name what they do not show, such as a rare state, so that the owner can look at it in game. A check on Linux is not a check on Windows, which is where most players are: think about Windows paths, file locks, and names that differ only by case.
 
 ## Taste
 
