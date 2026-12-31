@@ -19,6 +19,8 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.FileTime;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -31,6 +33,8 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 final class FileSystemBackupCaptureFactoryTest {
     private static final Instant CREATED_AT = Instant.parse("2026-07-17T12:00:00Z");
@@ -241,6 +245,37 @@ final class FileSystemBackupCaptureFactoryTest {
         };
 
         capture(factory(oldFilesWait), () -> Optional.of(WorldTree.afterSave(world)), world).close();
+    }
+
+    /** On exFAT and FAT drives, macOS 26 deletes the copy of "._level.dat" when "level.dat" is created after it. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void theCompanionFilesOfMacOsAreCopiedAfterAllOtherFiles(boolean open) throws Exception {
+        Path world = Files.createDirectory(temporaryDirectory.resolve("world"));
+        Path region = Files.createDirectory(world.resolve("region"));
+        for (Path file : List.of(world.resolve("level.dat"), region.resolve("r.0.0.mca"))) {
+            Files.writeString(file, "main");
+            Files.writeString(file.resolveSibling("._" + file.getFileName()), "companion");
+        }
+        List<String> finished = Collections.synchronizedList(new ArrayList<>());
+        SourceCaptureObserver order = new SourceCaptureObserver() {
+            @Override
+            public void beforeFileCopy(Path relativePath) throws IOException {
+                if (relativePath.getFileName().toString().startsWith("._")
+                        && !finished.containsAll(List.of("level.dat", "r.0.0.mca"))) {
+                    throw new IOException("macOS would delete the copy of " + relativePath);
+                }
+            }
+
+            @Override
+            public void afterFileCopy(Path relativePath) {
+                finished.add(relativePath.getFileName().toString());
+            }
+        };
+
+        capture(factory(order), () -> open ? Optional.of(WorldTree.afterSave(world)) : Optional.empty(), world).close();
+
+        assertEquals(4, finished.size());
     }
 
     @Test
