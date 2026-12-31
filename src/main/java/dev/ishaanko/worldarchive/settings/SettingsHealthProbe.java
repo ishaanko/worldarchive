@@ -35,8 +35,8 @@ public final class SettingsHealthProbe {
         SettingsHealthItem repository = SettingsHealthItem.DISABLED;
         if (request.gitEnabled()) {
             GitToolHealth health = tools();
-            gitTool = toolItem(health.gitVersion(), health.gitFailure(), "Git");
-            lfsTool = toolItem(health.lfsVersion(), health.lfsFailure(), "Git LFS");
+            gitTool = toolItem(health.gitVersion(), health.lfsAvailable() ? health.summary() : "not installed");
+            lfsTool = toolItem(health.lfsVersion(), health.summary());
             repository = folderItem(request.gitRepository(), "repository");
         }
         SettingsHealthItem zip = request.zipEnabled()
@@ -65,12 +65,9 @@ public final class SettingsHealthProbe {
         return checked;
     }
 
-    private static SettingsHealthItem toolItem(Optional<String> version, Optional<String> failure, String label) {
-        if (version.isPresent()) {
-            return new SettingsHealthItem(SettingsHealthItem.Status.HEALTHY, version.get());
-        }
-        String message = failure.filter(value -> !value.isBlank()).orElse(label + " is not installed");
-        return new SettingsHealthItem(SettingsHealthItem.Status.TOOL_MISSING, message);
+    private static SettingsHealthItem toolItem(Optional<String> version, String problem) {
+        return version.map(found -> new SettingsHealthItem(SettingsHealthItem.Status.HEALTHY, found))
+                .orElseGet(() -> new SettingsHealthItem(SettingsHealthItem.Status.TOOL_MISSING, problem));
     }
 
     // Network and FUSE drives often report no free space, so none is not an error.

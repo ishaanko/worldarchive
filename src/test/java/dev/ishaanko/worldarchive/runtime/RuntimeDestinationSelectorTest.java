@@ -31,15 +31,13 @@ final class RuntimeDestinationSelectorTest {
         RuntimeDestinationSelector selector = selector(WorldArchiveConfig.defaults());
         CreateBackupRequest request = request("world", BackupTrigger.MANUAL);
 
-        for (RuntimeDestinationSelector.GitTools tools : RuntimeDestinationSelector.GitTools.values()) {
-            selector.gitTools(tools);
-            boolean available = tools == RuntimeDestinationSelector.GitTools.AVAILABLE;
-            assertEquals(available ? List.of(DestinationType.GIT, DestinationType.ZIP) : List.of(DestinationType.ZIP),
-                    types(selector.select(request)), tools.name());
-            assertTrue(selector.hasConfiguredDestination(request));
-            assertEquals(tools == RuntimeDestinationSelector.GitTools.MISSING
-                    || tools == RuntimeDestinationSelector.GitTools.CHECK_FAILED, selector.warning().isPresent());
-        }
+        assertEquals(List.of(DestinationType.ZIP), types(selector.select(request)));
+        assertTrue(selector.hasConfiguredDestination(request));
+        selector.gitCheck(new RuntimeDestinationSelector.GitCheck(false, Optional.of("Git is missing")));
+        assertEquals(List.of(DestinationType.ZIP), types(selector.select(request)));
+        assertTrue(selector.hasConfiguredDestination(request));
+        selector.gitCheck(new RuntimeDestinationSelector.GitCheck(true, Optional.empty()));
+        assertEquals(List.of(DestinationType.GIT, DestinationType.ZIP), types(selector.select(request)));
     }
 
     @Test

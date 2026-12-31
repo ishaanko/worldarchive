@@ -20,15 +20,24 @@ public record GitToolHealth(
     }
 
     public String summary() {
-        if (!gitAvailable() && !lfsAvailable()) {
-            return "Git and Git LFS are not installed. Install Git with Git LFS and restart the game.";
+        if (available()) {
+            return "Git and Git LFS are available";
         }
-        if (!gitAvailable()) {
-            return "Git is not installed or could not be started. Install Git and make sure it is on PATH.";
+        // Git LFS answers only through Git, so this Git runs, but its version is not good enough.
+        if (lfsAvailable()) {
+            return gitFailure.orElseThrow() + ". Update Git, then restart the game.";
         }
-        if (!lfsAvailable()) {
-            return "Git LFS is not installed. Install Git LFS and restart the game.";
+        return missing(gitAvailable(), SystemGitCommandRunner.isMac());
+    }
+
+    static String missing(boolean hasGit, boolean mac) {
+        String problem = hasGit ? "Git LFS is not installed" : "Git and Git LFS are not installed";
+        String install = hasGit ? "Install Git LFS" : "Install Git with Git LFS";
+        if (mac) {
+            problem += hasGit ? ", and Apple's Git comes without it" : "";
+            install = "Install Homebrew from brew.sh, run \"brew install " + (hasGit ? "" : "git ")
+                    + "git-lfs\" in the Terminal app";
         }
-        return "Git and Git LFS are available";
+        return problem + ". " + install + ", then restart the game. ZIP backups work without Git.";
     }
 }

@@ -24,13 +24,27 @@ cleanup.
 - Fabric API 0.170.0 or newer
 - Java 25
 - Mod Menu (optional)
-- Git 2.29 or newer and Git LFS on `PATH`, for Git backups only
+- Git 2.29 or newer and Git LFS, for Git backups only (on Windows and Linux, on
+  `PATH`)
 - Git LFS 3.8.0 or newer if your Git server has the "pure SSH" protocol for Git
   LFS turned on, as some self-hosted GitLab and Gitea servers do. With an older
   version, each import from such a server adds only one more backup
 
 Without Git or Git LFS, the Git destination turns off and ZIP backups still
-work.
+work. Restart the game after you install them.
+
+### Git on macOS
+
+Apple's Git, which comes with Xcode and its Command Line Tools, does not include
+Git LFS. Install [Homebrew](https://brew.sh), then run this in the Terminal app:
+
+```
+brew install git git-lfs
+```
+
+If you want to keep Apple's Git, `brew install git-lfs` is enough. Git and Git
+LFS from MacPorts and from the [Git LFS installer](https://git-lfs.com) work too.
+You do not have to change `PATH`: WorldArchive looks in the folders these use.
 
 ## Quick start
 
@@ -91,6 +105,8 @@ one.
 
 If Git still cannot sign in, or the server refuses the sign-in:
 
+- **macOS:** neither Apple's Git nor Homebrew's opens a window, so run the line in
+  the Terminal app. Git keeps the answer in your keychain.
 - **Linux:** Git forgets the answer without a credential helper. Set one up
   first, such as Git Credential Manager, and choose **Sync** or run the line
   again.
