@@ -29,6 +29,8 @@ import java.util.stream.Stream;
 // Output goes to files: a helper holding a handle (SSH control master) never holds a command back.
 public final class SystemGitCommandRunner implements GitCommandRunner {
     private static final long TERMINATION_GRACE_MILLIS = 500;
+    private static final long TREE_READ_MILLIS = 20;
+    private static final int TREE_READS = 20;
     private static final long IDLE_CHECK_MILLIS = 250;
     private static final long FAILED_EXIT_WAIT_MILLIS = 100;
     private static final Pattern CREDENTIAL_MANAGER =
@@ -231,15 +233,25 @@ public final class SystemGitCommandRunner implements GitCommandRunner {
         }
     }
 
-    // The tree is read once, while the root still runs, because Git for Windows' launcher and a transport
-    // helper outlive a killed parent. Children are asked first, so Git can remove its lock files.
+    // The tree is read while the root still runs, because Git for Windows' launcher and a transport helper
+    // outlive a killed parent. Children are asked first, so Git can remove its lock files.
     private static void terminate(Process process) {
-        List<ProcessHandle> tree = new ArrayList<>(
-                process.descendants().filter(handle -> !isBrowser(handle, process.pid())).toList());
+        boolean interrupted = Thread.interrupted();
+        Set<ProcessHandle> found = new LinkedHashSet<>();
+        addTree(process, found);
+        // A Git that is still starting its helpers would start one more after the tree was read.
+        int reads = 0;
+        do {
+            try {
+                Thread.sleep(TREE_READ_MILLIS);
+            } catch (InterruptedException exception) {
+                interrupted = true;
+            }
+        } while (addTree(process, found) && !interrupted && ++reads < TREE_READS);
+        List<ProcessHandle> tree = new ArrayList<>(found);
         tree.sort(Comparator.comparingInt((ProcessHandle handle) -> depth(handle, process.pid())).reversed());
         tree.forEach(ProcessHandle::destroy);
         process.destroy();
-        boolean interrupted = Thread.interrupted();
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(TERMINATION_GRACE_MILLIS);
         while (!interrupted
                 && (process.isAlive() || tree.stream().anyMatch(ProcessHandle::isAlive))
@@ -255,6 +267,10 @@ public final class SystemGitCommandRunner implements GitCommandRunner {
         if (interrupted) {
             Thread.currentThread().interrupt();
         }
+    }
+
+    private static boolean addTree(Process process, Set<ProcessHandle> found) {
+        return found.addAll(process.descendants().filter(handle -> !isBrowser(handle, process.pid())).toList());
     }
 
     // Git Credential Manager can be the parent of the player's web browser, which must stay open.

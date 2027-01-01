@@ -17,6 +17,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
@@ -123,6 +125,32 @@ class SystemGitCommandRunnerTest {
         assertFalse(worker.isAlive(), "a cancel must not wait for the silent command to end");
         assertInstanceOf(InterruptedException.class, failure.get());
         assertEventuallyDead(Long.parseLong(Files.readString(childPid)));
+    }
+
+    /** Each cancel comes a little later after the start, so some come just as Git starts its helper. */
+    @Test
+    void aCancelWhileGitStartsAHelperLeavesNoHelperRunning() throws Exception {
+        Path survivors = temporaryDirectory.resolve("survivors");
+        GitCommand command = new GitCommand(
+                List.of("git", "-c", "alias.helper=!(sleep 4; echo helper >> '"
+                        + survivors.toString().replace('\\', '/') + "') & wait", "helper"),
+                WORKING_FOLDER, Map.of(), GitCommand.Input.NONE, Optional.empty(), false, 4_096);
+        try (ExecutorService cancels = Executors.newFixedThreadPool(4)) {
+            for (int cancel = 0; cancel < 100; cancel++) {
+                Duration delay = Duration.ofNanos(10_000L * cancel * cancel);
+                cancels.submit(() -> {
+                    Thread worker = Thread.ofPlatform().start(
+                            () -> assertThrows(InterruptedException.class, () -> runner.run(command)));
+                    Thread.sleep(delay);
+                    worker.interrupt();
+                    return worker.join(Duration.ofSeconds(5));
+                });
+            }
+        }
+
+        Thread.sleep(5_000);
+
+        assertFalse(Files.exists(survivors), "helpers went on after the cancel");
     }
 
     /** Elsewhere than on Windows, a copy of the shell can be Git Credential Manager and its launcher. */
