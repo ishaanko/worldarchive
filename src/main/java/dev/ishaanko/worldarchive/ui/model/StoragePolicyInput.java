@@ -14,9 +14,7 @@ public final class StoragePolicyInput {
     public static Optional<StoragePolicy> parse(String limit, String daily, String weekly, String monthly) {
         try {
             String gibibytes = limit.strip().replace(',', '.');
-            long budgetBytes = gibibytes.isEmpty()
-                    ? 0
-                    : new BigDecimal(gibibytes).multiply(GIBIBYTE).setScale(0, RoundingMode.HALF_UP).longValueExact();
+            long budgetBytes = gibibytes.isEmpty() ? 0 : bytes(new BigDecimal(gibibytes));
             return Optional.of(new StoragePolicy(
                     budgetBytes,
                     Integer.parseInt(daily.strip()),
@@ -27,13 +25,20 @@ public final class StoragePolicyInput {
         }
     }
 
+    /** The shortest number that gives the same limit again, so saving without an edit changes nothing. */
     public static String limitText(StoragePolicy policy) {
         if (!policy.budgetEnabled()) {
             return "";
         }
-        return BigDecimal.valueOf(policy.budgetBytes())
-                .divide(GIBIBYTE, 2, RoundingMode.HALF_UP)
-                .stripTrailingZeros()
-                .toPlainString();
+        BigDecimal exact = BigDecimal.valueOf(policy.budgetBytes()).divide(GIBIBYTE);
+        int decimals = 0;
+        while (bytes(exact.setScale(decimals, RoundingMode.HALF_UP)) != policy.budgetBytes()) {
+            decimals++;
+        }
+        return exact.setScale(decimals, RoundingMode.HALF_UP).toPlainString();
+    }
+
+    private static long bytes(BigDecimal gibibytes) {
+        return gibibytes.multiply(GIBIBYTE).setScale(0, RoundingMode.HALF_UP).longValueExact();
     }
 }

@@ -38,6 +38,10 @@ class TypedInputTest {
         StoragePolicy policy = StoragePolicyInput.parse(" 1,5 ", "7", "4", "12").orElseThrow();
         assertEquals(new StoragePolicy(1_610_612_736L, 7, 4, 12), policy);
         assertEquals("1.5", StoragePolicyInput.limitText(policy));
+        for (String limit : new String[] {"100", "0.0001", "12.3456"}) {
+            assertEquals(limit, StoragePolicyInput.limitText(
+                    StoragePolicyInput.parse(limit, "7", "4", "12").orElseThrow()));
+        }
         StoragePolicy unlimited = StoragePolicyInput.parse("", "7", "4", "12").orElseThrow();
         assertEquals(0, unlimited.budgetBytes());
         assertEquals("", StoragePolicyInput.limitText(unlimited));
