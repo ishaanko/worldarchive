@@ -14,6 +14,8 @@
 - When Git is too old, the message says so instead of that Git is missing.
 - Importing ZIP backups from an exFAT or network drive that a Mac used no longer reports the hidden
   `._` files, which macOS keeps beside each archive, as files that are not backups.
+- After a restore from Select World, Back led to the older world list first. It now leads to the title
+  screen.
 - On the Storage screen, the text about how many backups to keep no longer overlaps the line below it.
   This showed at the size in which Minecraft opens its window.
 - On macOS, the import screen no longer says that a ZIP backup on an exFAT, FAT or HFS+ drive differs

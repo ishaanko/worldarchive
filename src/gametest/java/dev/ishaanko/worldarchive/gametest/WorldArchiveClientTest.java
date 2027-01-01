@@ -164,7 +164,8 @@ public final class WorldArchiveClientTest implements FabricClientGameTest {
                 .flatMap(list -> ((WorldSelectionList) list).getSelectedOpt().stream())
                 .anyMatch(entry -> entry instanceof WorldSelectionList.WorldListEntry world
                         && world.getLevelName().equals("Second Restore")));
-        backToTitle();
+        player.click(text("gui.back"));
+        player.waitFor("the title screen", minecraft -> minecraft.gui.screen() instanceof TitleScreen);
     }
 
     private void changeSettings() {
