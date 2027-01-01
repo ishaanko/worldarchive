@@ -203,6 +203,21 @@ public final class WorldGitSnapshotStore implements BackupBackend {
         return submit(() -> new GitImporter(settings, runner).prepare(remoteUrl));
     }
 
+    /** The found backups that a repository on this computer already holds under another commit. */
+    public CompletionStage<Set<BackupId>> differingImports(List<GitImportCandidate> candidates) {
+        return submit(() -> {
+            Map<BackupId, String> local = new HashMap<>();
+            for (WorldId world : candidates.stream().map(found -> found.manifest().worldId()).collect(Collectors.toSet())) {
+                world(world).snapshots().forEach(snapshot -> local.put(snapshot.backupId(), snapshot.commitId()));
+            }
+            return candidates.stream()
+                    .filter(found -> !found.commitId().equals(
+                            local.getOrDefault(found.manifest().backupId(), found.commitId())))
+                    .map(found -> found.manifest().backupId())
+                    .collect(Collectors.toSet());
+        });
+    }
+
     public CompletionStage<Map<BackupId, GitImportInstallStatus>> installImport(GitPreparedImport prepared,
             List<GitImportCandidate> candidates) {
         Map<WorldId, List<GitImportCandidate>> byWorld = candidates.stream()

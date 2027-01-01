@@ -22,6 +22,8 @@ import dev.ishaanko.worldarchive.model.DestinationType;
 import dev.ishaanko.worldarchive.model.ProgressListener;
 import dev.ishaanko.worldarchive.model.SyncStatus;
 import dev.ishaanko.worldarchive.storage.git.RegionFileBuilder;
+import dev.ishaanko.worldarchive.support.FileSystemSafety;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -161,6 +163,39 @@ class ImportEndToEndTest {
 
         assertEquals(1, summary.added(), summary.message() + " " + preview.issues());
         assertTrue(engine.catalog.find(backupId).isPresent());
+    }
+
+    @Test
+    void aBackupThatIsStillListedOnlyDiffersWhenItsSnapshotIsAnotherOne() throws Exception {
+        Path remote = GitCli.bareRepository(root.resolve("own.git"));
+        Path laptop = root.resolve("laptop");
+        TestWorld world = TestWorld.create(laptop.resolve("saves"), "Own");
+        engine = start(laptop, GitCli.remoteConfig(world, remote, RemoteUpload.EVERY_BACKUP));
+        BackupId listed = uploadBackup(world, 300);
+        BackupId rewritten = uploadBackup(world, 301);
+        BackupId deleted = uploadBackup(world, 302);
+        Path copy = root.resolve("copy.git");
+        GitCli.git(remote, "clone", "--quiet", "--mirror", remote.toString(), copy.toString());
+        FileSystemSafety.deleteTree(copy.resolve("lfs"));
+        Files.move(remote.resolve("lfs"), copy.resolve("lfs"));
+        String branch = GitCli.remoteBranch(copy, rewritten);
+        String message = GitCli.git(copy, "show", "--no-patch", "--format=%B", branch);
+        GitCli.git(copy, "update-ref", branch, GitCli.git(copy, message.getBytes(StandardCharsets.UTF_8),
+                Map.of("GIT_AUTHOR_NAME", "Other", "GIT_AUTHOR_EMAIL", "other@example.invalid",
+                        "GIT_COMMITTER_NAME", "Other", "GIT_COMMITTER_EMAIL", "other@example.invalid",
+                        "GIT_COMMITTER_DATE", GitCli.git(copy, "show", "--no-patch", "--format=%cI", branch).strip()),
+                "commit-tree", branch + "^{tree}").strip());
+        GitCli.git(copy, "update-ref", "refs/heads/main", GitCli.remoteBranch(copy, deleted));
+        engine.delete(deleted, ProgressListener.NO_OP);
+
+        ImportPreview preview = await(engine.imports.previewGit(copy.toString()));
+        ImportSummary summary = engine.importAll(preview);
+
+        assertEquals(Map.of(listed, ImportDisposition.UNCHANGED, rewritten, ImportDisposition.CONFLICT,
+                        deleted, ImportDisposition.ADD),
+                preview.items().stream().collect(Collectors.toMap(
+                        item -> item.manifest().backupId(), item -> item.disposition())), preview.issues().toString());
+        assertEquals(List.of(1, 1, 1), List.of(summary.added(), summary.unchanged(), summary.conflicts()));
     }
 
     /** The backups that need a damaged or missing file sit between good ones, and two of them share the damaged file. */

@@ -110,21 +110,31 @@ public final class FileBackupImportService implements BackupImportService, AutoC
 
     @Override
     public CompletionStage<ImportPreview> previewGit(String remote) {
-        return git.prepareImport(remote).thenApply(fetched -> {
-            try {
-                ImportSourceId sourceId = gitSourceId(fetched.remote());
-                List<BackupRecord> records = fetched.candidates().stream()
-                        .map(candidate -> LocalBackupScan.record(
-                                candidate.manifest(), importedGitCopy(candidate, sourceId)))
-                        .toList();
-                return retain(ImportPreview.Kind.GIT, previewItems(records),
-                        fetched.issues().stream().map(issue -> issue.location() + ": " + issue.message()).toList(),
-                        chosen -> executeGit(fetched, chosen), fetched::close);
-            } catch (IOException | RuntimeException exception) {
-                fetched.close();
-                throw new CompletionException(exception);
-            }
-        });
+        return git.prepareImport(remote).thenCompose(fetched -> git.differingImports(fetched.candidates())
+                // The import compares the commits again and reports a repository that it cannot read.
+                .exceptionally(_ -> Set.of())
+                .thenApply(differing -> previewFetched(fetched, differing)));
+    }
+
+    private ImportPreview previewFetched(GitPreparedImport fetched, Set<BackupId> differing) {
+        try {
+            ImportSourceId sourceId = gitSourceId(fetched.remote());
+            List<BackupRecord> records = fetched.candidates().stream()
+                    .map(candidate -> LocalBackupScan.record(
+                            candidate.manifest(), importedGitCopy(candidate, sourceId)))
+                    .toList();
+            List<ImportPreviewItem> items = previewItems(records).stream()
+                    .map(item -> differing.contains(item.manifest().backupId())
+                            ? new ImportPreviewItem(item.manifest(), ImportDisposition.CONFLICT)
+                            : item)
+                    .toList();
+            return retain(ImportPreview.Kind.GIT, items,
+                    fetched.issues().stream().map(issue -> issue.location() + ": " + issue.message()).toList(),
+                    chosen -> executeGit(fetched, chosen), fetched::close);
+        } catch (IOException | RuntimeException exception) {
+            fetched.close();
+            throw new CompletionException(exception);
+        }
     }
 
     @Override
