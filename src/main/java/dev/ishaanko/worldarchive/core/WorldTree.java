@@ -14,32 +14,59 @@ import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
 import java.util.stream.IntStream;
 
-/** One walk of a world folder. It refuses whatever another operating system could not restore, naming the path. */
-public record WorldTree(List<Folder> folders, List<SourceFile> files, long byteCount, FileTime newestModified) {
+/**
+ * One walk of a world folder. It refuses whatever another operating system could not restore, naming the path.
+ *
+ * @param hiddenWritesAfter the second of the save, on a disk that does not show the time of a write to an open file
+ */
+public record WorldTree(
+        List<Folder> folders, List<SourceFile> files, long byteCount, FileTime newestModified,
+        Optional<Instant> hiddenWritesAfter) {
     /** File times advance in steps of up to 16 ms on Windows, and of up to 2 seconds on FAT32 and other old disks. */
     private static final long CLOCK_STEP_MILLIS = 20;
     private static final long COARSE_CLOCK_STEP_MILLIS = 2_000;
     private static final int STATE_READERS = 8;
+    private static final boolean MAC = System.getProperty("os.name").startsWith("Mac");
 
     /** Call it on the server thread right after a full save, so the game cannot write before every file is read. */
     public static WorldTree afterSave(Path world) throws IOException, InterruptedException {
+        return afterSave(world, hidesWritesToOpenFiles(world));
+    }
+
+    static WorldTree afterSave(Path world, boolean hidesWrites) throws IOException, InterruptedException {
+        Instant saved = Instant.now().truncatedTo(ChronoUnit.SECONDS);
         // A write after the pause has a later time than the save's own writes.
         Thread.sleep(CLOCK_STEP_MILLIS);
         WorldTree listed = scan(world);
         if (listed.files.stream().allMatch(file -> file.state().modified().toInstant().getNano() == 0)) {
             Thread.sleep(COARSE_CLOCK_STEP_MILLIS);
         }
+        if (hidesWrites) {
+            // A region file holds the second of each chunk's last write, so later writes must fall in a later second.
+            Thread.sleep(Duration.between(Instant.now(), saved.plusSeconds(1)));
+        }
         SourceFile[] files = listed.files.toArray(SourceFile[]::new);
         ParallelWork.forEach(IntStream.range(0, files.length).boxed().toList(), STATE_READERS, index ->
                 files[index] = new SourceFile(
                         files[index].path(), files[index].portablePath(), FileState.read(files[index])));
-        return new WorldTree(listed.folders, List.of(files), listed.byteCount, listed.newestModified);
+        return new WorldTree(listed.folders, List.of(files), listed.byteCount, listed.newestModified,
+                hidesWrites ? Optional.of(saved) : Optional.empty());
+    }
+
+    /** macOS 15 shows the time of a write on exFAT and FAT only once the file is closed, and the game keeps it open. */
+    private static boolean hidesWritesToOpenFiles(Path world) throws IOException {
+        return MAC && Set.of("exfat", "msdos").contains(Files.getFileStore(world).type());
     }
 
     static WorldTree scan(Path world) throws IOException {
@@ -49,7 +76,8 @@ public record WorldTree(List<Folder> folders, List<SourceFile> files, long byteC
                 .comparingInt((Folder folder) -> depth(folder.portablePath()))
                 .thenComparing(Folder::portablePath));
         scanner.files.sort(Comparator.comparing(SourceFile::portablePath));
-        return new WorldTree(scanner.folders, scanner.files, scanner.byteCount, scanner.newestModified);
+        return new WorldTree(
+                scanner.folders, scanner.files, scanner.byteCount, scanner.newestModified, Optional.empty());
     }
 
     void requireUnchanged(WorldTree later) throws CaptureChangedException {
@@ -84,9 +112,6 @@ public record WorldTree(List<Folder> folders, List<SourceFile> files, long byteC
     }
 
     record FileState(Object fileKey, long size, FileTime modified, FileTime created) {
-        /** On macOS, setting an older modification time can move the creation time. */
-        private static final boolean IGNORE_CREATION_TIME = System.getProperty("os.name").startsWith("Mac");
-
         static FileState of(BasicFileAttributes attributes) {
             return new FileState(
                     attributes.fileKey(),
@@ -117,8 +142,9 @@ public record WorldTree(List<Folder> folders, List<SourceFile> files, long byteC
                     && created.equals(other.created);
         }
 
+        /** On macOS, setting an older modification time can move the creation time. */
         private static FileTime creationTime(BasicFileAttributes attributes) {
-            return IGNORE_CREATION_TIME ? FileTime.fromMillis(0) : attributes.creationTime();
+            return MAC ? FileTime.fromMillis(0) : attributes.creationTime();
         }
     }
 
