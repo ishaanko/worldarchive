@@ -238,16 +238,19 @@ public final class SystemGitCommandRunner implements GitCommandRunner {
     private static void terminate(Process process) {
         boolean interrupted = Thread.interrupted();
         List<ProcessHandle> tree = new ArrayList<>(List.of(process.toHandle()));
+        List<ProcessHandle> starters = new ArrayList<>();
         try {
             holdTree(process, tree);
             tree.sort(Comparator.comparingInt((ProcessHandle handle) -> depth(handle, process.pid())).reversed());
+            starters.addAll(tree.stream().filter(handle -> !isCredentialManager(handle)).toList());
             tree.forEach(ProcessHandle::destroy);
             signal("CONT", tree);
         } catch (InterruptedException exception) {
             interrupted = true;
         }
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(TERMINATION_GRACE_MILLIS);
-        while (!interrupted && tree.stream().anyMatch(ProcessHandle::isAlive) && System.nanoTime() < deadline) {
+        while (!interrupted && (destroyLateChildren(starters, tree) || tree.stream().anyMatch(ProcessHandle::isAlive))
+                && System.nanoTime() < deadline) {
             try {
                 Thread.sleep(10);
             } catch (InterruptedException exception) {
@@ -264,8 +267,7 @@ public final class SystemGitCommandRunner implements GitCommandRunner {
 
     /**
      * A process can start another one after the tree was read, which would then outlive the cancel. A stopped process
-     * cannot, so each is stopped before its children are read. Windows cannot stop one: there, a read that finds
-     * nothing new has to do.
+     * cannot, so each is stopped before its children are read. Windows cannot stop one, and has destroyLateChildren.
      */
     private static void holdTree(Process process, List<ProcessHandle> tree) throws InterruptedException {
         List<ProcessHandle> added = List.copyOf(tree);
@@ -277,6 +279,18 @@ public final class SystemGitCommandRunner implements GitCommandRunner {
                     .toList();
             tree.addAll(added);
         }
+    }
+
+    // Windows still names the parent of a process when that parent is dead. Elsewhere this finds nothing.
+    private static boolean destroyLateChildren(List<ProcessHandle> starters, List<ProcessHandle> tree) {
+        List<ProcessHandle> late = starters.stream()
+                .flatMap(ProcessHandle::children)
+                .filter(child -> !tree.contains(child))
+                .toList();
+        tree.addAll(late);
+        starters.addAll(late.stream().filter(child -> !isCredentialManager(child)).toList());
+        late.forEach(ProcessHandle::destroy);
+        return !late.isEmpty();
     }
 
     private static void signal(String name, List<ProcessHandle> processes) throws InterruptedException {
