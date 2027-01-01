@@ -131,12 +131,15 @@ class SystemGitCommandRunnerTest {
         assertEventuallyDead(Long.parseLong(Files.readString(childPid)));
     }
 
-    /** Each cancel comes a little later after the start, so some come just as Git starts its helper. */
+    /**
+     * Each cancel comes a little later after the start, so some come just as Git starts its helper. A cancel stops the
+     * sleep before its shell, so the shell writes only after a sleep that was not stopped.
+     */
     @Test
     void aCancelWhileGitStartsAHelperLeavesNoHelperRunning() throws Exception {
         Path survivors = temporaryDirectory.resolve("survivors");
         GitCommand command = new GitCommand(
-                List.of("git", "-c", "alias.helper=!(sleep 4; echo helper >> '"
+                List.of("git", "-c", "alias.helper=!(sleep 4 && echo helper >> '"
                         + survivors.toString().replace('\\', '/') + "') & wait", "helper"),
                 WORKING_FOLDER, Map.of(), GitCommand.Input.NONE, Optional.empty(), false, 4_096);
         List<Future<Throwable>> ends = new ArrayList<>();
