@@ -36,7 +36,7 @@ final class CleanupPreviewScreen extends ColumnScreen {
         addTitle(9);
         addText(Component.translatable(plan.items().isEmpty()
                 ? "screen.worldarchive.cleanup.nothing"
-                : "screen.worldarchive.cleanup.choose"), 31, 2);
+                : "screen.worldarchive.cleanup.choose"), 31, 3);
         int fitting = Math.min(7, (height - 132) / ROW_HEIGHT);
         Paging paging = addPage(plan.items(), page, fitting, 72, ROW_HEIGHT, (item, y) -> {
             Component label = Widgets.checkbox(
@@ -61,7 +61,7 @@ final class CleanupPreviewScreen extends ColumnScreen {
                             ? "screen.worldarchive.cleanup.select_more"
                             : "screen.worldarchive.cleanup.rest_protected"));
         }
-        addLine(total.withStyle(reached ? ChatFormatting.GRAY : ChatFormatting.YELLOW), height - 52, 16);
+        addText(total.withStyle(reached ? ChatFormatting.GRAY : ChatFormatting.YELLOW), height - 49, 2);
 
         List<Button> buttons = new ArrayList<>(Widgets.pageButtons(paging, index -> {
             page = index;

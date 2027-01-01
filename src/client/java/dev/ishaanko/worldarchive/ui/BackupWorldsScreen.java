@@ -108,13 +108,10 @@ public final class BackupWorldsScreen extends ColumnScreen {
     private static Component worldLabel(BackupWorldEntry entry, boolean review) {
         BackupWorldContext world = entry.context();
         Component name = Component.literal(world.displayName() + " [" + world.worldId().displayCode() + "]");
-        Component count = entry.backupCount() == 1
-                ? Component.translatable("screen.worldarchive.worlds.one_backup")
-                : Component.translatable("screen.worldarchive.worlds.backups", entry.backupCount());
         MutableComponent label = entry.recoveryOnly()
                 ? Component.translatable("screen.worldarchive.worlds.archived", name)
                 : name.copy();
-        label.append(BackupText.SEPARATOR).append(count);
+        label.append(BackupText.SEPARATOR).append(Widgets.backupCount(entry.backupCount()));
         entry.lastBackupAt().ifPresent(last -> label.append(BackupText.SEPARATOR + BackupText.dateTime(last)));
         if (review) {
             label.append(BackupText.SEPARATOR).append(Component.translatable("screen.worldarchive.worlds.review"));
@@ -135,7 +132,7 @@ public final class BackupWorldsScreen extends ColumnScreen {
         buttons.add(Widgets.button(Component.translatable("screen.worldarchive.worlds.done"), this::onClose));
         int buttonWidth = Math.min(MAXIMUM_FOOTER_BUTTON_WIDTH, (contentWidth() - Widgets.GAP * 4) / 5);
         int rowWidth = buttonWidth * 5 + Widgets.GAP * 4;
-        Widgets.row(left() + (contentWidth() - rowWidth) / 2, height - 28, rowWidth, buttons);
+        Widgets.row(font, left() + (contentWidth() - rowWidth) / 2, height - 28, rowWidth, buttons);
         buttons.forEach(this::addRenderableWidget);
     }
 }

@@ -34,8 +34,8 @@ import java.util.function.UnaryOperator;
 // The settings screen's fields as the player typed them. Not thread-safe: hand another thread a copy.
 public final class SettingsDraft {
     private static final int MESSAGE_LIMIT = 512;
-    private static final String GIT_REPOSITORY_LABEL = "Local repository root";
-    private static final String ZIP_FOLDER_LABEL = "Archive folder";
+    private static final String GIT_REPOSITORY_LABEL = "Git folder";
+    private static final String ZIP_FOLDER_LABEL = "ZIP folder";
     private static final String REQUIRED_WHILE_ENABLED = " is required while this destination is enabled";
     private static final String UNCHECKED_DESTINATION = "The destination path could not be validated";
     private static final boolean WINDOWS = File.separatorChar == '\\';

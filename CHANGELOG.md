@@ -20,6 +20,10 @@
   from the listed one because its world or label has an accent.
 - After the window or the GUI scale changed, the upper buttons of Select World moved apart, and in a
   small window Create New World was partly outside. They now stay together.
+- In a small window, the cleanup warning, the Import Selected button and several other texts were cut
+  off. They now fit.
+- The backup list says "1 backup" instead of "1 backups", and the Storage screen no longer says that
+  a limit is both reached and near.
 - On macOS, unfinished restores and unfinished ZIP files with an accent in a name no longer stay
   behind on an exFAT drive.
 - On macOS 26, a world on an exFAT or FAT drive can be backed up again when macOS keeps `._` files

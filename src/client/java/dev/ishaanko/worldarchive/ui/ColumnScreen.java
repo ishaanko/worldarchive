@@ -64,7 +64,7 @@ abstract class ColumnScreen extends Screen {
     }
 
     final void addButtonRow(int y, List<Button> buttons) {
-        Widgets.row(left(), y, contentWidth(), buttons);
+        Widgets.row(font, left(), y, contentWidth(), buttons);
         buttons.forEach(this::addRenderableWidget);
     }
 

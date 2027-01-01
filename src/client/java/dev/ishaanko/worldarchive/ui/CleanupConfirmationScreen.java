@@ -47,8 +47,8 @@ final class CleanupConfirmationScreen extends ColumnScreen {
     @Override
     protected void init() {
         addTitle(9);
-        addLine(Component.translatable("screen.worldarchive.cleanup.confirm_warning").withStyle(ChatFormatting.RED),
-                31, 18);
+        addText(Component.translatable("screen.worldarchive.cleanup.confirm_warning").withStyle(ChatFormatting.RED),
+                31, 2);
         int fitting = Math.min(6, (height - 142) / ROW_HEIGHT);
         Paging paging = addPage(items, page, fitting, 56, ROW_HEIGHT, (item, y) -> addLine(
                 Component.literal(CleanupPreviewScreen.row(plan, item)), y, 20)

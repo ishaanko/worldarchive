@@ -204,9 +204,13 @@ final class StorageScreen extends ColumnScreen {
             weekly = Integer.toString(policy.weeklyCopies());
             monthly = Integer.toString(policy.monthlyCopies());
         }
-        status = loaded.cleanupReviewRecommended()
-                ? Component.translatable("screen.worldarchive.storage.near_limit").withStyle(ChatFormatting.YELLOW)
-                : gray("screen.worldarchive.storage.up_to_date");
+        if (!loaded.cleanupReviewRecommended()) {
+            status = gray("screen.worldarchive.storage.up_to_date");
+        } else {
+            status = Component.translatable(loaded.forecast().state() == StorageForecast.State.REACHED
+                    ? "screen.worldarchive.storage.limit_reached"
+                    : "screen.worldarchive.storage.near_limit").withStyle(ChatFormatting.YELLOW);
+        }
         rebuildWidgets();
     }
 
