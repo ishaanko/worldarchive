@@ -12,6 +12,7 @@ import dev.ishaanko.worldarchive.model.CaptureProgressListener;
 import dev.ishaanko.worldarchive.model.WorldId;
 import dev.ishaanko.worldarchive.support.Digests;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -245,6 +246,52 @@ final class FileSystemBackupCaptureFactoryTest {
         };
 
         capture(factory(oldFilesWait), () -> Optional.of(WorldTree.afterSave(world)), world).close();
+    }
+
+    /**
+     * On exFAT and FAT drives, macOS 15 shows the time of a write only once the game closes the file, so the test puts
+     * the time back after each write. The game writes one file after the first save, and the other with the second save.
+     */
+    @Test
+    void aChunkWriteThatTheFileTimeDoesNotShowIsNotMixedIntoTheSave() throws Exception {
+        Path world = Files.createDirectory(temporaryDirectory.resolve("world"));
+        Path entities = Files.createDirectory(world.resolve("entities")).resolve("r.0.0.mca");
+        Path region = Files.createDirectory(world.resolve("region")).resolve("r.0.0.mca");
+        for (Path file : List.of(entities, region)) {
+            Files.write(file, new byte[3 * 4_096]);
+            writeChunkUnseen(file, 1);
+        }
+        AtomicInteger saves = new AtomicInteger();
+        WorldSaver saver = () -> {
+            if (saves.incrementAndGet() == 2) {
+                writeChunkUnseen(entities, 2);
+            }
+            return Optional.of(WorldTree.afterSave(world, true));
+        };
+        SourceCaptureObserver writeAfterTheFirstSave = new SourceCaptureObserver() {
+            @Override
+            public void beforeFileCopy(Path relativePath) throws IOException {
+                if (relativePath.startsWith("region") && saves.get() == 1) {
+                    writeChunkUnseen(region, 2);
+                }
+            }
+        };
+
+        try (CapturedBackup captured = capture(factory(writeAfterTheFirstSave), saver, world)) {
+            assertEquals(2, saves.get());
+            for (String file : List.of("entities/r.0.0.mca", "region/r.0.0.mca")) {
+                assertEquals(2, Files.readAllBytes(captured.capture().worldDirectory().resolve(file))[2 * 4_096], file);
+            }
+        }
+    }
+
+    private static void writeChunkUnseen(Path region, int contents) throws IOException {
+        FileTime shown = Files.getLastModifiedTime(region);
+        ByteBuffer bytes = ByteBuffer.wrap(Files.readAllBytes(region));
+        bytes.putInt(4_096, (int) Instant.now().getEpochSecond());
+        bytes.put(2 * 4_096, (byte) contents);
+        Files.write(region, bytes.array());
+        Files.setLastModifiedTime(region, shown);
     }
 
     /** On exFAT and FAT drives, macOS 26 deletes the copy of "._level.dat" when "level.dat" is created after it. */

@@ -28,6 +28,8 @@
   behind on an exFAT drive.
 - On macOS 26, a world on an exFAT or FAT drive can be backed up again when macOS keeps `._` files
   beside its files. Every backup of such a world failed with "This file or folder does not exist".
+- On macOS 15, a backup of an open world on an exFAT or FAT drive could mix chunks from slightly
+  different moments. The game now pauses for up to a second at the start of such a backup.
 
 ## 0.7.0 (2026-12-31)
 

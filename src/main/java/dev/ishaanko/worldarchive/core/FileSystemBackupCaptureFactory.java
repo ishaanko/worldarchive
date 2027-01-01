@@ -16,6 +16,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InterruptedIOException;
 import java.io.OutputStream;
+import java.nio.ByteBuffer;
+import java.nio.IntBuffer;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
@@ -38,6 +40,7 @@ import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 /**
@@ -46,6 +49,7 @@ import java.util.stream.Stream;
  */
 public final class FileSystemBackupCaptureFactory {
     private static final int MAXIMUM_ATTEMPTS = 3;
+    private static final int REGION_TABLE_BYTES = 4_096;
     private static final Duration RECENT = Duration.ofSeconds(10);
     private static final int WORKERS = Math.min(4, Runtime.getRuntime().availableProcessors());
     private final CaptureWorkspace workspace;
@@ -250,7 +254,7 @@ public final class FileSystemBackupCaptureFactory {
             Comparator<SourceFile> newestFirst =
                     Comparator.comparing((SourceFile file) -> file.state().modified()).reversed();
             for (List<SourceFile> turn : turns(saved.files().stream().sorted(newestFirst))) {
-                ParallelWork.forEach(turn, WORKERS, file -> copyAsSaved(file, progress));
+                ParallelWork.forEach(turn, WORKERS, file -> copyAsSaved(file, saved.hiddenWritesAfter(), progress));
             }
             return inventory(saved);
         }
@@ -269,20 +273,37 @@ public final class FileSystemBackupCaptureFactory {
         }
 
         /** Read twice, because a file that the game keeps open can show a write late in its time. */
-        private void copyAsSaved(SourceFile file, ByteProgress progress) throws IOException, InterruptedException {
+        private void copyAsSaved(SourceFile file, Optional<Instant> hiddenWritesAfter, ByteProgress progress)
+                throws IOException, InterruptedException {
+            boolean hidesWrites = hiddenWritesAfter.isPresent() && file.portablePath().endsWith(".mca");
             CopiedFile existing = copies.get(file.portablePath());
-            if (existing == null || !existing.source().equals(file.state())) {
+            if (hidesWrites || existing == null || !existing.source().equals(file.state())) {
                 Instant statedAt = Instant.now();
                 Digest copied = copy(file);
                 if (!read(file).equals(copied)
                         || !FileState.read(file).equals(file.state())
-                        || copied.size() != file.state().size()) {
+                        || copied.size() != file.state().size()
+                        || hidesWrites && chunkWrittenAfter(hiddenWritesAfter.get(), file)) {
                     throw written(file);
                 }
                 copies.put(file.portablePath(),
                         new CopiedFile(file.state(), statedAt, copied.size(), copied.sha256()));
             }
             progress.add(file.state().size());
+        }
+
+        /** The second 4 KiB of a region file hold when each chunk was written, in seconds. */
+        private boolean chunkWrittenAfter(Instant save, SourceFile file) throws IOException {
+            byte[] header;
+            try (InputStream copy = Files.newInputStream(PortablePath.resolveInside(staging, file.portablePath()))) {
+                header = copy.readNBytes(2 * REGION_TABLE_BYTES);
+            }
+            // A later time than now is not from this game: the clock was wrong when the chunk was written.
+            long now = Instant.now().getEpochSecond();
+            IntBuffer times = ByteBuffer.wrap(header).asIntBuffer();
+            return IntStream.range(REGION_TABLE_BYTES / Integer.BYTES, times.limit())
+                    .mapToLong(index -> Integer.toUnsignedLong(times.get(index)))
+                    .anyMatch(written -> written > save.getEpochSecond() && written <= now);
         }
 
         private WorldInventory copyClosed() throws IOException, InterruptedException {
