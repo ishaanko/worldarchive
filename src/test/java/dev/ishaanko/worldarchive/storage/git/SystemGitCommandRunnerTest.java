@@ -17,8 +17,12 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
@@ -135,17 +139,21 @@ class SystemGitCommandRunnerTest {
                 List.of("git", "-c", "alias.helper=!(sleep 4; echo helper >> '"
                         + survivors.toString().replace('\\', '/') + "') & wait", "helper"),
                 WORKING_FOLDER, Map.of(), GitCommand.Input.NONE, Optional.empty(), false, 4_096);
+        List<Future<Throwable>> ends = new ArrayList<>();
         try (ExecutorService cancels = Executors.newFixedThreadPool(4)) {
             for (int cancel = 0; cancel < 100; cancel++) {
                 Duration delay = Duration.ofNanos(10_000L * cancel * cancel);
-                cancels.submit(() -> {
-                    Thread worker = Thread.ofPlatform().start(
-                            () -> assertThrows(InterruptedException.class, () -> runner.run(command)));
+                ends.add(cancels.submit(() -> {
+                    FutureTask<GitCommandResult> run = new FutureTask<>(() -> runner.run(command));
+                    Thread worker = Thread.ofPlatform().start(run);
                     Thread.sleep(delay);
                     worker.interrupt();
-                    return worker.join(Duration.ofSeconds(5));
-                });
+                    return assertThrows(ExecutionException.class, () -> run.get(5, TimeUnit.SECONDS)).getCause();
+                }));
             }
+        }
+        for (Future<Throwable> end : ends) {
+            assertInstanceOf(InterruptedException.class, end.get());
         }
 
         Thread.sleep(5_000);
