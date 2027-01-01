@@ -237,25 +237,17 @@ public final class SystemGitCommandRunner implements GitCommandRunner {
     // outlive a killed parent. Children are asked first, so Git can remove its lock files.
     private static void terminate(Process process) {
         boolean interrupted = Thread.interrupted();
-        Set<ProcessHandle> found = new LinkedHashSet<>();
-        addTree(process, found);
-        // A Git that is still starting its helpers would start one more after the tree was read.
-        int reads = 0;
-        do {
-            try {
-                Thread.sleep(TREE_READ_MILLIS);
-            } catch (InterruptedException exception) {
-                interrupted = true;
-            }
-        } while (addTree(process, found) && !interrupted && ++reads < TREE_READS);
-        List<ProcessHandle> tree = new ArrayList<>(found);
-        tree.sort(Comparator.comparingInt((ProcessHandle handle) -> depth(handle, process.pid())).reversed());
-        tree.forEach(ProcessHandle::destroy);
-        process.destroy();
+        List<ProcessHandle> tree = new ArrayList<>(List.of(process.toHandle()));
+        try {
+            holdTree(process, tree);
+            tree.sort(Comparator.comparingInt((ProcessHandle handle) -> depth(handle, process.pid())).reversed());
+            tree.forEach(ProcessHandle::destroy);
+            signal("CONT", tree);
+        } catch (InterruptedException exception) {
+            interrupted = true;
+        }
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(TERMINATION_GRACE_MILLIS);
-        while (!interrupted
-                && (process.isAlive() || tree.stream().anyMatch(ProcessHandle::isAlive))
-                && System.nanoTime() < deadline) {
+        while (!interrupted && tree.stream().anyMatch(ProcessHandle::isAlive) && System.nanoTime() < deadline) {
             try {
                 Thread.sleep(10);
             } catch (InterruptedException exception) {
@@ -263,14 +255,45 @@ public final class SystemGitCommandRunner implements GitCommandRunner {
             }
         }
         tree.stream().filter(ProcessHandle::isAlive).forEach(ProcessHandle::destroyForcibly);
+        // Only now: this closes the pipes, which waits for a process that is stopped or does not read its input.
         process.destroyForcibly();
         if (interrupted) {
             Thread.currentThread().interrupt();
         }
     }
 
-    private static boolean addTree(Process process, Set<ProcessHandle> found) {
-        return found.addAll(process.descendants().filter(handle -> !isBrowser(handle, process.pid())).toList());
+    /**
+     * A process can start another one after the tree was read, which would then outlive the cancel. A stopped process
+     * cannot, so each is stopped before its children are read. Windows cannot stop one: there, a read that finds
+     * nothing new has to do.
+     */
+    private static void holdTree(Process process, List<ProcessHandle> tree) throws InterruptedException {
+        List<ProcessHandle> added = List.copyOf(tree);
+        for (int reads = 0; reads < TREE_READS && !added.isEmpty(); reads++) {
+            signal("STOP", added);
+            Thread.sleep(TREE_READ_MILLIS);
+            added = process.descendants()
+                    .filter(handle -> !tree.contains(handle) && !isBrowser(handle, process.pid()))
+                    .toList();
+            tree.addAll(added);
+        }
+    }
+
+    private static void signal(String name, List<ProcessHandle> processes) throws InterruptedException {
+        if (File.separatorChar == '\\') {
+            return;
+        }
+        List<String> command = new ArrayList<>(List.of("kill", "-" + name));
+        processes.forEach(handle -> command.add(Long.toString(handle.pid())));
+        try {
+            new ProcessBuilder(command)
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                    .redirectError(ProcessBuilder.Redirect.DISCARD)
+                    .start()
+                    .waitFor();
+        } catch (IOException _) {
+            // Without the kill program, the tree is only as complete as on Windows.
+        }
     }
 
     // Git Credential Manager can be the parent of the player's web browser, which must stay open.
