@@ -1,5 +1,6 @@
 package dev.ishaanko.worldarchive.catalog;
 
+import dev.ishaanko.worldarchive.model.ArtifactOwnership;
 import dev.ishaanko.worldarchive.model.BackupRecord;
 import dev.ishaanko.worldarchive.model.DestinationResult;
 import dev.ishaanko.worldarchive.model.DestinationType;
@@ -37,9 +38,11 @@ public record CatalogMergeResult(CatalogMergeStatus status, BackupRecord record)
         return new CatalogMergeResult(CatalogMergeStatus.MERGED, merged);
     }
 
+    /** In WorldArchive's own folders the ID alone names the copy, whether it was made there or imported. */
     private static boolean sameArtifact(DestinationResult known, DestinationResult candidate) {
+        boolean bothOwn = known.ownership() != ArtifactOwnership.EXTERNAL
+                && candidate.ownership() != ArtifactOwnership.EXTERNAL;
         return known.artifactId().equals(candidate.artifactId())
-                && known.ownership() == candidate.ownership()
-                && known.importSourceId().equals(candidate.importSourceId());
+                && (bothOwn || known.importSourceId().equals(candidate.importSourceId()));
     }
 }

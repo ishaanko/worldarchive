@@ -18,6 +18,8 @@
   This showed at the size in which Minecraft opens its window.
 - On macOS, the import screen no longer says that a ZIP backup on an exFAT, FAT or HFS+ drive differs
   from the listed one because its world or label has an accent.
+- Importing from a Git repository no longer says that a backup differs from the listed one when both
+  are the same snapshot.
 - After the window or the GUI scale changed, the upper buttons of Select World moved apart, and in a
   small window Create New World was partly outside. They now stay together.
 - On macOS, unfinished restores and unfinished ZIP files with an accent in a name no longer stay
