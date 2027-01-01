@@ -81,6 +81,8 @@ tasks.withType(Test).configureEach {
     maxParallelForks = providers.gradleProperty('testProcesses').map { it as int }
             .getOrElse(Math.max(1, Runtime.runtime.availableProcessors().intdiv(4)))
     systemProperty 'java.io.tmpdir', file(System.getProperty('java.io.tmpdir')).canonicalPath
+    // Git reads git/config there. The mod takes every GIT_ variable away from Git, so one of those would not reach it.
+    environment 'XDG_CONFIG_HOME', file('src/test/config').path
 }
 
 java {
