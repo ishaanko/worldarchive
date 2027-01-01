@@ -192,9 +192,9 @@ public final class BackupBrowserScreen extends ColumnScreen {
         int selected = selection.rows(matching).size();
         Component summary = selected == 0
                 ? Component.translatable("screen.worldarchive.browser.page",
-                        paging.pageIndex() + 1, paging.pageCount(), matching.size())
+                        paging.pageIndex() + 1, paging.pageCount(), Widgets.backupCount(matching.size()))
                 : Component.translatable("screen.worldarchive.browser.page_selected",
-                        paging.pageIndex() + 1, paging.pageCount(), matching.size(), selected);
+                        paging.pageIndex() + 1, paging.pageCount(), selected, matching.size());
         addRenderableWidget(new StringWidget(
                 left() + buttonWidth + 4, y, contentWidth() - buttonWidth * 2 - 8, 18, summary, font));
     }

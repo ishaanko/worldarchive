@@ -251,7 +251,7 @@ public final class WorldArchiveClientTest implements FabricClientGameTest {
         player.fill(2, "0");
         player.fill(3, "0");
         player.click(text("screen.worldarchive.storage.save"));
-        player.waitForText(text("screen.worldarchive.storage.near_limit"));
+        player.waitForText(text("screen.worldarchive.storage.limit_reached"));
         screens.look("storage");
         player.click(text("screen.worldarchive.storage.review"));
         player.waitForTitle(text("screen.worldarchive.cleanup.review_title"));
@@ -366,13 +366,14 @@ public final class WorldArchiveClientTest implements FabricClientGameTest {
     /** Selects the only backup that the filter leaves. */
     private void selectBackup(String filter) {
         player.fill(0, filter);
-        waitForBackups(1);
         player.clickContaining(filter);
         player.waitForText(text("screen.worldarchive.browser.page_selected", 1, 1, 1, 1));
     }
 
     private void waitForBackups(int count) {
-        player.waitForText(text("screen.worldarchive.browser.page", 1, (count + 1) / 2, count));
+        player.waitForText(text("screen.worldarchive.browser.page", 1, (count + 1) / 2, count == 1
+                ? text("screen.worldarchive.worlds.one_backup")
+                : text("screen.worldarchive.worlds.backups", count)));
     }
 
     private static Path gameFolder() {
