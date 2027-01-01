@@ -238,26 +238,34 @@ public final class SystemGitCommandRunner implements GitCommandRunner {
     private static void terminate(Process process) {
         boolean interrupted = Thread.interrupted();
         List<ProcessHandle> tree = new ArrayList<>(List.of(process.toHandle()));
-        List<ProcessHandle> starters = new ArrayList<>();
+        List<ProcessHandle> managers = new ArrayList<>();
         try {
             holdTree(process, tree);
             tree.sort(Comparator.comparingInt((ProcessHandle handle) -> depth(handle, process.pid())).reversed());
-            starters.addAll(tree.stream().filter(handle -> !isCredentialManager(handle)).toList());
+            managers.addAll(tree.stream().filter(SystemGitCommandRunner::isCredentialManager).toList());
             tree.forEach(ProcessHandle::destroy);
             signal("CONT", tree);
         } catch (InterruptedException exception) {
             interrupted = true;
         }
-        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(TERMINATION_GRACE_MILLIS);
-        while (!interrupted && (destroyLateChildren(starters, tree) || tree.stream().anyMatch(ProcessHandle::isAlive))
-                && System.nanoTime() < deadline) {
+        List<ProcessHandle> running = new ArrayList<>(tree);
+        long lastEnd = System.nanoTime();
+        while (!interrupted && !running.isEmpty()
+                && System.nanoTime() - lastEnd < TimeUnit.MILLISECONDS.toNanos(TERMINATION_GRACE_MILLIS)) {
+            List<ProcessHandle> ended = running.stream().filter(handle -> !handle.isAlive()).toList();
+            if (!ended.isEmpty()) {
+                running.removeAll(ended);
+                running.addAll(destroyLateChildren(ended, managers, tree));
+                lastEnd = System.nanoTime();
+                continue;
+            }
             try {
                 Thread.sleep(10);
             } catch (InterruptedException exception) {
                 interrupted = true;
             }
         }
-        tree.stream().filter(ProcessHandle::isAlive).forEach(ProcessHandle::destroyForcibly);
+        running.forEach(ProcessHandle::destroyForcibly);
         // Only now: this closes the pipes, which waits for a process that is stopped or does not read its input.
         process.destroyForcibly();
         if (interrupted) {
@@ -281,16 +289,19 @@ public final class SystemGitCommandRunner implements GitCommandRunner {
         }
     }
 
-    // Windows still names the parent of a process when that parent is dead. Elsewhere this finds nothing.
-    private static boolean destroyLateChildren(List<ProcessHandle> starters, List<ProcessHandle> tree) {
-        List<ProcessHandle> late = starters.stream()
+    // Windows still names the parent of a process when that parent is dead, and only a dead one starts no more.
+    // Elsewhere this finds nothing.
+    private static List<ProcessHandle> destroyLateChildren(List<ProcessHandle> ended, List<ProcessHandle> managers,
+            List<ProcessHandle> tree) {
+        List<ProcessHandle> late = ended.stream()
+                .filter(handle -> !managers.contains(handle))
                 .flatMap(ProcessHandle::children)
                 .filter(child -> !tree.contains(child))
                 .toList();
         tree.addAll(late);
-        starters.addAll(late.stream().filter(child -> !isCredentialManager(child)).toList());
+        managers.addAll(late.stream().filter(SystemGitCommandRunner::isCredentialManager).toList());
         late.forEach(ProcessHandle::destroy);
-        return !late.isEmpty();
+        return late;
     }
 
     private static void signal(String name, List<ProcessHandle> processes) throws InterruptedException {
