@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.7.1 (2027-01-01)
+
+This version fixes problems on macOS and smaller mistakes on every system. The most important fixes:
+
+- On a Mac, backups of worlds on exFAT and FAT drives work again on macOS 26, and no longer mix
+  different moments on macOS 15.
+- Cancelling a backup really stops it, and no longer leaves a Git process running.
+- A very small storage limit no longer turns itself off when you save the Storage screen again.
 
 ### Fixed
 
