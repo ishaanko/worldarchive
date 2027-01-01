@@ -29,6 +29,8 @@ import java.util.stream.Stream;
 // Output goes to files: a helper holding a handle (SSH control master) never holds a command back.
 public final class SystemGitCommandRunner implements GitCommandRunner {
     private static final long TERMINATION_GRACE_MILLIS = 500;
+    private static final long TREE_READ_MILLIS = 20;
+    private static final int TREE_READS = 20;
     private static final long IDLE_CHECK_MILLIS = 250;
     private static final long FAILED_EXIT_WAIT_MILLIS = 100;
     private static final Pattern CREDENTIAL_MANAGER =
@@ -231,18 +233,23 @@ public final class SystemGitCommandRunner implements GitCommandRunner {
         }
     }
 
-    // The tree is read once, while the root still runs, because Git for Windows' launcher and a transport
-    // helper outlive a killed parent. Children are asked first, so Git can remove its lock files.
+    // The tree is read while the root still runs, because Git for Windows' launcher and a transport helper
+    // outlive a killed parent. Children are asked first, so Git can remove its lock files.
     private static void terminate(Process process) {
-        List<ProcessHandle> tree = new ArrayList<>(
-                process.descendants().filter(handle -> !isBrowser(handle, process.pid())).toList());
-        tree.sort(Comparator.comparingInt((ProcessHandle handle) -> depth(handle, process.pid())).reversed());
-        tree.forEach(ProcessHandle::destroy);
-        process.destroy();
         boolean interrupted = Thread.interrupted();
+        List<ProcessHandle> tree = new ArrayList<>(List.of(process.toHandle()));
+        List<ProcessHandle> starters = new ArrayList<>();
+        try {
+            holdTree(process, tree);
+            tree.sort(Comparator.comparingInt((ProcessHandle handle) -> depth(handle, process.pid())).reversed());
+            starters.addAll(tree.stream().filter(handle -> !isCredentialManager(handle)).toList());
+            tree.forEach(ProcessHandle::destroy);
+            signal("CONT", tree);
+        } catch (InterruptedException exception) {
+            interrupted = true;
+        }
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(TERMINATION_GRACE_MILLIS);
-        while (!interrupted
-                && (process.isAlive() || tree.stream().anyMatch(ProcessHandle::isAlive))
+        while (!interrupted && (destroyLateChildren(starters, tree) || tree.stream().anyMatch(ProcessHandle::isAlive))
                 && System.nanoTime() < deadline) {
             try {
                 Thread.sleep(10);
@@ -251,9 +258,55 @@ public final class SystemGitCommandRunner implements GitCommandRunner {
             }
         }
         tree.stream().filter(ProcessHandle::isAlive).forEach(ProcessHandle::destroyForcibly);
+        // Only now: this closes the pipes, which waits for a process that is stopped or does not read its input.
         process.destroyForcibly();
         if (interrupted) {
             Thread.currentThread().interrupt();
+        }
+    }
+
+    /**
+     * A process can start another one after the tree was read, which would then outlive the cancel. A stopped process
+     * cannot, so each is stopped before its children are read. Windows cannot stop one, and has destroyLateChildren.
+     */
+    private static void holdTree(Process process, List<ProcessHandle> tree) throws InterruptedException {
+        List<ProcessHandle> added = List.copyOf(tree);
+        for (int reads = 0; reads < TREE_READS && !added.isEmpty(); reads++) {
+            signal("STOP", added);
+            Thread.sleep(TREE_READ_MILLIS);
+            added = process.descendants()
+                    .filter(handle -> !tree.contains(handle) && !isBrowser(handle, process.pid()))
+                    .toList();
+            tree.addAll(added);
+        }
+    }
+
+    // Windows still names the parent of a process when that parent is dead. Elsewhere this finds nothing.
+    private static boolean destroyLateChildren(List<ProcessHandle> starters, List<ProcessHandle> tree) {
+        List<ProcessHandle> late = starters.stream()
+                .flatMap(ProcessHandle::children)
+                .filter(child -> !tree.contains(child))
+                .toList();
+        tree.addAll(late);
+        starters.addAll(late.stream().filter(child -> !isCredentialManager(child)).toList());
+        late.forEach(ProcessHandle::destroy);
+        return !late.isEmpty();
+    }
+
+    private static void signal(String name, List<ProcessHandle> processes) throws InterruptedException {
+        if (File.separatorChar == '\\') {
+            return;
+        }
+        List<String> command = new ArrayList<>(List.of("kill", "-" + name));
+        processes.forEach(handle -> command.add(Long.toString(handle.pid())));
+        try {
+            new ProcessBuilder(command)
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                    .redirectError(ProcessBuilder.Redirect.DISCARD)
+                    .start()
+                    .waitFor();
+        } catch (IOException _) {
+            // Without the kill program, the tree is only as complete as on Windows.
         }
     }
 
