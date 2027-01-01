@@ -99,6 +99,10 @@ final class RuntimeNavigation {
                 editWorld.onClose();
                 origin = minecraft.gui.screen();
             }
+            if (origin instanceof SelectWorldScreen) {
+                // The world list opens again with the restored world, so Back must not lead to the old list.
+                origin = new TitleScreen();
+            }
             if (minecraft.hasSingleplayerServer() || minecraft.level != null || minecraft.getConnection() != null) {
                 minecraft.disconnectFromWorld(ClientLevel.DEFAULT_QUIT_MESSAGE);
                 origin = new TitleScreen();
