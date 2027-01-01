@@ -53,7 +53,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # Most players are on Windows. The branch rule requires this job too, by its name.
+  # Most players are on Windows. The branch rule requires every job of this workflow and the client test by name.
   build-windows:
     name: Build on Windows
     runs-on: windows-2025

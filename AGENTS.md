@@ -97,7 +97,7 @@ Packages have no dependency cycles. The client `ui` package reaches the runtime 
 
 `./gradlew build` is the whole verification story: compile, unit tests, Checkstyle, and the quality gates in `gradle/quality.gradle`. CI runs the same command on Linux, Windows and macOS, so green on your computer can still fail on another system. `./gradlew runClient` starts the game for in-game verification.
 
-`./gradlew runClientGameTest` is the one check outside `build`: it runs the client test, and CI runs it as the `Client test` job, which is not required for a merge. It fails when a step of the story does not work, when a widget lies outside the window or over another in one of three window sizes, when a WorldArchive screen is never looked at, and when the mod logs a warning, an error or a stack trace. Its game folder is `build/run/clientGameTest`, emptied before each run; pictures of every screen are in `screenshots` there and in the `client-test` artifact of the job. It opens a window. Without a display, use the command and the variables in `.github/workflows/client.yml`.
+`./gradlew runClientGameTest` is the one check outside `build`: it runs the client test, and CI runs it as the `Client test` job. It fails when a step of the story does not work, when a widget lies outside the window or over another in one of three window sizes, when a WorldArchive screen is never looked at, and when the mod logs a warning, an error or a stack trace. Its game folder is `build/run/clientGameTest`, emptied before each run; pictures of every screen are in `screenshots` there and in the `client-test` artifact of the job. It opens a window. Without a display, use the command and the variables in `.github/workflows/client.yml`.
 
 The gates enforce hard ceilings you should design within, not bump into:
 
@@ -147,11 +147,11 @@ Delegate when the work splits into areas with separate files, or when you want a
 - PR body: the problem in a sentence or two, then how you fixed it. End with the model and harness that did the work.
 - One concern per PR. If the description says "also", split it. Owning the design does not change this: a cleanup you found on the way is its own PR unless the fix needs it.
 - No `Co-Authored-By` trailer that names an AI, on any commit. GitHub lists co-authors as contributors, and the owner wants that list to show people. The line at the end of the PR body is the credit.
-- `main` takes squash merges. Its rules need the `Build` and `Build on Windows` checks to pass and every review thread resolved.
+- `main` takes squash merges. Its rules need the `Build`, `Build on Windows`, two `Build on macOS` and `Client test` checks to pass and every review thread resolved.
 
 When you watch a PR through review:
 
-- Wait for `Build`, `Build on Windows`, the two `Build on macOS` jobs and the Greptile review on the latest commit. Greptile reviews again after every push and opens new threads, so read the threads again after each fix.
+- Wait for the required checks and the Greptile review on the latest commit. Greptile reviews again after every push and opens new threads, so read the threads again after each fix.
 - Check each finding against the source before you change anything. Fix a real one, with a test when it is about behavior. Answer one you will not fix with the reason.
 - Reply on the thread, then resolve it: `gh api repos/ishaanko/worldarchive/pulls/<pr>/comments/<comment id>/replies -f body=...`.
 - Do not let a review widen the PR beyond its concern.
