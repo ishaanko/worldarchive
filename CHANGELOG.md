@@ -16,6 +16,8 @@
   `._` files, which macOS keeps beside each archive, as files that are not backups.
 - On the Storage screen, the text about how many backups to keep no longer overlaps the line below it.
   This showed at the size in which Minecraft opens its window.
+- A storage limit below 0.005 GiB was shown as 0, and saving the Storage screen again then turned the
+  limit off. Other limits were shown with two decimals, and saving again rounded them to that.
 - On macOS, the import screen no longer says that a ZIP backup on an exFAT, FAT or HFS+ drive differs
   from the listed one because its world or label has an accent.
 - After the window or the GUI scale changed, the upper buttons of Select World moved apart, and in a
