@@ -56,6 +56,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 
 /** Git storage behavior that the end-to-end suite cannot reach through the engine. */
 class WorldGitSnapshotStoreTest {
@@ -236,8 +238,12 @@ class WorldGitSnapshotStoreTest {
         assertEquals(Set.of(capture.manifest().backupId()), await(store.remoteSnapshotCommits(worldId)).keySet());
     }
 
-    /** Git LFS starts a dead transfer again every second here, and writes its progress line each time. */
+    /**
+     * Git LFS starts a dead transfer again every second here, and writes its progress line each time. The test runs
+     * alone, because it looks for any Git process that is left.
+     */
     @Test
+    @ResourceLock(Resources.GLOBAL)
     void anLfsUploadThatOnlyRetriesIsPendingAndALaterSyncSendsTheRest() throws Exception {
         WorldId worldId = WorldId.create();
         Path remote = bareRepository("hanging.git");

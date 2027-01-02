@@ -27,9 +27,11 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -123,15 +125,16 @@ class SignInEndToEndTest {
         server.serve(remote, true, true);
         backUp(1);
         answer(FakeCredentialManager.WAIT);
-        // On Windows, a console program such as this JVM has a conhost.exe below it for as long as it runs.
-        List<ProcessHandle> before = ProcessHandle.current().descendants().toList();
         CompletableFuture<List<BackupResult>> sync = sync(made);
         while (FakeCredentialManager.windows(helper).isEmpty() && !sync.isDone()) {
             Thread.sleep(25);
         }
         ProcessHandle window = ProcessHandle.of(FakeCredentialManager.windows(helper).getFirst()).orElseThrow();
-        List<ProcessHandle> started = new ArrayList<>(ProcessHandle.current().descendants().toList());
-        started.removeAll(before);
+        // Other tests run Git at the same time, so only the command that opened this window counts.
+        ProcessHandle command = Stream.iterate(window, process -> process.parent().orElseThrow())
+                .filter(process -> process.parent().equals(Optional.of(ProcessHandle.current())))
+                .findFirst().orElseThrow();
+        List<ProcessHandle> started = Stream.concat(Stream.of(command), command.descendants()).toList();
 
         if (quit) {
             engine.graph.stopForQuit();

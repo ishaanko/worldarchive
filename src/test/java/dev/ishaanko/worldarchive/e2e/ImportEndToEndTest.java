@@ -258,6 +258,7 @@ class ImportEndToEndTest {
         }
         Path objects = engine.git.repositoryFor(world.id()).resolve("lfs").resolve("objects");
         Map<String, Long> read = RecordingFile.readAllEvents(events).stream()
+                .filter(event -> event.getEventType().getName().equals("jdk.FileRead"))
                 .filter(event -> event.getString("path") != null && event.getString("path").startsWith(objects.toString()))
                 .collect(Collectors.groupingBy(event -> event.getString("path"),
                         Collectors.summingLong(event -> Math.max(0, event.getLong("bytesRead")))));

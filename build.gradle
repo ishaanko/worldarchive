@@ -78,8 +78,15 @@ tasks.withType(JavaCompile).configureEach {
 
 tasks.withType(Test).configureEach {
     useJUnitPlatform()
-    maxParallelForks = providers.gradleProperty('testProcesses').map { it as int }
-            .getOrElse(Math.max(1, Runtime.runtime.availableProcessors().intdiv(4)))
+    // One process whose threads each take the next test. Gradle would deal whole classes to several processes in advance,
+    // and one of them then had half of all the work.
+    maxHeapSize = '2g'
+    systemProperty 'junit.jupiter.execution.parallel.enabled', true
+    systemProperty 'junit.jupiter.execution.parallel.mode.default', 'concurrent'
+    systemProperty 'junit.jupiter.execution.parallel.config.executor-service', 'worker_thread_pool'
+    systemProperty 'junit.jupiter.execution.parallel.config.strategy', 'fixed'
+    systemProperty 'junit.jupiter.execution.parallel.config.fixed.parallelism',
+            Math.min(8, Runtime.runtime.availableProcessors())
     systemProperty 'java.io.tmpdir', file(System.getProperty('java.io.tmpdir')).canonicalPath
     // Git reads git/config there. The mod takes every GIT_ variable away from Git, so one of those would not reach it.
     environment 'XDG_CONFIG_HOME', file('src/test/config').path
