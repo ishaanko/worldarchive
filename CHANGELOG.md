@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- On a very busy Linux computer or Mac, cancelling a Git backup or an upload could still leave a Git process
+  running in the background.
+
 ## 0.7.1 (2027-01-01)
 
 This version fixes problems on macOS and smaller mistakes on every system. The most important fixes:
