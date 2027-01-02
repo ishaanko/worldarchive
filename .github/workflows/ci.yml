@@ -53,9 +53,13 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # Most players are on Windows. The branch rule requires every job of this workflow and the client test by name.
-  build-windows:
-    name: Build on Windows
+  # Most players are on Windows. Git starts slowly there, so two jobs share the tests.
+  build-windows-part:
+    name: Build on Windows, part ${{ matrix.part }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
     runs-on: windows-2025
     timeout-minutes: 45
     steps:
@@ -72,7 +76,7 @@ jobs:
         uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
 
       - name: Build and check
-        run: .\.github\windows-build.ps1
+        run: .\.github\windows-build.ps1 -TestPart ${{ matrix.part }}
         # The tests write many small files, which is much slower on drive C:, where the default folder is.
         env:
           TEMP: ${{ runner.temp }}
@@ -82,10 +86,22 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: test-reports-windows
+          name: test-reports-windows-${{ matrix.part }}
           path: build/reports/
           if-no-files-found: ignore
           retention-days: 7
+
+  # The branch rule requires this job, the other builds and the client test by name. This one always runs, because GitHub
+  # takes a skipped check for a passed one.
+  build-windows:
+    name: Build on Windows
+    needs: build-windows-part
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check that both parts passed
+        run: test "${{ needs.build-windows-part.result }}" = success
 
   # Apple's Git comes without Git LFS, and the mod prefers Homebrew's Git to it, so each has a job of its own.
   build-macos:
