@@ -20,12 +20,11 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.FileTime;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -304,7 +303,7 @@ final class FileSystemBackupCaptureFactoryTest {
             Files.writeString(file, "main");
             Files.writeString(file.resolveSibling("._" + file.getFileName()), "companion");
         }
-        List<String> finished = Collections.synchronizedList(new ArrayList<>());
+        List<String> finished = new CopyOnWriteArrayList<>();
         SourceCaptureObserver order = new SourceCaptureObserver() {
             @Override
             public void beforeFileCopy(Path relativePath) throws IOException {
