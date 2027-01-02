@@ -40,6 +40,7 @@ import dev.ishaanko.worldarchive.model.SyncStatus;
 import dev.ishaanko.worldarchive.model.VerificationStatus;
 import dev.ishaanko.worldarchive.storage.git.GitSnapshot;
 import dev.ishaanko.worldarchive.storage.git.GitStorageException;
+import dev.ishaanko.worldarchive.support.ShellScript;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileSystems;
@@ -292,9 +293,7 @@ class GitStorageEndToEndTest {
     @Test
     void aProtectedMainNeverFailsAnUploadAndOnlyBlocksDeletingTheBackupItShows() throws Exception {
         Path remote = bareRepository(root.resolve("protected.git"));
-        Path hook = remote.resolve("hooks").resolve("pre-receive");
-        Files.writeString(hook, """
-                #!/bin/sh
+        Path hook = ShellScript.write(remote.resolve("hooks/pre-receive"), """
                 while read old new ref; do
                   if [ "$ref" = "refs/heads/main" ] && [ "$old" != "%s" ]; then
                     echo "main is protected" >&2
@@ -302,7 +301,6 @@ class GitStorageEndToEndTest {
                   fi
                 done
                 """.formatted(NO_COMMIT));
-        assertTrue(hook.toFile().setExecutable(true));
         TestWorld world = TestWorld.create(root.resolve("saves"), "Protected");
         engine = start(root, remoteConfig(world, remote, RemoteUpload.EVERY_BACKUP));
         BackupId shown = engine.backupNow(world, BackupTrigger.MANUAL).backupId();
@@ -412,10 +410,8 @@ class GitStorageEndToEndTest {
         BackupId first = engine.backupNow(world, BackupTrigger.MANUAL).backupId();
         Path marker = root.resolve("a hook ran");
         for (String name : List.of("pre-push", "reference-transaction", "post-checkout", "pre-auto-gc")) {
-            Path hook = engine.git.repositoryFor(world.id()).resolve("hooks").resolve(name);
-            Files.createDirectories(hook.getParent());
-            Files.writeString(hook, "#!/bin/sh\ntouch '" + marker + "'\nexit 1\n");
-            assertTrue(hook.toFile().setExecutable(true));
+            ShellScript.write(engine.git.repositoryFor(world.id()).resolve("hooks").resolve(name),
+                    "touch '" + marker + "'\nexit 1");
         }
         engine.clock.advance(Duration.ofMinutes(1));
         world.write("level.dat", bytes(4_096, 73));

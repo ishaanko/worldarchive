@@ -27,6 +27,7 @@ import dev.ishaanko.worldarchive.model.OperationProgress;
 import dev.ishaanko.worldarchive.model.ProgressListener;
 import dev.ishaanko.worldarchive.model.SyncStatus;
 import dev.ishaanko.worldarchive.storage.git.GitSnapshot;
+import dev.ishaanko.worldarchive.support.ShellScript;
 import dev.ishaanko.worldarchive.ui.model.BackupRow;
 import dev.ishaanko.worldarchive.ui.model.DeleteBatchSummary;
 import java.io.IOException;
@@ -580,17 +581,13 @@ class DeleteEndToEndTest {
         assertEquals(List.of(), snapshotRefs(remote, builtOn));
     }
 
-    private static Path protectMain(Path remote) throws IOException {
-        Path hook = Files.createDirectories(remote.resolve("hooks")).resolve("update");
-        Files.writeString(hook, """
-                #!/bin/sh
+    private static Path protectMain(Path remote) throws Exception {
+        return ShellScript.write(remote.resolve("hooks/update"), """
                 case "$1 $2" in
                 "refs/heads/main 0000000000000000000000000000000000000000") exit 0 ;;
                 "refs/heads/main "*) echo "main is protected" >&2; exit 1 ;;
                 esac
                 """);
-        assertTrue(hook.toFile().setExecutable(true));
-        return hook;
     }
 
     /** Gives the snapshot another commit with the same message and time, as a conversion does. */

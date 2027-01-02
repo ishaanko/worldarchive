@@ -17,7 +17,7 @@ import dev.ishaanko.worldarchive.model.DestinationResult;
 import dev.ishaanko.worldarchive.model.DestinationStatus;
 import dev.ishaanko.worldarchive.model.ProgressListener;
 import dev.ishaanko.worldarchive.storage.git.LfsTestServer;
-import java.nio.file.Files;
+import dev.ishaanko.worldarchive.support.ShellScript;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
@@ -127,10 +127,7 @@ class UploadMessagesEndToEndTest {
     @Test
     void aFileOutsideGitLfsIsOverTheLimitOfGitHub() throws Exception {
         String github = "error: File data/big.sqlite is 512.00 MB; this exceeds GitHub's file size limit of 100.00 MB";
-        Path hook = remote.resolve("hooks/pre-receive");
-        Files.createDirectories(hook.getParent());
-        Files.writeString(hook, "#!/bin/sh\necho \"" + github + "\" >&2\nexit 1\n");
-        hook.toFile().setExecutable(true);
+        ShellScript.write(remote.resolve("hooks/pre-receive"), "echo \"" + github + "\" >&2\nexit 1");
 
         String message = syncMessage();
 

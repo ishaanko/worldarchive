@@ -21,6 +21,7 @@ import dev.ishaanko.worldarchive.model.ProgressListener;
 import dev.ishaanko.worldarchive.model.SyncStatus;
 import dev.ishaanko.worldarchive.model.WorldId;
 import dev.ishaanko.worldarchive.support.Digests;
+import dev.ishaanko.worldarchive.support.ShellScript;
 import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.lang.foreign.Arena;
@@ -217,9 +218,7 @@ class WorldGitSnapshotStoreTest {
     @Test
     void anUploadThatStallsIsPendingAndALaterSyncFinishesIt() throws Exception {
         Path remote = bareRepository("stalling.git");
-        Path hook = remote.resolve("hooks/pre-receive");
-        Files.writeString(hook, "#!/bin/sh\nsleep 30\n");
-        assertTrue(hook.toFile().setExecutable(true));
+        Path hook = ShellScript.write(remote.resolve("hooks/pre-receive"), "sleep 30");
         WorldId worldId = WorldId.create();
         GitBackendSettings impatient = new GitBackendSettings(true, temporaryDirectory.resolve("impatient"),
                 FolderOrigin.DEFAULT, "git", "origin", Optional.empty(), GitDestinationConfig.DEFAULT_LFS_PATTERNS,
@@ -328,9 +327,8 @@ class WorldGitSnapshotStoreTest {
         Assumptions.assumeFalse(OS.WINDOWS.isCurrentOs(), "the Git that reads the global configuration is a shell script");
         Path global = Files.writeString(temporaryDirectory.resolve("global.gitconfig"),
                 "[push]\n    gpgSign = true\n[gpg]\n    program = false\n");
-        Path git = Files.writeString(temporaryDirectory.resolve("git-with-global-config"),
-                "#!/bin/sh\nGIT_CONFIG_GLOBAL='" + global + "' exec git \"$@\"\n");
-        assertTrue(git.toFile().setExecutable(true));
+        Path git = ShellScript.write(temporaryDirectory.resolve("git-with-global-config"),
+                "GIT_CONFIG_GLOBAL='" + global + "' exec git \"$@\"");
         Path remote = bareRepository("signed.git");
         WorldId worldId = WorldId.create();
         GitBackendSettings defaults = settings("signed", GitDestinationConfig.DEFAULT_LFS_PATTERNS);
