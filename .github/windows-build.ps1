@@ -1,8 +1,8 @@
 # Runs the build. When it hangs, this saves what every process was doing under build/reports/hang and fails the build,
 # because GitHub stops a job at its time limit without any trace of the cause.
-param([double] $LimitMinutes = 30)
+param([int] $TestPart, [double] $LimitMinutes = 30)
 
-$build = Start-Process .\gradlew.bat -ArgumentList 'build', '--continue' -NoNewWindow -PassThru
+$build = Start-Process .\gradlew.bat -ArgumentList 'build', '--continue', "-PtestPart=$TestPart" -NoNewWindow -PassThru
 $null = $build.Handle # Without it, PowerShell forgets the exit code.
 if ($build.WaitForExit([int] ($LimitMinutes * 60000))) {
     exit $build.ExitCode

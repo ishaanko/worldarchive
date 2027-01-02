@@ -88,6 +88,13 @@ tasks.withType(Test).configureEach {
     systemProperty 'junit.jupiter.execution.parallel.config.fixed.parallelism',
             Math.min(8, Runtime.runtime.availableProcessors())
     systemProperty 'java.io.tmpdir', file(System.getProperty('java.io.tmpdir')).canonicalPath
+    // The two Windows jobs of CI each run one part, about half of the time there. Part 2 is everything else, so a new
+    // test class is never left out.
+    def firstPart = ['**/e2e/Cleanup*', '**/e2e/Delete*', '**/e2e/RemoteUpload*']
+    switch (providers.gradleProperty('testPart').orNull) {
+        case '1' -> include(firstPart)
+        case '2' -> exclude(firstPart)
+    }
     // Git reads git/config there. The mod takes every GIT_ variable away from Git, so one of those would not reach it.
     environment 'XDG_CONFIG_HOME', file('src/test/config').path
 }
