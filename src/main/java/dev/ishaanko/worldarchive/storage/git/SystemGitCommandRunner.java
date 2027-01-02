@@ -31,6 +31,7 @@ public final class SystemGitCommandRunner implements GitCommandRunner {
     private static final long TERMINATION_GRACE_MILLIS = 500;
     private static final long TREE_READ_MILLIS = 20;
     private static final int TREE_READS = 20;
+    private static final long STOP_LIMIT_MILLIS = 500;
     private static final long IDLE_CHECK_MILLIS = 250;
     private static final long FAILED_EXIT_WAIT_MILLIS = 100;
     private static final Pattern CREDENTIAL_MANAGER =
@@ -275,17 +276,40 @@ public final class SystemGitCommandRunner implements GitCommandRunner {
 
     /**
      * A process can start another one after the tree was read, which would then outlive the cancel. A stopped process
-     * cannot, so each is stopped before its children are read. Windows cannot stop one, and has destroyLateChildren.
+     * cannot, so each is stopped before its children are read. On a busy computer that takes a while, and a process
+     * that is just starting another one finishes that first. Windows cannot stop one, and has destroyLateChildren.
      */
     private static void holdTree(Process process, List<ProcessHandle> tree) throws InterruptedException {
         List<ProcessHandle> added = List.copyOf(tree);
         for (int reads = 0; reads < TREE_READS && !added.isEmpty(); reads++) {
             signal("STOP", added);
-            Thread.sleep(TREE_READ_MILLIS);
+            long stopSent = System.nanoTime();
+            do {
+                Thread.sleep(TREE_READ_MILLIS);
+            } while (anyRuns(added) && System.nanoTime() - stopSent < TimeUnit.MILLISECONDS.toNanos(STOP_LIMIT_MILLIS));
             added = process.descendants()
                     .filter(handle -> !tree.contains(handle) && !isBrowser(handle, process.pid()))
                     .toList();
             tree.addAll(added);
+        }
+    }
+
+    private static boolean anyRuns(List<ProcessHandle> processes) throws InterruptedException {
+        if (File.separatorChar == '\\') {
+            return false;
+        }
+        String ids = processes.stream().map(handle -> Long.toString(handle.pid())).collect(Collectors.joining(","));
+        try {
+            Process states = new ProcessBuilder("ps", "-o", "stat=", "-p", ids)
+                    .redirectError(ProcessBuilder.Redirect.DISCARD)
+                    .start();
+            String output = new String(states.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            states.waitFor();
+            // T is stopped, and Z has ended.
+            return output.lines().map(String::strip).anyMatch(state -> !state.startsWith("T") && !state.startsWith("Z"));
+        } catch (IOException _) {
+            // Without the ps program, the pause before this has to be enough.
+            return false;
         }
     }
 
