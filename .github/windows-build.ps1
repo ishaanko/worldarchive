@@ -2,7 +2,7 @@
 # because GitHub stops a job at its time limit without any trace of the cause.
 param([double] $LimitMinutes = 30)
 
-$build = Start-Process .\gradlew.bat -ArgumentList 'build', '--continue', '-PtestProcesses=4' -NoNewWindow -PassThru
+$build = Start-Process .\gradlew.bat -ArgumentList 'build', '--continue' -NoNewWindow -PassThru
 $null = $build.Handle # Without it, PowerShell forgets the exit code.
 if ($build.WaitForExit([int] ($LimitMinutes * 60000))) {
     exit $build.ExitCode

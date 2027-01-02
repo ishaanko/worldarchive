@@ -403,6 +403,7 @@ class GitConversionEndToEndTest {
         }
         String repository = engine.git.repositoryFor(world.id()).toString();
         int processes = (int) RecordingFile.readAllEvents(events).stream()
+                .filter(event -> event.getEventType().getName().equals("jdk.ProcessStart"))
                 .filter(event -> event.getString("command").contains(repository))
                 .count();
         assertTrue(processes > 0, "the recording saw no Git process");

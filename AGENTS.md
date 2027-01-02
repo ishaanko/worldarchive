@@ -109,6 +109,8 @@ The bar for evidence:
 - A bug fix ships with a focused test that fails before the fix. A change to backup, restore, or delete logic ships with a test for that behavior.
 - A performance change ships with a before and after number, and how you measured it.
 - A change to how backups are stored is also run against real region files. Files written by the game hold stale bytes and cleared chunks that hand-built test files do not.
+- Tests run at the same time in one process. A test that changes or counts something of the whole process, such as
+  system properties or child processes, looks only at its own part or takes `@ResourceLock(Resources.GLOBAL)`.
 - Tests are few and focused. One end-to-end test through the real engine beats five unit tests of its parts. Unit
   tests are for persisted formats, retention math, hostile input, and races that the engine cannot reach on purpose.
   Never test implementation detail, UI wiring, or that a deleted feature is gone.

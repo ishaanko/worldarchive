@@ -27,8 +27,6 @@ import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
-import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -123,7 +121,7 @@ final class SerializedBackupCoordinatorTest {
         FakeBackend zip = FakeBackend.awaiting(DestinationType.ZIP, capture -> releases.computeIfAbsent(
                 capture.manifest().label().orElseThrow(), ignored -> new CompletableFuture<>()));
         SerializedBackupCoordinator coordinator = coordinator(zip);
-        List<OperationProgress> secondProgress = Collections.synchronizedList(new ArrayList<>());
+        List<OperationProgress> secondProgress = new CopyOnWriteArrayList<>();
 
         CompletableFuture<BackupResult> first = start(coordinator, request(worldId, world, "first"), ProgressListener.NO_OP);
         awaitCondition(() -> releases.containsKey("first"));
@@ -172,7 +170,7 @@ final class SerializedBackupCoordinatorTest {
         SerializedBackupCoordinator coordinator = coordinator(zip);
         CompletableFuture<BackupResult> manual = start(coordinator, request(BackupTrigger.MANUAL), ProgressListener.NO_OP);
         awaitCondition(() -> releases.containsKey(BackupTrigger.MANUAL));
-        List<OperationProgress> exitProgress = Collections.synchronizedList(new ArrayList<>());
+        List<OperationProgress> exitProgress = new CopyOnWriteArrayList<>();
         CountDownLatch captured = new CountDownLatch(1);
 
         CompletableFuture<BackupResult> exit = coordinator.createBackup(request(BackupTrigger.WORLD_EXIT),
@@ -199,7 +197,7 @@ final class SerializedBackupCoordinatorTest {
         SerializedBackupCoordinator coordinator = coordinator(zip);
         CompletableFuture<BackupResult> first = start(coordinator, request(BackupTrigger.MANUAL), ProgressListener.NO_OP);
         awaitCondition(() -> writes.get() == 1);
-        List<OperationProgress> queuedProgress = Collections.synchronizedList(new ArrayList<>());
+        List<OperationProgress> queuedProgress = new CopyOnWriteArrayList<>();
         CompletableFuture<BackupResult> queued = start(
                 coordinator, request(BackupTrigger.WORLD_EXIT), queuedProgress::add);
         awaitCondition(() -> queuedProgress.stream().anyMatch(progress -> progress.phase() == OperationPhase.QUEUED));
@@ -331,7 +329,7 @@ final class SerializedBackupCoordinatorTest {
     void combinesTheProgressOfBothDestinationsIntoOneStream() throws Exception {
         Map<DestinationType, ProgressListener> listeners = new ConcurrentHashMap<>();
         Map<DestinationType, CompletableFuture<DestinationResult>> releases = new ConcurrentHashMap<>();
-        List<OperationProgress> reported = Collections.synchronizedList(new ArrayList<>());
+        List<OperationProgress> reported = new CopyOnWriteArrayList<>();
         SerializedBackupCoordinator coordinator = coordinator(
                 pendingBackend(DestinationType.GIT, listeners, releases),
                 pendingBackend(DestinationType.ZIP, listeners, releases));
@@ -362,7 +360,7 @@ final class SerializedBackupCoordinatorTest {
     void oneDestinationKeepsItsOwnProgressUntilTheBackupIsRecorded() throws Exception {
         Map<DestinationType, ProgressListener> listeners = new ConcurrentHashMap<>();
         Map<DestinationType, CompletableFuture<DestinationResult>> releases = new ConcurrentHashMap<>();
-        List<OperationProgress> reported = Collections.synchronizedList(new ArrayList<>());
+        List<OperationProgress> reported = new CopyOnWriteArrayList<>();
         SerializedBackupCoordinator coordinator = coordinator(pendingBackend(DestinationType.GIT, listeners, releases));
 
         CompletableFuture<BackupResult> backup = start(coordinator, request(BackupTrigger.MANUAL), reported::add);

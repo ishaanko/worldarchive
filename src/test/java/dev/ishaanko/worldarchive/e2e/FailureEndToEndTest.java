@@ -26,6 +26,7 @@ import dev.ishaanko.worldarchive.model.DestinationType;
 import dev.ishaanko.worldarchive.model.ProgressListener;
 import dev.ishaanko.worldarchive.model.VerificationStatus;
 import dev.ishaanko.worldarchive.runtime.BackgroundNotices;
+import dev.ishaanko.worldarchive.support.ShellScript;
 import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.nio.file.Files;
@@ -275,9 +276,7 @@ class FailureEndToEndTest {
         Files.createDirectories(remote);
         new ProcessBuilder("git", "init", "--bare", "--quiet", remote.toString()).start().waitFor();
         Path pushing = root.resolve("push-started");
-        Path hook = remote.resolve("hooks").resolve("pre-receive");
-        Files.writeString(hook, "#!/bin/sh\ntouch '" + pushing + "'\nsleep 60\n");
-        hook.toFile().setExecutable(true);
+        ShellScript.write(remote.resolve("hooks/pre-receive"), "touch '" + pushing + "'\nsleep 60");
         TestWorld world = TestWorld.create(root.resolve("saves"), "Stalled");
         engine = start(Engine.defaultConfig(Engine.world(
                 world.id(), world.path(), Optional.of(remote.toString()),

@@ -135,7 +135,7 @@ jobs:
 
       # Gradle does not know which Git a cached test result came from, so the tests always run.
       - name: Build and check
-        run: ./gradlew build --continue --no-build-cache -PtestProcesses=3
+        run: ./gradlew build --continue --no-build-cache
 
       # A test that lacks a tool ends itself this way. Every tool is here, so on macOS none may.
       - name: Check that no test gave up

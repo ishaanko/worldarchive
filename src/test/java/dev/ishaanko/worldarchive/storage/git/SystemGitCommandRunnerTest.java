@@ -10,7 +10,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -168,8 +167,9 @@ class SystemGitCommandRunnerTest {
     @Test
     @DisabledOnOs(OS.WINDOWS)
     void theBrowserThatGitCredentialManagerStartedStaysOpenWhenTheCommandIsStopped() throws Exception {
-        Path manager = Files.copy(Path.of("/bin/bash").toRealPath(),
-                temporaryDirectory.resolve("git-credential-manager"), StandardCopyOption.COPY_ATTRIBUTES);
+        Path manager = temporaryDirectory.resolve("git-credential-manager");
+        // Another process writes the copy, for the reason in ShellScript.
+        assertEquals(0, new ProcessBuilder("cp", "/bin/bash", manager.toString()).start().waitFor());
         Path pids = temporaryDirectory.resolve("pids");
         Path script = Files.writeString(temporaryDirectory.resolve("manager.sh"),
                 "sleep 20 & echo $$ $! > \"$1\"; wait");

@@ -38,6 +38,7 @@ import dev.ishaanko.worldarchive.storage.git.LfsTestServer;
 import dev.ishaanko.worldarchive.storage.git.RegionFileBuilder;
 import dev.ishaanko.worldarchive.storage.git.SystemGitCommandRunner;
 import dev.ishaanko.worldarchive.storage.git.WorldGitSnapshotStore;
+import dev.ishaanko.worldarchive.support.ShellScript;
 import dev.ishaanko.worldarchive.ui.model.BackupOutcomeSummary;
 import dev.ishaanko.worldarchive.ui.model.BackupRow;
 import dev.ishaanko.worldarchive.ui.model.BackupText;
@@ -517,8 +518,7 @@ class RemoteUploadEndToEndTest {
 
     /** Git runs the command in a shell, which on Windows drops backslashes. */
     private void uploadPack(TestWorld world, String script) throws Exception {
-        Path command = Files.writeString(root.resolve("scripted-upload-pack"), "#!/bin/sh\n" + script + "\n");
-        assertTrue(command.toFile().setExecutable(true));
+        Path command = ShellScript.write(root.resolve("scripted-upload-pack"), script);
         git(engine.git.repositoryFor(world.id()), "config", "remote.origin.uploadpack",
                 command.toString().replace('\\', '/'));
     }
@@ -544,9 +544,8 @@ class RemoteUploadEndToEndTest {
         Files.write(object, new byte[] {1});
     }
 
-    private static void hook(Path remote, String name, String script) throws IOException {
-        Path hook = Files.createDirectories(remote.resolve("hooks")).resolve(name);
-        assertTrue(Files.writeString(hook, "#!/bin/sh\n" + script + "\n").toFile().setExecutable(true));
+    private static void hook(Path remote, String name, String script) throws Exception {
+        ShellScript.write(remote.resolve("hooks").resolve(name), script);
     }
 
     private Set<String> storedHere(TestWorld world) throws IOException {

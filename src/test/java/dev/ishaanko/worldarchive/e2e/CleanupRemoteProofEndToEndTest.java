@@ -37,6 +37,7 @@ import dev.ishaanko.worldarchive.storage.git.WorldGitSnapshotStore;
 import dev.ishaanko.worldarchive.storage.management.CleanupPlan;
 import dev.ishaanko.worldarchive.storage.management.CleanupRequest;
 import dev.ishaanko.worldarchive.storage.management.CleanupResult;
+import dev.ishaanko.worldarchive.support.ShellScript;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -262,7 +263,7 @@ class CleanupRemoteProofEndToEndTest {
         world.write(OWN_FILE, bytes(3_000, 400));
         made.add(verifiedBackup());
         Path repository = engine.git.repositoryFor(world.id());
-        script(repository.resolve("worldarchive/hooks/reference-transaction"), """
+        ShellScript.write(repository.resolve("worldarchive/hooks/reference-transaction"), """
                 cat > '%s'
                 if [ -f '%s/gc.pid' ] && git --git-dir='%s' show-ref --quiet '%s'; then
                     git --git-dir='%s' update-ref -d '%s'
@@ -498,14 +499,8 @@ class CleanupRemoteProofEndToEndTest {
     }
 
     private void uploadPack(String commands) throws Exception {
-        Path script = script(root.resolve("upload-pack"), commands);
+        Path script = ShellScript.write(root.resolve("upload-pack"), commands);
         git(engine.git.repositoryFor(world.id()), "config", "remote.origin.uploadpack", portable(script));
-    }
-
-    private static Path script(Path file, String commands) throws Exception {
-        Files.writeString(file, "#!/bin/sh\n" + commands);
-        assertTrue(file.toFile().setExecutable(true));
-        return file;
     }
 
     private static String portable(Path path) {

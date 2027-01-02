@@ -25,6 +25,7 @@ import dev.ishaanko.worldarchive.model.SyncStatus;
 import dev.ishaanko.worldarchive.model.VerificationStatus;
 import dev.ishaanko.worldarchive.model.WorldId;
 import dev.ishaanko.worldarchive.support.LockedFile;
+import dev.ishaanko.worldarchive.support.ShellScript;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -250,9 +251,8 @@ class RebuildEndToEndTest {
         new ProcessBuilder("git", "init", "--bare", "--quiet", remote.toString()).start().waitFor();
         Path pushing = root.resolve("push-started");
         Path release = root.resolve("push-released");
-        Path hook = remote.resolve("hooks").resolve("pre-receive");
-        Files.writeString(hook, "#!/bin/sh\ntouch '" + pushing + "'\nwhile [ ! -e '" + release + "' ]; do sleep 0.05; done\n");
-        assertTrue(hook.toFile().setExecutable(true));
+        ShellScript.write(remote.resolve("hooks/pre-receive"),
+                "touch '" + pushing + "'\nwhile [ ! -e '" + release + "' ]; do sleep 0.05; done");
         TestWorld world = TestWorld.create(root.resolve("saves"), "Busy");
         engine = start(Engine.defaultConfig(
                 Engine.world(world.id(), world.path(), Optional.of(remote.toString()), StoragePolicy.defaults())));
